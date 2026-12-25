@@ -1,0 +1,346 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Image, StyleSheet, Text, View } from 'react-native';
+import { apiRequest, fetchAuthorizedImageDataUrl } from '@/api/client';
+import { Banner, Card, ChipRow, Field, PrimaryButton, Screen } from '@/components/UI';
+import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
+
+type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'Users' | 'Audit Log';
+
+interface IDQueueItem {
+  id: string;
+  status: string;
+  auto_decision: string;
+  liveness_prompt: string;
+  liveness_confirmed: boolean;
+  checks: { flags?: string[]; id_blur_variance?: number; id_glare_ratio?: number };
+  user: { id: string; name: string; email: string; role: string; college_name: string };
+}
+
+interface ReportItem {
+  id: string;
+  target_name: string | null;
+  target_email: string | null;
+  reporter_name: string | null;
+  reason: string;
+  details: string | null;
+  status: string;
+}
+
+interface DomainItem {
+  id: string;
+  domain: string;
+  college_name: string;
+  college_timezone: string;
+  is_active: boolean;
+}
+
+interface UserRow {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  status: string;
+  disabled_reason: string | null;
+}
+
+interface AuditResp {
+  audit_logs: { id: string; action: string; entity_type: string; created_at: string }[];
+  id_file_access_logs: { id: string; file_id: string; reason: string; created_at: string }[];
+}
+
+export default function FounderDashboardScreen() {
+  const { user, accessToken } = useAuth();
+  const { palette } = useTheme();
+  const [tab, setTab] = useState<Tab>('ID Queue');
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const [queue, setQueue] = useState<IDQueueItem[]>([]);
+  const [reports, setReports] = useState<ReportItem[]>([]);
+  const [domains, setDomains] = useState<DomainItem[]>([]);
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [audit, setAudit] = useState<AuditResp | null>(null);
+
+  const [previewMap, setPreviewMap] = useState<Record<string, { id?: string; selfie?: string }>>({});
+  const [decisionReason, setDecisionReason] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [newCollegeName, setNewCollegeName] = useState('');
+  const [newCollegeSlug, setNewCollegeSlug] = useState('');
+  const [newDomain, setNewDomain] = useState('');
+
+  const loadTab = useCallback(async () => {
+    if (!accessToken || user?.role !== 'founder') return;
+    setError(null);
+    try {
+      if (tab === 'ID Queue') {
+        setQueue(await apiRequest<IDQueueItem[]>('/founder/id-queue?status_filter=pending', { token: accessToken }));
+      } else if (tab === 'Reports') {
+        setReports(await apiRequest<ReportItem[]>('/founder/reports?status_filter=all', { token: accessToken }));
+      } else if (tab === 'Domains') {
+        setDomains(await apiRequest<DomainItem[]>('/founder/domains', { token: accessToken }));
+      } else if (tab === 'Users') {
+        setUsers(
+          await apiRequest<UserRow[]>(`/founder/users?q=${encodeURIComponent(userSearch)}`, {
+            token: accessToken,
+          })
+        );
+      } else if (tab === 'Audit Log') {
+        setAudit(await apiRequest<AuditResp>('/founder/audit-logs?limit=50', { token: accessToken }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load data');
+    }
+  }, [accessToken, tab, user?.role, userSearch]);
+
+  useEffect(() => {
+    void loadTab();
+  }, [loadTab]);
+
+  if (!user || user.role !== 'founder') {
+    return (
+      <Screen>
+        <Banner text="Founder access only (enforced server-side)." tone="error" />
+      </Screen>
+    );
+  }
+
+  const viewEncrypted = async (idvId: string, kind: 'id_card' | 'selfie') => {
+    if (!accessToken) return;
+    try {
+      const dataUrl = await fetchAuthorizedImageDataUrl(
+        `/founder/id-queue/${idvId}/files/${kind}`,
+        accessToken
+      );
+      setPreviewMap((prev) => ({
+        ...prev,
+        [idvId]: { ...prev[idvId], [kind === 'id_card' ? 'id' : 'selfie']: dataUrl },
+      }));
+      setMsg(`Opened private ${kind} (access logged to id_file_access_logs).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not decrypt image');
+    }
+  };
+
+  const decide = async (idvId: string, decision: 'approve' | 'reject' | 'retake') => {
+    if (!accessToken) return;
+    setError(null);
+    setMsg(null);
+    try {
+      await apiRequest(`/founder/id-queue/${idvId}/decision`, {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({
+          decision,
+          reason: decision === 'approve' ? null : decisionReason.trim(),
+        }),
+      });
+      setDecisionReason('');
+      setMsg(`Submission marked ${decision}.`);
+      await loadTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Decision failed');
+    }
+  };
+
+  const addDomain = async () => {
+    if (!accessToken) return;
+    setError(null);
+    setMsg(null);
+    try {
+      await apiRequest('/founder/domains', {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({
+          college_name: newCollegeName,
+          college_slug: newCollegeSlug,
+          domain: newDomain,
+        }),
+      });
+      setNewCollegeName('');
+      setNewCollegeSlug('');
+      setNewDomain('');
+      setMsg('Approved domain added.');
+      await loadTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add domain');
+    }
+  };
+
+  const toggleUser = async (u: UserRow) => {
+    if (!accessToken) return;
+    const action = u.status === 'disabled' ? 'restore' : 'disable';
+    await apiRequest(`/founder/users/${u.id}/${action}`, {
+      method: 'POST',
+      token: accessToken,
+      body: JSON.stringify({ reason: `Founder dashboard ${action}` }),
+    });
+    setMsg(`User ${u.email} ${action}d.`);
+    await loadTab();
+  };
+
+  return (
+    <Screen>
+      <ChipRow
+        options={['ID Queue', 'Reports', 'Domains', 'Users', 'Audit Log']}
+        value={tab}
+        onSelect={(v) => setTab(v as Tab)}
+      />
+      {error ? <Banner text={error} tone="error" /> : null}
+      {msg ? <Banner text={msg} tone="success" /> : null}
+
+      {tab === 'ID Queue' ? (
+        queue.length === 0 ? (
+          <Card><Text style={{ color: palette.textMuted }}>No pending ID verifications.</Text></Card>
+        ) : (
+          queue.map((item) => (
+            <Card key={item.id}>
+              <Text style={{ color: palette.text, fontWeight: '700', fontSize: 15 }}>
+                {item.user.name} · {item.user.role}
+              </Text>
+              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+                {item.user.email} · {item.user.college_name} · Advisory: {item.auto_decision}
+              </Text>
+              {item.checks.flags?.length ? (
+                <Text style={{ color: palette.warning, fontSize: 12 }}>
+                  Flags: {item.checks.flags.join(', ')}
+                </Text>
+              ) : null}
+              <View style={styles.btnRow}>
+                <PrimaryButton title="View ID Card" variant="secondary" onPress={() => viewEncrypted(item.id, 'id_card')} />
+                <PrimaryButton title="View Selfie" variant="secondary" onPress={() => viewEncrypted(item.id, 'selfie')} />
+              </View>
+              {previewMap[item.id]?.id || previewMap[item.id]?.selfie ? (
+                <View style={styles.btnRow}>
+                  {previewMap[item.id]?.id ? (
+                    <Image source={{ uri: previewMap[item.id].id }} style={styles.img} />
+                  ) : null}
+                  {previewMap[item.id]?.selfie ? (
+                    <Image source={{ uri: previewMap[item.id].selfie }} style={styles.img} />
+                  ) : null}
+                </View>
+              ) : null}
+              <Field
+                label="Reason (required for reject / retake)"
+                value={decisionReason}
+                onChangeText={setDecisionReason}
+                placeholder="e.g., Card name illegible"
+              />
+              <View style={styles.btnRow}>
+                <PrimaryButton title="Approve" onPress={() => decide(item.id, 'approve')} />
+                <PrimaryButton title="Retake" variant="secondary" onPress={() => decide(item.id, 'retake')} />
+                <PrimaryButton title="Reject" variant="danger" onPress={() => decide(item.id, 'reject')} />
+              </View>
+            </Card>
+          ))
+        )
+      ) : null}
+
+      {tab === 'Reports' ? (
+        reports.length === 0 ? (
+          <Card><Text style={{ color: palette.textMuted }}>No account reports.</Text></Card>
+        ) : (
+          reports.map((r) => (
+            <Card key={r.id}>
+              <Text style={{ color: palette.text, fontWeight: '700' }}>
+                {r.target_name || r.target_email || 'Reported Target'} · [{r.status}]
+              </Text>
+              <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+                Reason: {r.reason}{r.details ? ` — ${r.details}` : ''}
+              </Text>
+              {r.status === 'open' ? (
+                <PrimaryButton
+                  title="Mark Reviewed"
+                  variant="secondary"
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    await apiRequest(`/founder/reports/${r.id}/resolve`, {
+                      method: 'POST',
+                      token: accessToken,
+                      body: JSON.stringify({ status: 'reviewed', resolution_note: 'Reviewed by founder' }),
+                    });
+                    await loadTab();
+                  }}
+                />
+              ) : null}
+            </Card>
+          ))
+        )
+      ) : null}
+
+      {tab === 'Domains' ? (
+        <>
+          <Card>
+            <Text style={{ color: palette.text, fontWeight: '700' }}>Add Approved College Domain</Text>
+            <Field label="College Name" value={newCollegeName} onChangeText={setNewCollegeName} />
+            <Field label="Slug" value={newCollegeSlug} onChangeText={setNewCollegeSlug} autoCapitalize="none" />
+            <Field label="Email Domain" value={newDomain} onChangeText={setNewDomain} autoCapitalize="none" placeholder="college.edu.in" />
+            <PrimaryButton title="Add Domain" onPress={addDomain} />
+          </Card>
+          {domains.map((d) => (
+            <Card key={d.id}>
+              <Text style={{ color: palette.text, fontWeight: '700' }}>@{d.domain}</Text>
+              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+                {d.college_name} · {d.college_timezone} · {d.is_active ? 'Active' : 'Disabled'}
+              </Text>
+            </Card>
+          ))}
+        </>
+      ) : null}
+
+      {tab === 'Users' ? (
+        <>
+          <Card>
+            <Field label="Search all students & faculty" value={userSearch} onChangeText={setUserSearch} />
+            <PrimaryButton title="Search" variant="secondary" onPress={loadTab} />
+          </Card>
+          {users.map((u) => (
+            <Card key={u.id}>
+              <Text style={{ color: palette.text, fontWeight: '700' }}>
+                {u.name} · {u.role} [{u.status}]
+              </Text>
+              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>{u.email}</Text>
+              {u.role !== 'founder' ? (
+                <PrimaryButton
+                  title={u.status === 'disabled' ? 'Restore Account' : 'Disable Account'}
+                  variant={u.status === 'disabled' ? 'primary' : 'danger'}
+                  onPress={() => toggleUser(u)}
+                />
+              ) : null}
+            </Card>
+          ))}
+        </>
+      ) : null}
+
+      {tab === 'Audit Log' && audit ? (
+        <>
+          <Card>
+            <Text style={{ color: palette.text, fontWeight: '700' }}>
+              ID File Access Logs ({audit.id_file_access_logs.length})
+            </Text>
+            {audit.id_file_access_logs.slice(0, 15).map((x) => (
+              <Text key={x.id} style={{ color: palette.textMuted, fontSize: 12 }}>
+                {x.created_at} · {x.reason}
+              </Text>
+            ))}
+          </Card>
+          <Card>
+            <Text style={{ color: palette.text, fontWeight: '700' }}>
+              System Audit Logs ({audit.audit_logs.length})
+            </Text>
+            {audit.audit_logs.slice(0, 25).map((a) => (
+              <Text key={a.id} style={{ color: palette.textMuted, fontSize: 12 }}>
+                {a.created_at} · {a.action} ({a.entity_type})
+              </Text>
+            ))}
+          </Card>
+        </>
+      ) : null}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  btnRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  img: { width: 150, height: 110, borderRadius: 10, backgroundColor: '#111' },
+});

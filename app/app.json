@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "CampusLine",
+    "slug": "campusline",
+    "scheme": "campusline",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "CampusLine requires live camera access to capture your college ID card and liveness selfie. Gallery uploads are disabled."
+      }
+    },
+    "android": {
+      "package": "edu.campusline.app",
+      "permissions": ["android.permission.CAMERA"]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "CampusLine requires live camera access to verify your college ID card and selfie."
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}
