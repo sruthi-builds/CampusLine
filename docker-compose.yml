@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: campusline
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-campusline_dev_only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment before starting Compose}
     ports:
       - "5432:5432"
     volumes:
@@ -19,24 +19,30 @@ services:
     build: ./backend
     env_file: ./backend/.env
     environment:
-      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-campusline_dev_only}@postgres:5432/campusline
-      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:-campusline_app_dev}@postgres:5432/campusline
+      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/campusline
+      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD}@postgres:5432/campusline
+      APP_DB_ROLE_PASSWORD: ${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD}
     ports:
       - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
     command: >
-      sh -c "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+      sh -c "set -e; alembic upgrade head && python -m app.bootstrap_db && python -m app.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/readyz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
   worker:
     build: ./backend
     env_file: ./backend/.env
     environment:
-      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:-campusline_app_dev}@postgres:5432/campusline
-      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-campusline_dev_only}@postgres:5432/campusline
+      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD}@postgres:5432/campusline
     depends_on:
-      postgres:
+      api:
         condition: service_healthy
     command: python -m app.worker
 

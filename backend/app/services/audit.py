@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.database import temporary_system_rls_context
 from app.models.stage1 import AuditLog, Notification, User
 
 
@@ -62,15 +63,29 @@ def notify_all_founders(
     body: str,
     data: dict | None = None,
 ) -> int:
-    founders = db.query(User).filter(User.role == "founder", User.status == "active").all()
-    for founder in founders:
-        notify_user(
-            db,
-            user_id=founder.id,
-            college_id=college_id,
-            category=category,
-            title=title,
-            body=body,
-            data=data,
-        )
-    return len(founders)
+    """Create notifications for all active founders using a strictly scoped system RLS context.
+
+    Active founders have `college_id = NULL`, so a college-scoped caller cannot read them
+    under FORCE ROW LEVEL SECURITY. We elevate ONLY for the founder ID lookup and flushed
+    notification inserts, then immediately restore the caller's exact RLS context.
+    """
+    with temporary_system_rls_context(db):
+        founder_ids = [
+            row[0]
+            for row in db.query(User.id)
+            .filter(User.role == "founder", User.status == "active")
+            .all()
+        ]
+        for founder_id in founder_ids:
+            notify_user(
+                db,
+                user_id=founder_id,
+                college_id=college_id,
+                category=category,
+                title=title,
+                body=body,
+                data=data,
+            )
+        if founder_ids:
+            db.flush()
+    return len(founder_ids)

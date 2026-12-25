@@ -3,8 +3,10 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_JWT_FALLBACK = "dev-only-change-this-secret-key-32b"
 
 
 class Settings(BaseSettings):
@@ -27,7 +29,7 @@ class Settings(BaseSettings):
     app_db_role_password: str = ""
 
     # JWT / Sessions
-    jwt_secret: str = Field(min_length=16, default="dev-only-change-this-secret-key-32b")
+    jwt_secret: str = Field(min_length=16, default=DEV_JWT_FALLBACK)
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 30
     refresh_token_days: int = 30
@@ -70,6 +72,26 @@ class Settings(BaseSettings):
     graduation_cutoff_month: int = 6
     graduation_cutoff_day: int = 30
     worker_poll_seconds: int = 60
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        if self.app_env.strip().lower() == "production":
+            secret = self.jwt_secret.strip()
+            if (
+                not secret
+                or secret == DEV_JWT_FALLBACK
+                or secret.startswith("CHANGE_ME")
+                or len(secret) < 32
+            ):
+                raise ValueError(
+                    "JWT_SECRET must be explicitly set to a strong secret (at least 32 characters) "
+                    "and cannot use the development fallback when APP_ENV=production."
+                )
+        return self
+
+    @property
+    def is_local_dev(self) -> bool:
+        return self.app_env.strip().lower() in {"development", "dev", "local", "test"}
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import contextmanager
 from uuid import UUID
 
 from sqlalchemy import create_engine, text
@@ -68,6 +69,70 @@ def set_rls_context(
             "is_system": system_val,
         },
     )
+
+
+@contextmanager
+def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
+    """Temporarily scope transaction-local PostgreSQL RLS GUCs to system context.
+
+    Snapshots all four RLS settings before setting `app.is_system = 'true'` (is_local=true)
+    and restores the exact previous values in `finally:` so system access cannot leak to
+    subsequent statements in the same transaction or across pooled connections.
+    """
+    if db.bind is None or db.bind.dialect.name != "postgresql":
+        yield
+        return
+
+    prev_college_id, prev_is_founder, prev_user_id, prev_is_system = db.execute(
+        text(
+            """
+            SELECT
+                COALESCE(current_setting('app.current_college_id', true), ''),
+                COALESCE(current_setting('app.is_founder', true), ''),
+                COALESCE(current_setting('app.current_user_id', true), ''),
+                COALESCE(current_setting('app.is_system', true), '')
+            """
+        )
+    ).one()
+
+    db.execute(
+        text(
+            """
+            SELECT
+                set_config('app.current_college_id', '', true),
+                set_config('app.is_founder', 'false', true),
+                set_config('app.current_user_id', '', true),
+                set_config('app.is_system', 'true', true)
+            """
+        )
+    )
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        # On normal exit, restore strictly. If an exception aborted the PG transaction,
+        # avoid masking the original exception (rollback clears all SET LOCAL GUCs).
+        if not failed and db.is_active:
+            db.execute(
+                text(
+                    """
+                    SELECT
+                        set_config('app.current_college_id', :college_id, true),
+                        set_config('app.is_founder', :is_founder, true),
+                        set_config('app.current_user_id', :user_id, true),
+                        set_config('app.is_system', :is_system, true)
+                    """
+                ),
+                {
+                    "college_id": prev_college_id,
+                    "is_founder": prev_is_founder,
+                    "user_id": prev_user_id,
+                    "is_system": prev_is_system,
+                },
+            )
 
 
 def get_db() -> Generator[Session, None, None]:
