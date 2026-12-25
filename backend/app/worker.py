@@ -12,11 +12,13 @@ import argparse
 import time
 from datetime import UTC, datetime
 
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal, set_rls_context
 from app.models.stage1 import StudentProfile, User, UserSession
+from app.models.stage2 import STUDENT_GRADUATION_REVOKED_ROLES, ClubRole
 from app.services.audit import write_audit
 
 
@@ -45,6 +47,8 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
         .all()
     )
 
+    has_club_roles = inspect(db.get_bind()).has_table("club_roles")
+
     count = 0
     for user, profile in candidates:
         user.status = "graduated"
@@ -53,13 +57,36 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
             UserSession.user_id == user.id,
             UserSession.revoked_at.is_(None),
         ).update({"revoked_at": now})
+
+        revoked_roles = 0
+        if has_club_roles:
+            revoked_roles = (
+                db.query(ClubRole)
+                .filter(
+                    ClubRole.user_id == user.id,
+                    ClubRole.removed_at.is_(None),
+                    ClubRole.role.in_(STUDENT_GRADUATION_REVOKED_ROLES),
+                )
+                .update(
+                    {
+                        "removed_at": now,
+                        "removal_reason": f"Student graduated (class of {profile.grad_year})",
+                    },
+                    synchronize_session=False,
+                )
+            )
+
         write_audit(
             db,
             action="worker.student_graduated_disabled",
             entity_type="user",
             entity_id=user.id,
             college_id=user.college_id,
-            metadata={"grad_year": profile.grad_year, "cutoff_year": max_graduated_year},
+            metadata={
+                "grad_year": profile.grad_year,
+                "cutoff_year": max_graduated_year,
+                "club_roles_revoked": revoked_roles,
+            },
         )
         count += 1
 

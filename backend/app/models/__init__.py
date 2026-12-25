@@ -15,10 +15,24 @@ from app.models.stage1 import (
     User,
     UserSession,
 )
+from app.models.stage2 import (
+    Club,
+    ClubApplication,
+    ClubFollow,
+    ClubHandover,
+    ClubRole,
+    ClubVisit,
+)
 
 __all__ = [
     "AuditLog",
     "BackgroundJob",
+    "Club",
+    "ClubApplication",
+    "ClubFollow",
+    "ClubHandover",
+    "ClubRole",
+    "ClubVisit",
     "College",
     "CollegeDomain",
     "EmailVerification",
