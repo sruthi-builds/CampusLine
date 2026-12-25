@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: campusline
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-campusline_dev_only}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d campusline"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-campusline_dev_only}@postgres:5432/campusline
+      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:-campusline_app_dev}@postgres:5432/campusline
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:-campusline_app_dev}@postgres:5432/campusline
+      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-campusline_dev_only}@postgres:5432/campusline
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: python -m app.worker
+
+volumes:
+  pgdata:

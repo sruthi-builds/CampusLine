@@ -1,0 +1,93 @@
+"""Application configuration loaded exclusively from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = "development"
+    app_name: str = "CampusLine"
+    debug: bool = False
+    public_app_url: str = "http://localhost:8081"
+    api_prefix: str = "/api/v1"
+    cors_origins: str = "http://localhost:8081,http://localhost:19006,http://localhost:3000"
+
+    # Database URLs (environment-based so local PG 18.4, Docker PG 16, or hosted PG work identically)
+    database_url: str = "postgresql+psycopg://campusline_app:campusline_app_dev@127.0.0.1:5432/campusline"
+    database_migration_url: str = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/campusline"
+    app_db_role_password: str = ""
+
+    # JWT / Sessions
+    jwt_secret: str = Field(min_length=16, default="dev-only-change-this-secret-key-32b")
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 30
+    refresh_token_days: int = 30
+
+    # Authenticated encryption keys (base64-encoded 32-byte keys)
+    file_encryption_key: str = ""
+    email_payload_encryption_key: str = ""
+    local_storage_dir: str = "./storage/encrypted_files"
+
+    # Email settings
+    email_backend: str = "local_file"  # local_file | smtp
+    mail_outbox_dir: str = "./storage/mail_outbox"
+    email_from: str = "no-reply@campusline.app"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_use_tls: bool = True
+
+    email_verify_ttl_minutes: int = 60
+    password_reset_ttl_minutes: int = 30
+
+    # Seeded founder accounts (never registerable through public API)
+    founder_neel_email: str = "neel@campusline.app"
+    founder_neel_password: str = ""
+    founder_sruthi_email: str = "sruthi@campusline.app"
+    founder_sruthi_password: str = ""
+    founder_admin_email: str = "admin@campusline.app"
+    founder_admin_password: str = ""
+
+    # Conservative ID verification thresholds
+    id_blur_min_variance: float = 90.0
+    id_glare_max_ratio: float = 0.14
+    id_min_width: int = 400
+    id_min_height: int = 250
+    # Security default: ML scores NEVER auto-guarantee authenticity without founder review.
+    id_auto_approve_enabled: bool = False
+
+    # Graduation worker
+    graduation_cutoff_month: int = 6
+    graduation_cutoff_day: int = 30
+    worker_poll_seconds: int = 60
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def storage_path(self) -> Path:
+        p = Path(self.local_storage_dir)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def mail_outbox_path(self) -> Path:
+        p = Path(self.mail_outbox_dir)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
