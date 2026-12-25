@@ -24,10 +24,8 @@ from app.core.database import Base, get_db
 from app.core.security import hash_password
 from app.main import app
 from app.models.stage1 import (
-    AuditLog,
     College,
     CollegeDomain,
-    EncryptedFile,
     IDFileAccessLog,
     Notification,
     User,

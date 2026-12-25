@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import io
 import os
+from uuid import uuid4
 
 import numpy as np
 import pytest
+from cryptography.exceptions import InvalidTag
 from PIL import Image
 from pydantic import ValidationError
 
@@ -24,7 +26,6 @@ from app.schemas.stage1 import (
     StudentRegisterRequest,
 )
 from app.services.id_checker import analyze_id_and_selfie
-from uuid import uuid4
 
 
 def _make_jpeg_bytes(width: int = 800, height: int = 500, textured: bool = True, brightness: int = 120) -> bytes:
@@ -76,7 +77,7 @@ def test_aes_256_gcm_roundtrip_and_aad_tamper_rejected():
     assert decrypt_bytes(blob.ciphertext, blob.nonce_b64, key, aad=aad) == plaintext
 
     # Wrong AAD must fail authentication
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidTag):
         decrypt_bytes(blob.ciphertext, blob.nonce_b64, key, aad=b"college-b:user-2:id_card")
 
 
