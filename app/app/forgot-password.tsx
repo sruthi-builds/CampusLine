@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import { Banner, Card, Field, PrimaryButton, Screen } from '@/components/UI';
 
@@ -39,6 +40,11 @@ export default function ForgotPasswordScreen() {
           placeholder="you@snuchennai.edu.in"
         />
         <PrimaryButton title="Send Reset Link" onPress={onSubmit} loading={loading} />
+        <PrimaryButton
+          title="Enter Reset Token"
+          variant="secondary"
+          onPress={() => router.push('/reset-password')}
+        />
       </Card>
     </Screen>
   );

@@ -45,23 +45,56 @@ export interface ApiError extends Error {
   status: number;
 }
 
+const REQUEST_TIMEOUT_MS = 20_000;
+
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit & { token?: string | null } = {}
+  options: RequestInit & { token?: string | null; timeoutMs?: number } = {}
 ): Promise<T> {
-  const { token, headers, ...rest } = options;
+  const { token, headers, timeoutMs = REQUEST_TIMEOUT_MS, signal: externalSignal, ...rest } = options;
   const authHeader: Record<string, string> = {};
   if (token) authHeader.Authorization = `Bearer ${token}`;
 
   const isFormData = typeof FormData !== 'undefined' && rest.body instanceof FormData;
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...rest,
-    headers: {
-      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-      ...authHeader,
-      ...(headers as Record<string, string> | undefined),
-    },
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...rest,
+      signal: controller.signal,
+      headers: {
+        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+        ...authHeader,
+        ...(headers as Record<string, string> | undefined),
+      },
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Request timed out — check server connection and Wi-Fi.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
