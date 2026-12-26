@@ -64,5 +64,5 @@ Requires an Apple Developer account for device provisioning / TestFlight distrib
 
 ## 5. Verification Before Going Live
 - Confirm `campusline_app` has `rolsuper = false` and `rolbypassrls = false`.
-- Configure Razorpay webhook URL to `https://api.your-domain.example/api/v1/payments/webhook/razorpay`.
-- Verify `/health` returns `200 OK`.
+- Configure Razorpay webhook URL to `https://api.your-domain.example/api/v1/payments/webhook`.
+- Verify `/healthz` and `/readyz` return `200 OK`.
