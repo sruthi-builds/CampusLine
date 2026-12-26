@@ -1,9 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { apiRequest, fetchAuthorizedImageDataUrl } from '@/api/client';
-import { Banner, Card, ChipRow, Field, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestChipRow,
+  DestInput,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 
 type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'Users' | 'Recovery' | 'Audit Log';
 
@@ -52,7 +61,7 @@ interface AuditResp {
 
 export default function FounderDashboardScreen() {
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('observatory');
   const [tab, setTab] = useState<Tab>('ID Queue');
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -109,9 +118,11 @@ export default function FounderDashboardScreen() {
 
   if (!user || user.role !== 'founder') {
     return (
-      <Screen>
-        <Banner text="Founder access only (enforced server-side)." tone="error" />
-      </Screen>
+      <DestinationScreen theme="observatory" kicker="Campus Observatory" title="Command Desk">
+        <DestPanel theme="observatory">
+          <DestBanner theme="observatory" text="Founder access only (enforced server-side)." tone="error" />
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
@@ -217,97 +228,119 @@ export default function FounderDashboardScreen() {
   };
 
   return (
-    <Screen>
-      <ChipRow
+    <DestinationScreen
+      theme="observatory"
+      kicker="Campus Observatory"
+      title="Founder Command Desk"
+      subtitle="Platform oversight, encrypted ID verification, safety reports, domains, recovery & audit logs."
+      onRefresh={() => void loadTab()}
+    >
+      <DestChipRow
+        theme="observatory"
         options={['ID Queue', 'Reports', 'Domains', 'Users', 'Recovery', 'Audit Log']}
         value={tab}
         onSelect={(v) => setTab(v as Tab)}
       />
-      {error ? <Banner text={error} tone="error" /> : null}
-      {msg ? <Banner text={msg} tone="success" /> : null}
+      {error ? <DestBanner theme="observatory" text={error} tone="error" /> : null}
+      {msg ? <DestBanner theme="observatory" text={msg} tone="success" /> : null}
 
       {tab === 'ID Queue' ? (
         <>
-          <ChipRow
+          <DestChipRow
+            theme="observatory"
             options={['pending', 'retake', 'approved', 'rejected', 'all']}
             value={idFilter}
             onSelect={(v) => setIdFilter(v as typeof idFilter)}
           />
           {queue.length === 0 ? (
-            <Card><Text style={{ color: palette.textMuted }}>No {idFilter} ID verifications.</Text></Card>
+            <DestPanel theme="observatory">
+              <Text style={{ color: t.textMuted }}>No {idFilter} ID verifications.</Text>
+            </DestPanel>
           ) : (
             queue.map((item) => (
-            <Card key={item.id}>
-              <Text style={{ color: palette.text, fontWeight: '700', fontSize: 15 }}>
-                {item.user.name} · {item.user.role}
-              </Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
-                {item.user.email} · {item.user.college_name} · Advisory: {item.auto_decision}
-              </Text>
-              {item.checks.flags?.length ? (
-                <Text style={{ color: palette.warning, fontSize: 12 }}>
-                  Flags: {item.checks.flags.join(', ')}
-                </Text>
-              ) : null}
-              <View style={styles.btnRow}>
-                <PrimaryButton title="View ID Card" variant="secondary" onPress={() => viewEncrypted(item.id, 'id_card')} />
-                <PrimaryButton title="View Selfie" variant="secondary" onPress={() => viewEncrypted(item.id, 'selfie')} />
-              </View>
-              {previewMap[item.id]?.id || previewMap[item.id]?.selfie ? (
-                <View style={styles.btnRow}>
-                  {previewMap[item.id]?.id ? (
-                    <Image source={{ uri: previewMap[item.id].id }} style={styles.img} />
-                  ) : null}
-                  {previewMap[item.id]?.selfie ? (
-                    <Image source={{ uri: previewMap[item.id].selfie }} style={styles.img} />
-                  ) : null}
+              <DestPanel key={item.id} theme="observatory">
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: t.text, fontWeight: '800', fontSize: 15, flex: 1 }}>
+                    {item.user.name}
+                  </Text>
+                  <DestBadge theme="observatory" label={item.user.role} tone="accent" />
                 </View>
-              ) : null}
-              <Field
-                label="Reason (required for reject / retake)"
-                value={decisionReason}
-                onChangeText={setDecisionReason}
-                placeholder="e.g., Card name illegible"
-              />
-              <View style={styles.btnRow}>
-                <PrimaryButton title="Approve" onPress={() => decide(item.id, 'approve')} />
-                <PrimaryButton title="Retake" variant="secondary" onPress={() => decide(item.id, 'retake')} />
-                <PrimaryButton title="Reject" variant="danger" onPress={() => decide(item.id, 'reject')} />
-              </View>
-            </Card>
-          ))
-        )}
+                <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
+                  {item.user.email} · {item.user.college_name} · Advisory: {item.auto_decision}
+                </Text>
+                {item.checks.flags?.length ? (
+                  <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>
+                    Flags: {item.checks.flags.join(', ')}
+                  </Text>
+                ) : null}
+                <View style={styles.btnRow}>
+                  <DestButton theme="observatory" title="View ID Card" variant="secondary" onPress={() => viewEncrypted(item.id, 'id_card')} />
+                  <DestButton theme="observatory" title="View Selfie" variant="secondary" onPress={() => viewEncrypted(item.id, 'selfie')} />
+                </View>
+                {previewMap[item.id]?.id || previewMap[item.id]?.selfie ? (
+                  <View style={styles.btnRow}>
+                    {previewMap[item.id]?.id ? (
+                      <Image source={{ uri: previewMap[item.id].id }} style={styles.img} />
+                    ) : null}
+                    {previewMap[item.id]?.selfie ? (
+                      <Image source={{ uri: previewMap[item.id].selfie }} style={styles.img} />
+                    ) : null}
+                  </View>
+                ) : null}
+                <DestInput
+                  theme="observatory"
+                  label="Reason (required for reject / retake)"
+                  value={decisionReason}
+                  onChangeText={setDecisionReason}
+                  placeholder="e.g., Card name illegible"
+                />
+                <View style={styles.btnRow}>
+                  <DestButton theme="observatory" title="Approve" onPress={() => decide(item.id, 'approve')} />
+                  <DestButton theme="observatory" title="Retake" variant="secondary" onPress={() => decide(item.id, 'retake')} />
+                  <DestButton theme="observatory" title="Reject" variant="danger" onPress={() => decide(item.id, 'reject')} />
+                </View>
+              </DestPanel>
+            ))
+          )}
         </>
       ) : null}
 
       {tab === 'Reports' ? (
         <>
-          <ChipRow
+          <DestChipRow
+            theme="observatory"
             options={['all', 'open', 'reviewed', 'actioned', 'dismissed']}
             value={reportFilter}
             onSelect={(v) => setReportFilter(v as typeof reportFilter)}
           />
           {reports.length === 0 ? (
-            <Card><Text style={{ color: palette.textMuted }}>No account reports.</Text></Card>
+            <DestPanel theme="observatory">
+              <Text style={{ color: t.textMuted }}>No account reports.</Text>
+            </DestPanel>
           ) : (
             reports.map((r) => (
-              <Card key={r.id}>
-                <Text style={{ color: palette.text, fontWeight: '700' }}>
-                  {r.target_name || r.target_email || 'Reported Target'} · [{r.status}]
-                </Text>
-                <Text style={{ color: palette.textMuted, fontSize: 13 }}>
-                  Reason: {r.reason}{r.details ? ` — ${r.details}` : ''}
+              <DestPanel key={r.id} theme="observatory">
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                    {r.target_name || r.target_email || 'Reported Target'}
+                  </Text>
+                  <DestBadge theme="observatory" label={r.status} tone={r.status === 'actioned' ? 'danger' : 'secondary'} />
+                </View>
+                <Text style={{ color: t.textMuted, fontSize: 13 }}>
+                  Reason: {r.reason}
+                  {r.details ? ` — ${r.details}` : ''}
                 </Text>
                 {r.reported_message_snapshot ? (
-                  <Text style={{ color: palette.warning, fontSize: 12 }}>
+                  <Text style={{ color: t.accent, fontSize: 12 }}>
                     Reported snapshot: &quot;{r.reported_message_snapshot}&quot;
                   </Text>
                 ) : null}
                 {r.status === 'open' ? (
                   <View style={styles.btnRow}>
                     {(['reviewed', 'actioned', 'dismissed'] as const).map((nextStatus) => (
-                      <PrimaryButton
+                      <DestButton
                         key={nextStatus}
+                        theme="observatory"
                         title={nextStatus === 'reviewed' ? 'Mark Reviewed' : nextStatus === 'actioned' ? 'Mark Actioned' : 'Dismiss'}
                         variant={nextStatus === 'dismissed' ? 'secondary' : nextStatus === 'actioned' ? 'danger' : 'primary'}
                         onPress={async () => {
@@ -324,7 +357,7 @@ export default function FounderDashboardScreen() {
                     ))}
                   </View>
                 ) : null}
-              </Card>
+              </DestPanel>
             ))
           )}
         </>
@@ -332,20 +365,26 @@ export default function FounderDashboardScreen() {
 
       {tab === 'Domains' ? (
         <>
-          <Card>
-            <Text style={{ color: palette.text, fontWeight: '700' }}>Add Approved College Domain</Text>
-            <Field label="College Name" value={newCollegeName} onChangeText={setNewCollegeName} />
-            <Field label="Slug" value={newCollegeSlug} onChangeText={setNewCollegeSlug} autoCapitalize="none" />
-            <Field label="Email Domain" value={newDomain} onChangeText={setNewDomain} autoCapitalize="none" placeholder="college.edu.in" />
-            <PrimaryButton title="Add Domain" onPress={addDomain} />
-          </Card>
+          <DestPanel theme="observatory">
+            <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT, fontSize: 16 }}>
+              Add Approved College Domain
+            </Text>
+            <DestInput theme="observatory" label="College Name" value={newCollegeName} onChangeText={setNewCollegeName} />
+            <DestInput theme="observatory" label="Slug" value={newCollegeSlug} onChangeText={setNewCollegeSlug} autoCapitalize="none" />
+            <DestInput theme="observatory" label="Email Domain" value={newDomain} onChangeText={setNewDomain} autoCapitalize="none" placeholder="college.edu.in" />
+            <DestButton theme="observatory" title="Add Domain" onPress={addDomain} />
+          </DestPanel>
           {domains.map((d) => (
-            <Card key={d.id}>
-              <Text style={{ color: palette.text, fontWeight: '700' }}>@{d.domain}</Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
-                {d.college_name} · {d.college_timezone} · {d.is_active ? 'Active' : 'Disabled'}
+            <DestPanel key={d.id} theme="observatory">
+              <View style={styles.rowBetween}>
+                <Text style={{ color: t.text, fontWeight: '800', fontSize: 15 }}>@{d.domain}</Text>
+                <DestBadge theme="observatory" label={d.is_active ? 'Active' : 'Disabled'} tone={d.is_active ? 'success' : 'danger'} />
+              </View>
+              <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
+                {d.college_name} · {d.college_timezone}
               </Text>
-              <PrimaryButton
+              <DestButton
+                theme="observatory"
                 title={d.is_active ? 'Disable Domain' : 'Enable Domain'}
                 variant={d.is_active ? 'danger' : 'secondary'}
                 onPress={async () => {
@@ -363,92 +402,99 @@ export default function FounderDashboardScreen() {
                   }
                 }}
               />
-            </Card>
+            </DestPanel>
           ))}
         </>
       ) : null}
 
       {tab === 'Users' ? (
         <>
-          <Card>
-            <Field label="Search all students & faculty" value={userSearch} onChangeText={setUserSearch} />
-            <ChipRow
+          <DestPanel theme="observatory">
+            <DestInput theme="observatory" label="Search all students & faculty" value={userSearch} onChangeText={setUserSearch} />
+            <DestChipRow
+              theme="observatory"
               options={['all', 'student', 'faculty_mgmt', 'founder']}
               value={roleFilter}
               onSelect={(v) => setRoleFilter(v as typeof roleFilter)}
             />
-            <ChipRow
+            <DestChipRow
+              theme="observatory"
               options={['all', 'active', 'pending_id', 'disabled', 'graduated']}
               value={userStatusFilter}
               onSelect={(v) => setUserStatusFilter(v as typeof userStatusFilter)}
             />
-            <PrimaryButton title="Search" variant="secondary" onPress={loadTab} />
-          </Card>
+            <DestButton theme="observatory" title="Search" variant="secondary" onPress={loadTab} />
+          </DestPanel>
           {users.map((u) => (
-            <Card key={u.id}>
-              <Text style={{ color: palette.text, fontWeight: '700' }}>
-                {u.name} · {u.role} [{u.status}]
-              </Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>{u.email}</Text>
+            <DestPanel key={u.id} theme="observatory">
+              <View style={styles.rowBetween}>
+                <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                  {u.name} · {u.role}
+                </Text>
+                <DestBadge theme="observatory" label={u.status} tone={u.status === 'active' ? 'success' : 'danger'} />
+              </View>
+              <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{u.email}</Text>
               {u.role !== 'founder' ? (
-                <PrimaryButton
+                <DestButton
+                  theme="observatory"
                   title={u.status === 'disabled' ? 'Restore Account' : 'Disable Account'}
                   variant={u.status === 'disabled' ? 'primary' : 'danger'}
                   onPress={() => toggleUser(u)}
                 />
               ) : null}
-            </Card>
+            </DestPanel>
           ))}
         </>
       ) : null}
 
       {tab === 'Recovery' ? (
-        <Card>
-          <Text style={{ color: palette.text, fontWeight: '700', fontSize: 15 }}>
+        <DestPanel theme="observatory">
+          <Text style={{ color: t.accent, fontWeight: '800', fontSize: 16.5, fontFamily: SERIF_FONT }}>
             Emergency Coordinator Recovery
           </Text>
-          <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+          <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 19 }}>
             Uses scoped Stage 2B founder recovery RLS for a single club ID only. Does not grant
             access to private applications, handovers, or student chats.
           </Text>
-          <Field label="Club UUID" value={recClubId} onChangeText={setRecClubId} autoCapitalize="none" placeholder="00000000-0000-..." />
-          <Field label="Replacement Active Faculty User UUID" value={recNewFacId} onChangeText={setRecNewFacId} autoCapitalize="none" placeholder="00000000-0000-..." />
-          <Field label="Existing Coordinator UUID to Remove (optional)" value={recRemoveFacId} onChangeText={setRecRemoveFacId} autoCapitalize="none" placeholder="Leave blank to add without removing" />
-          <Field label="Audit Reason (required)" value={recReason} onChangeText={setRecReason} placeholder="e.g., Coordinator departed campus" />
-          <PrimaryButton title="Reassign Faculty Coordinator" variant="danger" onPress={() => void reassignCoordinator()} />
-        </Card>
+          <DestInput theme="observatory" label="Club UUID" value={recClubId} onChangeText={setRecClubId} autoCapitalize="none" placeholder="00000000-0000-..." />
+          <DestInput theme="observatory" label="Replacement Active Faculty User UUID" value={recNewFacId} onChangeText={setRecNewFacId} autoCapitalize="none" placeholder="00000000-0000-..." />
+          <DestInput theme="observatory" label="Existing Coordinator UUID to Remove (optional)" value={recRemoveFacId} onChangeText={setRecRemoveFacId} autoCapitalize="none" placeholder="Leave blank to add without removing" />
+          <DestInput theme="observatory" label="Audit Reason (required)" value={recReason} onChangeText={setRecReason} placeholder="e.g., Coordinator departed campus" />
+          <DestButton theme="observatory" title="Reassign Faculty Coordinator" variant="danger" onPress={() => void reassignCoordinator()} />
+        </DestPanel>
       ) : null}
 
       {tab === 'Audit Log' && audit ? (
         <>
-          <PrimaryButton title="Refresh Audit Logs" variant="secondary" onPress={() => void loadTab()} />
-          <Card>
-            <Text style={{ color: palette.text, fontWeight: '700' }}>
+          <DestButton theme="observatory" title="Refresh Audit Logs" variant="secondary" onPress={() => void loadTab()} />
+          <DestPanel theme="observatory">
+            <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT }}>
               ID File Access Logs ({audit.id_file_access_logs.length})
             </Text>
             {audit.id_file_access_logs.slice(0, 15).map((x) => (
-              <Text key={x.id} style={{ color: palette.textMuted, fontSize: 12 }}>
+              <Text key={x.id} style={{ color: t.textMuted, fontSize: 12 }}>
                 {x.created_at} · {x.reason}
               </Text>
             ))}
-          </Card>
-          <Card>
-            <Text style={{ color: palette.text, fontWeight: '700' }}>
+          </DestPanel>
+          <DestPanel theme="observatory">
+            <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT }}>
               System Audit Logs ({audit.audit_logs.length})
             </Text>
             {audit.audit_logs.slice(0, 25).map((a) => (
-              <Text key={a.id} style={{ color: palette.textMuted, fontSize: 12 }}>
+              <Text key={a.id} style={{ color: t.textMuted, fontSize: 12 }}>
                 {a.created_at} · {a.action} ({a.entity_type})
               </Text>
             ))}
-          </Card>
+          </DestPanel>
         </>
       ) : null}
-    </Screen>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   btnRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  img: { width: 150, height: 110, borderRadius: 10, backgroundColor: '#111' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  img: { width: 150, height: 110, borderRadius: 10, backgroundColor: '#111', borderWidth: 1, borderColor: '#D9B25F' },
 });

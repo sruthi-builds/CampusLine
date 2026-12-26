@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, Field, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBanner,
+  DestButton,
+  DestInput,
+  DestPanel,
+  DestinationScreen,
+} from '@/components/world/DestinationScreen';
 import { useAuth, UserProfile } from '@/context/AuthContext';
 
 interface TokenResp {
@@ -42,14 +48,21 @@ export default function VerifyEmailScreen() {
   }, [params.token]);
 
   return (
-    <Screen>
-      <Card>
-        <Banner
+    <DestinationScreen
+      theme="campus"
+      kicker="CampusLine Verification"
+      title="Verify Your Email"
+      subtitle="Confirm your college inbox to unlock live ID verification."
+    >
+      <DestPanel theme="campus">
+        <DestBanner
+          theme="campus"
           text="Paste the single-use verification token from your college email (in local dev, check backend/storage/mail_outbox)."
           tone="info"
         />
-        {error ? <Banner text={error} tone="error" /> : null}
-        <Field
+        {error ? <DestBanner theme="campus" text={error} tone="error" /> : null}
+        <DestInput
+          theme="campus"
           label="Verification Token"
           value={token}
           onChangeText={setToken}
@@ -58,13 +71,14 @@ export default function VerifyEmailScreen() {
           textContentType="oneTimeCode"
           placeholder="Paste token from email link"
         />
-        <PrimaryButton
+        <DestButton
+          theme="campus"
           title="Verify Email & Create Account"
           onPress={() => verify(token)}
           loading={loading}
           disabled={!token.trim()}
         />
-      </Card>
-    </Screen>
+      </DestPanel>
+    </DestinationScreen>
   );
 }

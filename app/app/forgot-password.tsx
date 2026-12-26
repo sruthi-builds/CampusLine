@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, Field, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBanner,
+  DestButton,
+  DestInput,
+  DestPanel,
+  DestinationScreen,
+} from '@/components/world/DestinationScreen';
 
 export default function ForgotPasswordScreen() {
   const [email, setEmail] = useState('');
@@ -27,11 +33,17 @@ export default function ForgotPasswordScreen() {
   };
 
   return (
-    <Screen>
-      <Card>
-        {error ? <Banner text={error} tone="error" /> : null}
-        {msg ? <Banner text={msg} tone="success" /> : null}
-        <Field
+    <DestinationScreen
+      theme="campus"
+      kicker="Account Recovery"
+      title="Forgot Password"
+      subtitle="We will send a single-use reset token to your registered email address."
+    >
+      <DestPanel theme="campus">
+        {error ? <DestBanner theme="campus" text={error} tone="error" /> : null}
+        {msg ? <DestBanner theme="campus" text={msg} tone="success" /> : null}
+        <DestInput
+          theme="campus"
           label="Account Email"
           value={email}
           onChangeText={setEmail}
@@ -41,13 +53,14 @@ export default function ForgotPasswordScreen() {
           keyboardType="email-address"
           placeholder="you@snuchennai.edu.in"
         />
-        <PrimaryButton title="Send Reset Link" onPress={onSubmit} loading={loading} />
-        <PrimaryButton
+        <DestButton theme="campus" title="Send Reset Link" onPress={onSubmit} loading={loading} />
+        <DestButton
+          theme="campus"
           title="Enter Reset Token"
           variant="secondary"
           onPress={() => router.push('/reset-password')}
         />
-      </Card>
-    </Screen>
+      </DestPanel>
+    </DestinationScreen>
   );
 }

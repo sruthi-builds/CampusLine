@@ -10,7 +10,8 @@
       "bundleIdentifier": "edu.campusline.app",
       "supportsTablet": true,
       "infoPlist": {
-        "NSCameraUsageDescription": "CampusLine requires live camera access to capture your college ID card and liveness selfie. Gallery uploads are disabled.",
+        "NSCameraUsageDescription": "CampusLine requires live camera access to capture your college ID card, liveness selfie, and scan event QR passes. Gallery uploads are disabled for ID verification.",
+        "LSApplicationQueriesSchemes": ["tez", "phonepe", "paytmmp", "upi"],
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
         }
@@ -34,7 +35,14 @@
           "recordAudioAndroid": false
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow CampusLine to select photos for your profile avatar, club logo, or event poster."
+        }
+      ],
+      "expo-notifications"
     ]
   }
 }

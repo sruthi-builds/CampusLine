@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  ImageBackground,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -18,6 +19,8 @@ import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { formatPrice, type EventItem } from '@/types/events';
+
+const LONDON_BG = require('../../assets/events/london_eye_bg.jpg');
 
 type TimeFilter = 'all' | 'today' | 'this_week' | 'later';
 
@@ -62,10 +65,167 @@ export default function EventsScreen() {
     router.push({ pathname: '/(student)/event/[eventId]', params: { eventId: ev.id } });
   };
 
+  const resetFilters = () => {
+    setQuery('');
+    setTimeFilter('all');
+    setBookmarkedOnly(false);
+  };
+
+  const isWheel = viewMode === 'wheel';
+
+  const controls = (
+    <View style={styles.controls}>
+      <View style={styles.rowBetween}>
+        <Text style={[styles.heading, { color: isWheel ? '#FFFFFF' : palette.text }]}>
+          {clubId ? 'Club Events' : 'Events Wheel'}
+        </Text>
+        <View style={styles.topActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Refresh events"
+            onPress={() => {
+              setRefreshing(true);
+              void load({ silent: true });
+            }}
+            style={[
+              styles.pill,
+              isWheel ? styles.glassPill : { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={{ color: isWheel ? '#F3E8FF' : palette.text, fontWeight: '800', fontSize: 12 }}>
+              ↻
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open Ticket Wallet"
+            onPress={() => router.push('/(student)/wallet')}
+            style={[
+              styles.pill,
+              isWheel
+                ? { backgroundColor: 'rgba(245,158,11,0.22)', borderColor: '#FBBF24' }
+                : { backgroundColor: palette.surface, borderColor: palette.primary },
+            ]}
+          >
+            <Text style={{ color: isWheel ? '#FDE68A' : palette.primary, fontWeight: '800', fontSize: 12 }}>
+              Wallet
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <TextInput
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search events, venues, clubs…"
+        placeholderTextColor={isWheel ? 'rgba(226,232,240,0.72)' : palette.textMuted}
+        style={[
+          styles.input,
+          isWheel
+            ? { backgroundColor: 'rgba(10, 14, 34, 0.56)', borderColor: 'rgba(216,180,254,0.34)', color: '#FFFFFF' }
+            : { backgroundColor: palette.surface, borderColor: palette.border, color: palette.text },
+        ]}
+      />
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterStrip}>
+        {(['all', 'today', 'this_week', 'later'] as const).map((t) => {
+          const active = timeFilter === t;
+          return (
+            <Pressable
+              key={t}
+              onPress={() => setTimeFilter(t)}
+              style={[
+                styles.pill,
+                active
+                  ? { backgroundColor: isWheel ? '#F59E0B' : palette.primary, borderColor: isWheel ? '#F59E0B' : palette.primary }
+                  : isWheel
+                  ? styles.glassPill
+                  : { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? (isWheel ? '#0F172A' : palette.primaryText) : isWheel ? '#F1F5F9' : palette.text,
+                  fontSize: 11.5,
+                  fontWeight: '800',
+                }}
+              >
+                {t === 'all' ? 'All' : t === 'today' ? 'Today' : t === 'this_week' ? 'This Week' : 'Later'}
+              </Text>
+            </Pressable>
+          );
+        })}
+        <Pressable
+          onPress={() => setBookmarkedOnly((v) => !v)}
+          style={[
+            styles.pill,
+            bookmarkedOnly
+              ? { backgroundColor: '#9333EA', borderColor: '#C084FC' }
+              : isWheel
+              ? styles.glassPill
+              : { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <Text style={{ color: bookmarkedOnly || isWheel ? '#FFFFFF' : palette.text, fontSize: 11.5, fontWeight: '800' }}>
+            ★ Saved
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setViewMode((v) => (v === 'wheel' ? 'list' : 'wheel'))}
+          style={[
+            styles.pill,
+            isWheel ? styles.glassPill : { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <Text style={{ color: isWheel ? '#FDE68A' : palette.text, fontSize: 11.5, fontWeight: '800' }}>
+            {isWheel ? 'List View' : 'Wheel View'}
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </View>
+  );
+
+  // Full-bleed photorealistic London riverside twilight scene in Wheel View.
+  if (isWheel) {
+    return (
+      <ImageBackground source={LONDON_BG} style={styles.bgFull} resizeMode="cover">
+        {/* Soft cinematic vignette scrim improving control & wheel legibility without flattening the sky */}
+        <View style={styles.scrim}>
+          <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safe}>
+            <View style={styles.wheelPage}>
+              {controls}
+              {error ? <Banner tone="error" text={error} /> : null}
+              {loading ? (
+                <View style={styles.centerWheel}>
+                  <ActivityIndicator size="large" color="#FBBF24" />
+                  <Text style={styles.loadingText}>Loading riverside events…</Text>
+                </View>
+              ) : events.length === 0 ? (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyTitle}>No events on the wheel</Text>
+                  <Text style={styles.emptyDesc}>
+                    Try clearing your filters or check back once clubs publish upcoming events.
+                  </Text>
+                  <PrimaryButton title="Reset Filters" variant="secondary" onPress={resetFilters} />
+                </View>
+              ) : (
+                <FerrisWheel
+                  events={events}
+                  timezone={user?.college?.timezone}
+                  onSelectEvent={openEvent}
+                />
+              )}
+            </View>
+          </SafeAreaView>
+        </View>
+      </ImageBackground>
+    );
+  }
+
   return (
     <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.safe, { backgroundColor: palette.background }]}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={styles.listContent}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -78,75 +238,21 @@ export default function EventsScreen() {
         }
       >
         <View style={styles.inner}>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.heading, { color: palette.text }]}>
-              {clubId ? 'Club Events' : 'Campus Events Wheel'}
-            </Text>
-            <Pressable
-              onPress={() => router.push('/(student)/wallet')}
-              style={[styles.pill, { backgroundColor: palette.surface, borderColor: palette.primary }]}
-            >
-              <Text style={{ color: palette.primary, fontWeight: '800', fontSize: 12 }}>Wallet</Text>
-            </Pressable>
-          </View>
-
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search events, venues, clubs…"
-            placeholderTextColor={palette.textMuted}
-            style={[styles.input, { backgroundColor: palette.surface, borderColor: palette.border, color: palette.text }]}
-          />
-
-          <View style={styles.rowWrap}>
-            {(['all', 'today', 'this_week', 'later'] as const).map((t) => (
-              <Pressable
-                key={t}
-                onPress={() => setTimeFilter(t)}
-                style={[styles.pill, { backgroundColor: timeFilter === t ? palette.primary : palette.surface, borderColor: timeFilter === t ? palette.primary : palette.border }]}
-              >
-                <Text style={{ color: timeFilter === t ? palette.primaryText : palette.text, fontSize: 12, fontWeight: '700' }}>
-                  {t === 'all' ? 'All' : t === 'today' ? 'Today' : t === 'this_week' ? 'This Week' : 'Later'}
-                </Text>
-              </Pressable>
-            ))}
-            <Pressable
-              onPress={() => setBookmarkedOnly((v) => !v)}
-              style={[styles.pill, { backgroundColor: bookmarkedOnly ? palette.accent : palette.surface, borderColor: bookmarkedOnly ? palette.accent : palette.border }]}
-            >
-              <Text style={{ color: bookmarkedOnly ? '#FFFFFF' : palette.text, fontSize: 12, fontWeight: '700' }}>
-                ★ Saved
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setViewMode((v) => (v === 'wheel' ? 'list' : 'wheel'))}
-              style={[styles.pill, { backgroundColor: palette.surface, borderColor: palette.border }]}
-            >
-              <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>
-                {viewMode === 'wheel' ? 'List View' : 'Wheel View'}
-              </Text>
-            </Pressable>
-          </View>
-
+          {controls}
           {error ? <Banner tone="error" text={error} /> : null}
-
           {loading ? (
-            <View style={styles.center}>
+            <View style={styles.centerList}>
               <ActivityIndicator size="large" color={palette.primary} />
             </View>
           ) : events.length === 0 ? (
             <Card>
-              <Text style={{ color: palette.text, fontWeight: '700' }}>No events on the wheel</Text>
+              <Text style={{ color: palette.text, fontWeight: '700' }}>No matching events</Text>
               <Text style={{ color: palette.textMuted, fontSize: 13 }}>
                 Try clearing your filters or check back once clubs publish upcoming events.
               </Text>
-              <PrimaryButton title="Reset Filters" variant="secondary" onPress={() => { setQuery(''); setTimeFilter('all'); setBookmarkedOnly(false); }} />
+              <PrimaryButton title="Reset Filters" variant="secondary" onPress={resetFilters} />
             </Card>
-          ) : viewMode === 'wheel' ? (
-            <FerrisWheel events={events} onSelectEvent={openEvent} />
-          ) : null}
-
-          {events.length > 0 ? (
+          ) : (
             events.map((ev) => (
               <Pressable key={ev.id} onPress={() => openEvent(ev)}>
                 <Card>
@@ -167,7 +273,7 @@ export default function EventsScreen() {
                 </Card>
               </Pressable>
             ))
-          ) : null}
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -175,13 +281,48 @@ export default function EventsScreen() {
 }
 
 const styles = StyleSheet.create({
+  bgFull: { flex: 1, width: '100%', height: '100%', backgroundColor: '#070B1E' },
+  scrim: { flex: 1, backgroundColor: 'rgba(7, 11, 30, 0.22)' },
   safe: { flex: 1 },
-  content: { padding: 14, paddingBottom: 38 },
+  wheelPage: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 740,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 8,
+    gap: 8,
+  },
+  listContent: { padding: 14, paddingBottom: 38 },
   inner: { width: '100%', maxWidth: 740, alignSelf: 'center', gap: 12 },
-  heading: { fontSize: 20, fontWeight: '800' },
+  controls: { gap: 7 },
+  heading: {
+    fontSize: 19,
+    fontWeight: '900',
+    letterSpacing: 0.2,
+    textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
-  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
-  center: { paddingVertical: 30, alignItems: 'center' },
+  topActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  filterStrip: { gap: 6, paddingVertical: 1 },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, fontSize: 13.5 },
+  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 5.5 },
+  glassPill: { backgroundColor: 'rgba(10, 14, 34, 0.58)', borderColor: 'rgba(216, 180, 254, 0.36)' },
+  centerWheel: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10 },
+  loadingText: { color: '#F3E8FF', fontSize: 13, fontWeight: '700' },
+  centerList: { paddingVertical: 30, alignItems: 'center' },
+  emptyCard: {
+    backgroundColor: 'rgba(10, 14, 34, 0.84)',
+    borderColor: 'rgba(216,180,254,0.4)',
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 18,
+    gap: 10,
+    marginTop: 24,
+  },
+  emptyTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
+  emptyDesc: { color: '#CBD5E1', fontSize: 13, lineHeight: 19 },
 });

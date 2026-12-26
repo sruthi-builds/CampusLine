@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, Field, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBanner,
+  DestButton,
+  DestInput,
+  DestPanel,
+  DestinationScreen,
+} from '@/components/world/DestinationScreen';
 
 export default function ResetPasswordScreen() {
   const params = useLocalSearchParams<{ token?: string }>();
@@ -29,16 +35,22 @@ export default function ResetPasswordScreen() {
   };
 
   return (
-    <Screen>
-      <Card>
-        {error ? <Banner text={error} tone="error" /> : null}
+    <DestinationScreen
+      theme="campus"
+      kicker="Account Recovery"
+      title="Reset Password"
+      subtitle="Enter your reset token and choose a new password."
+    >
+      <DestPanel theme="campus">
+        {error ? <DestBanner theme="campus" text={error} tone="error" /> : null}
         {msg ? (
           <>
-            <Banner text={msg} tone="success" />
-            <PrimaryButton title="Back to Log In" onPress={() => router.replace('/login')} />
+            <DestBanner theme="campus" text={msg} tone="success" />
+            <DestButton theme="campus" title="Back to Log In" onPress={() => router.replace('/login')} />
           </>
         ) : null}
-        <Field
+        <DestInput
+          theme="campus"
           label="Reset Token"
           value={token}
           onChangeText={setToken}
@@ -46,15 +58,16 @@ export default function ResetPasswordScreen() {
           autoCorrect={false}
           textContentType="oneTimeCode"
         />
-        <Field
+        <DestInput
+          theme="campus"
           label="New Password (min 8 chars)"
           value={newPassword}
           onChangeText={setNewPassword}
           secureTextEntry
           textContentType="newPassword"
         />
-        <PrimaryButton title="Update Password" onPress={onSubmit} loading={loading} />
-      </Card>
-    </Screen>
+        <DestButton theme="campus" title="Update Password" onPress={onSubmit} loading={loading} />
+      </DestPanel>
+    </DestinationScreen>
   );
 }

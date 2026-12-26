@@ -2,9 +2,16 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 
 interface StatusResp {
   user_status: string;
@@ -20,7 +27,7 @@ interface StatusResp {
 
 export default function StatusScreen() {
   const { accessToken, refreshUser, logout } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('campus');
   const [data, setData] = useState<StatusResp | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -46,12 +53,25 @@ export default function StatusScreen() {
   const st = data?.user_status || 'pending_id';
 
   return (
-    <Screen>
-      <Card>
-        <Text style={{ color: palette.text, fontSize: 18, fontWeight: '700' }}>
+    <DestinationScreen
+      theme="campus"
+      kicker="CampusLine Gate"
+      title="Verification Status"
+      subtitle="Track your encrypted ID review progress."
+      refreshing={loading}
+      onRefresh={load}
+    >
+      <DestPanel theme="campus">
+        <DestBadge
+          theme="campus"
+          label={`Status: ${st}`}
+          tone={st === 'rejected' ? 'danger' : st === 'active' ? 'success' : 'accent'}
+        />
+        <Text style={{ color: t.text, fontSize: 19, fontWeight: '800', fontFamily: SERIF_FONT }}>
           Account Status: {st.toUpperCase()}
         </Text>
-        <Banner
+        <DestBanner
+          theme="campus"
           tone={st === 'rejected' ? 'error' : st === 'retake' ? 'warning' : 'info'}
           text={
             st === 'id_review'
@@ -64,19 +84,21 @@ export default function StatusScreen() {
           }
         />
         {data?.latest_submission?.checks?.flags?.length ? (
-          <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+          <Text style={{ color: t.textMuted, fontSize: 13 }}>
             Quality flags: {data.latest_submission.checks.flags.join(', ')}
           </Text>
         ) : null}
-        <PrimaryButton title="Refresh Status" onPress={load} loading={loading} />
+        <DestButton theme="campus" title="Refresh Status" onPress={load} loading={loading} />
         {(st === 'pending_id' || st === 'retake' || st === 'rejected') ? (
-          <PrimaryButton
+          <DestButton
+            theme="campus"
             title="Capture Live ID Check"
             variant="secondary"
             onPress={() => router.push('/id-check')}
           />
         ) : null}
-        <PrimaryButton
+        <DestButton
+          theme="campus"
           title="Log Out"
           variant="secondary"
           onPress={async () => {
@@ -84,7 +106,7 @@ export default function StatusScreen() {
             router.replace('/');
           }}
         />
-      </Card>
-    </Screen>
+      </DestPanel>
+    </DestinationScreen>
   );
 }

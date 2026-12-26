@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 
 interface NotificationRow {
   id: string;
@@ -31,9 +40,10 @@ const PREF_LABELS: { key: keyof NotificationPrefs; label: string; desc: string }
   { key: 'forum_mentions_enabled', label: 'Forum alerts', desc: 'Important activity in joined forums.' },
 ];
 
+/** Administration Building — cream, muted red & navy official campus bulletins. */
 export default function NotificationsScreen() {
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('notifications');
 
   const [items, setItems] = useState<NotificationRow[]>([]);
   const [prefs, setPrefs] = useState<NotificationPrefs>({
@@ -45,8 +55,46 @@ export default function NotificationsScreen() {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const registerPush = async () => {
+    if (!accessToken) return;
+    if (Platform.OS === 'web') {
+      setPushStatus('Push tokens are supported on physical Android/iOS builds.');
+      return;
+    }
+    try {
+      const { status: existing } = await Notifications.getPermissionsAsync();
+      let finalStatus = existing;
+      if (existing !== 'granted') {
+        const req = await Notifications.requestPermissionsAsync();
+        finalStatus = req.status;
+      }
+      if (finalStatus !== 'granted') {
+        setPushStatus('Notification permission denied on device.');
+        return;
+      }
+      const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
+      if (!projectId) {
+        setPushStatus('Device permission granted. Set EAS projectId to obtain remote Expo push tokens.');
+        return;
+      }
+      const tokenResp = await Notifications.getExpoPushTokenAsync({ projectId });
+      await apiRequest('/notifications/push-token', {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({
+          token: tokenResp.data,
+          platform: Platform.OS === 'ios' ? 'ios' : 'android',
+        }),
+      });
+      setPushStatus('Device registered for push notifications.');
+    } catch {
+      setPushStatus('Remote push requires an EAS development/production build (skipped safely in Expo Go).');
+    }
+  };
 
   const load = useCallback(async () => {
     if (!accessToken) return;
@@ -123,50 +171,74 @@ export default function NotificationsScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
+      <DestinationScreen theme="notifications" scroll={false}>
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={palette.primary} />
+          <ActivityIndicator size="large" color={t.accent} />
         </View>
-      </Screen>
+      </DestinationScreen>
     );
   }
 
   const unreadCount = items.filter((n) => !n.read_at).length;
 
   return (
-    <Screen>
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+    <DestinationScreen
+      theme="notifications"
+      kicker="Administration Building"
+      title="Notices & Announcements"
+      subtitle="Official bulletins, event reminders, and alert preferences."
+      refreshing={loading}
+      onRefresh={() => void load()}
+    >
+      {error ? <DestBanner theme="notifications" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="notifications" tone="success" text={feedback} /> : null}
 
-      <Card>
-        <Text style={[styles.heading, { color: palette.text }]}>Notification Preferences</Text>
+      <DestPanel theme="notifications">
+        <Text style={[styles.heading, { color: t.text, fontFamily: SERIF_FONT }]}>
+          Notification Preferences
+        </Text>
         {PREF_LABELS.map((item) => (
-          <View key={item.key} style={[styles.prefRow, { borderColor: palette.border }]}>
+          <View key={item.key} style={[styles.prefRow, { borderColor: t.border }]}>
             <View style={{ flex: 1 }}>
-              <Text style={{ color: palette.text, fontWeight: '700', fontSize: 13.5 }}>{item.label}</Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12 }}>{item.desc}</Text>
+              <Text style={{ color: t.text, fontWeight: '700', fontSize: 13.5 }}>{item.label}</Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>{item.desc}</Text>
             </View>
             <Switch
               value={prefs[item.key]}
               onValueChange={(v) => void togglePref(item.key, v)}
-              trackColor={{ true: palette.primary, false: palette.border }}
+              trackColor={{ true: t.accent, false: t.border }}
             />
           </View>
         ))}
-      </Card>
+        <DestButton
+          theme="notifications"
+          title="Enable Device Push Alerts"
+          variant="secondary"
+          onPress={() => void registerPush()}
+        />
+        {pushStatus ? (
+          <Text style={{ color: t.textMuted, fontSize: 11.5 }}>{pushStatus}</Text>
+        ) : null}
+      </DestPanel>
 
-      <Card>
+      <DestPanel theme="notifications">
         <View style={styles.headerRow}>
-          <Text style={[styles.heading, { color: palette.text, flex: 1 }]}>
-            Inbox ({items.length}{unreadCount > 0 ? ` · ${unreadCount} unread` : ''})
+          <Text style={[styles.heading, { color: t.text, flex: 1, fontFamily: SERIF_FONT }]}>
+            Bulletin Board ({items.length}{unreadCount > 0 ? ` · ${unreadCount} unread` : ''})
           </Text>
           {unreadCount > 0 ? (
-            <PrimaryButton title="Mark All Read" variant="secondary" loading={saving} onPress={() => void markAllRead()} />
+            <DestButton
+              theme="notifications"
+              title="Mark All Read"
+              variant="secondary"
+              loading={saving}
+              onPress={() => void markAllRead()}
+            />
           ) : null}
         </View>
 
         {items.length === 0 ? (
-          <Text style={{ color: palette.textMuted, fontSize: 13 }}>No notifications yet.</Text>
+          <Text style={{ color: t.textMuted, fontSize: 13 }}>No official notices posted yet.</Text>
         ) : (
           items.map((n) => (
             <Pressable
@@ -177,31 +249,35 @@ export default function NotificationsScreen() {
               style={[
                 styles.noteBox,
                 {
-                  borderColor: n.read_at ? palette.border : palette.primary,
-                  backgroundColor: n.read_at ? palette.surfaceAlt : `${palette.primary}12`,
+                  borderColor: n.read_at ? t.border : t.accent,
+                  backgroundColor: n.read_at ? t.surfaceAlt : 'rgba(155, 58, 58, 0.08)',
                 },
               ]}
             >
-              <Text style={{ color: palette.text, fontWeight: n.read_at ? '600' : '800', fontSize: 13.5 }}>
-                {!n.read_at ? '● ' : ''}{n.title}
-              </Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>{n.body}</Text>
-              <Text style={{ color: palette.textMuted, fontSize: 11 }}>
+              <View style={styles.headerRow}>
+                <Text style={{ color: t.text, fontWeight: n.read_at ? '600' : '800', fontSize: 14, flex: 1 }}>
+                  {!n.read_at ? '● ' : ''}
+                  {n.title}
+                </Text>
+                {!n.read_at ? <DestBadge theme="notifications" label="Unread" tone="accent" /> : null}
+              </View>
+              <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{n.body}</Text>
+              <Text style={{ color: t.textMuted, fontSize: 11 }}>
                 {n.category} · {formatTimestampInCollegeTz(n.created_at, user?.college?.timezone)}
                 {n.read_at ? ' · Read' : ' · Tap to mark read'}
               </Text>
             </Pressable>
           ))
         )}
-      </Card>
-    </Screen>
+      </DestPanel>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  heading: { fontSize: 16, fontWeight: '800' },
+  heading: { fontSize: 16.5, fontWeight: '800' },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   prefRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 8, borderTopWidth: 1 },
-  noteBox: { borderWidth: 1.5, borderRadius: 12, padding: 11, gap: 4 },
+  noteBox: { borderWidth: 1.4, borderRadius: 8, padding: 11, gap: 4 },
 });

@@ -2,9 +2,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, ChipRow, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestChipRow,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 import type { ClubDetail } from '@/types/clubs';
 
 interface ForumItem {
@@ -16,13 +24,27 @@ interface ForumItem {
   posting_policy: 'everyone' | 'admins_only';
   is_member: boolean;
   is_admin: boolean;
+  unread_count?: number;
 }
 
-/** Railway departure-board styled forum menu inside a club's train. */
+interface ForumMemberRow {
+  user_id: string;
+  name: string;
+  role: string;
+}
+
+interface ForumInviteRow {
+  id: string;
+  code: string;
+  expires_at: string;
+  is_revoked: boolean;
+}
+
+/** Editorial Newspaper Office forum index for a club. */
 export default function ClubForumsScreen() {
   const { clubId } = useLocalSearchParams<{ clubId: string }>();
   const { accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('forums');
 
   const [club, setClub] = useState<ClubDetail | null>(null);
   const [forums, setForums] = useState<ForumItem[]>([]);
@@ -37,6 +59,11 @@ export default function ClubForumsScreen() {
   const [newVis, setNewVis] = useState<'public' | 'private_visible' | 'private_hidden'>('public');
   const [newPolicy, setNewPolicy] = useState<'everyone' | 'admins_only'>('everyone');
   const [lastInvite, setLastInvite] = useState<{ id: string; code: string; forumName: string } | null>(null);
+  const [adminView, setAdminView] = useState<{
+    forumName: string;
+    members: ForumMemberRow[];
+    invites: ForumInviteRow[];
+  } | null>(null);
 
   const load = useCallback(async () => {
     if (!accessToken || !clubId) return;
@@ -71,7 +98,7 @@ export default function ClubForumsScreen() {
     setFeedback(null);
     try {
       await apiRequest(`/forums/${forum.id}/join`, { method: 'POST', token: accessToken });
-      setFeedback(`Boarded "${forum.name}".`);
+      setFeedback(`Joined "${forum.name}".`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not join forum.');
@@ -119,7 +146,7 @@ export default function ClubForumsScreen() {
       });
       setNewName('');
       setNewDesc('');
-      setFeedback('Added new forum to the departure board.');
+      setFeedback('Published new forum column.');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create forum.');
@@ -146,6 +173,23 @@ export default function ClubForumsScreen() {
     }
   };
 
+  const inspectForumAdmin = async (f: ForumItem) => {
+    if (!accessToken || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const [members, invites] = await Promise.all([
+        apiRequest<ForumMemberRow[]>(`/forums/${f.id}/members`, { token: accessToken }),
+        apiRequest<ForumInviteRow[]>(`/forums/${f.id}/invites`, { token: accessToken }),
+      ]);
+      setAdminView({ forumName: f.name, members, invites });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load forum members/invites.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const revokeLastInvite = async () => {
     if (!accessToken || !lastInvite || busy) return;
     setBusy(true);
@@ -162,35 +206,45 @@ export default function ClubForumsScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
-        <View style={styles.center}><ActivityIndicator size="large" color={palette.primary} /></View>
-      </Screen>
+      <DestinationScreen theme="forums" scroll={false}>
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={t.accent} />
+        </View>
+      </DestinationScreen>
     );
   }
 
   return (
-    <Screen>
-      {/* Split-flap railway departure board header */}
-      <View style={styles.board}>
-        <View style={styles.boardHeader}>
-          <Text style={styles.boardTitle}>DEPARTURES · {club?.name.toUpperCase() || 'FORUMS'}</Text>
-          <Text style={styles.boardSub}>PLATFORM BOARD</Text>
-        </View>
-        <View style={styles.boardCols}>
-          <Text style={[styles.colHead, { flex: 3 }]}>FORUM</Text>
-          <Text style={[styles.colHead, { flex: 1.5 }]}>ACCESS</Text>
-          <Text style={[styles.colHead, { flex: 1.2, textAlign: 'right' }]}>STATUS</Text>
+    <DestinationScreen
+      theme="forums"
+      kicker="The Campus Gazette · Editorial Desk"
+      title={club ? `${club.name} Forums` : 'Club Forums'}
+      subtitle="Public editions, invite-only columns, and club dispatches."
+      refreshing={loading}
+      onRefresh={() => void load()}
+    >
+      {/* Editorial Masthead Forum Index */}
+      <DestPanel theme="forums">
+        <View style={[styles.mastheadRow, { borderBottomColor: t.accent }]}>
+          <Text style={[styles.mastheadTitle, { color: t.text, fontFamily: SERIF_FONT }]}>
+            {(club?.name || 'CAMPUS').toUpperCase()} EDITION
+          </Text>
+          <Text style={[styles.mastheadMeta, { color: t.accentSecondary }]}>
+            {forums.length} {forums.length === 1 ? 'COLUMN' : 'COLUMNS'}
+          </Text>
         </View>
 
         {forums.length === 0 ? (
-          <Text style={styles.emptyBoard}>No visible forums departing yet.</Text>
+          <Text style={{ color: t.textMuted, fontSize: 13.5, paddingVertical: 12, textAlign: 'center', fontStyle: 'italic' }}>
+            No visible forum columns published yet.
+          </Text>
         ) : (
           forums.map((f) => {
             const visLabel =
               f.visibility === 'public' ? 'PUBLIC' : f.visibility === 'private_visible' ? 'INVITE' : 'HIDDEN';
-            const statusColor = f.is_member ? '#4ADE80' : f.visibility === 'public' ? '#FACC15' : '#F87171';
+            const statusTone = f.is_member ? 'success' : f.visibility === 'public' ? 'accent' : 'danger';
             return (
-              <View key={f.id} style={styles.boardRow}>
+              <View key={f.id} style={[styles.columnRow, { backgroundColor: t.surfaceAlt, borderColor: t.border }]}>
                 <Pressable
                   onPress={() => {
                     if (f.is_member || f.visibility === 'public') {
@@ -202,23 +256,32 @@ export default function ClubForumsScreen() {
                   }}
                   style={styles.rowTap}
                 >
-                  <View style={{ flex: 3 }}>
-                    <Text style={styles.forumName} numberOfLines={1}>{f.name.toUpperCase()}</Text>
-                    <Text style={styles.forumMeta} numberOfLines={1}>
-                      {f.posting_policy === 'admins_only' ? 'ANNOUNCEMENTS' : 'OPEN CHAT'}
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[styles.forumName, { color: t.text, fontFamily: SERIF_FONT }]} numberOfLines={1}>
+                      {f.name}
+                    </Text>
+                    <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
+                      {f.posting_policy === 'admins_only' ? 'Editorial Announcements Only' : 'Open Reader Discussion'} · {visLabel}
                     </Text>
                   </View>
-                  <Text style={[styles.accessText, { flex: 1.5 }]}>{visLabel}</Text>
-                  <Text style={[styles.statusText, { flex: 1.2, color: statusColor }]}>
-                    {f.is_member ? 'OPEN' : f.visibility === 'public' ? 'JOIN' : 'LOCKED'}
-                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                    {(f.unread_count ?? 0) > 0 ? (
+                      <DestBadge theme="forums" label={`${f.unread_count} unread`} tone="accent" />
+                    ) : null}
+                    <DestBadge
+                      theme="forums"
+                      label={f.is_member ? 'Joined' : f.visibility === 'public' ? 'Open' : 'Locked'}
+                      tone={statusTone}
+                    />
+                  </View>
                 </Pressable>
                 <View style={styles.rowActions}>
                   {!f.is_member && f.visibility === 'public' ? (
-                    <PrimaryButton title="Join Forum" variant="secondary" loading={busy} onPress={() => void joinPublic(f)} />
+                    <DestButton theme="forums" title="Join Forum" variant="secondary" loading={busy} onPress={() => void joinPublic(f)} />
                   ) : null}
                   {f.is_member || f.visibility === 'public' ? (
-                    <PrimaryButton
+                    <DestButton
+                      theme="forums"
                       title="Open Chat"
                       onPress={() =>
                         router.push({
@@ -229,98 +292,128 @@ export default function ClubForumsScreen() {
                     />
                   ) : null}
                   {f.is_admin ? (
-                    <PrimaryButton
-                      title="New Invite"
-                      variant="secondary"
-                      loading={busy}
-                      onPress={() => void createInvite(f)}
-                    />
+                    <>
+                      <DestButton
+                        theme="forums"
+                        title="New Invite"
+                        variant="secondary"
+                        loading={busy}
+                        onPress={() => void createInvite(f)}
+                      />
+                      <DestButton
+                        theme="forums"
+                        title="Members & Invites"
+                        variant="secondary"
+                        loading={busy}
+                        onPress={() => void inspectForumAdmin(f)}
+                      />
+                    </>
                   ) : null}
                 </View>
               </View>
             );
           })
         )}
-      </View>
+      </DestPanel>
 
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+      {error ? <DestBanner theme="forums" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="forums" tone="success" text={feedback} /> : null}
 
       {lastInvite ? (
-        <Card>
-          <Text style={{ color: palette.text, fontWeight: '800' }}>Active Invite ({lastInvite.forumName})</Text>
-          <Text selectable style={{ color: palette.primary, fontSize: 18, fontWeight: '900', letterSpacing: 1 }}>
+        <DestPanel theme="forums">
+          <Text style={{ color: t.text, fontWeight: '800', fontFamily: SERIF_FONT }}>
+            Active Invite ({lastInvite.forumName})
+          </Text>
+          <Text selectable style={{ color: t.accent, fontSize: 19, fontWeight: '900', letterSpacing: 1.2 }}>
             {lastInvite.code}
           </Text>
-          <PrimaryButton title="Revoke Invite Code" variant="danger" loading={busy} onPress={() => void revokeLastInvite()} />
-        </Card>
+          <DestButton theme="forums" title="Revoke Invite Code" variant="danger" loading={busy} onPress={() => void revokeLastInvite()} />
+        </DestPanel>
       ) : null}
 
-      <Card>
-        <Text style={[styles.secTitle, { color: palette.text }]}>Join Private Forum with Invite</Text>
+      {adminView ? (
+        <DestPanel theme="forums">
+          <Text style={[styles.secTitle, { color: t.text, fontFamily: SERIF_FONT }]}>
+            {adminView.forumName} — Members ({adminView.members.length}) & Invites ({adminView.invites.length})
+          </Text>
+          {adminView.members.map((m) => (
+            <Text key={m.user_id} style={{ color: t.textMuted, fontSize: 12.5 }}>
+              • {m.name} ({m.role})
+            </Text>
+          ))}
+          {adminView.invites.map((inv) => (
+            <Text key={inv.id} style={{ color: inv.is_revoked ? t.danger : t.accent, fontSize: 12 }}>
+              Invite: {inv.code} {inv.is_revoked ? '(revoked)' : ''}
+            </Text>
+          ))}
+          <DestButton theme="forums" title="Close" variant="secondary" onPress={() => setAdminView(null)} />
+        </DestPanel>
+      ) : null}
+
+      <DestPanel theme="forums">
+        <Text style={[styles.secTitle, { color: t.text, fontFamily: SERIF_FONT }]}>
+          Join Private Forum with Invite
+        </Text>
         <TextInput
           value={inviteCode}
           onChangeText={setInviteCode}
           placeholder="Paste invite code"
-          placeholderTextColor={palette.textMuted}
+          placeholderTextColor={t.textMuted}
           autoCapitalize="none"
-          style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+          style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
         />
-        <PrimaryButton title="Join by Invite" variant="secondary" loading={busy} onPress={() => void joinByInvite()} />
-      </Card>
+        <DestButton theme="forums" title="Join by Invite" variant="secondary" loading={busy} onPress={() => void joinByInvite()} />
+      </DestPanel>
 
       {canManageForums ? (
-        <Card>
-          <Text style={[styles.secTitle, { color: palette.text }]}>Create Forum (Coordinator)</Text>
+        <DestPanel theme="forums">
+          <Text style={[styles.secTitle, { color: t.text, fontFamily: SERIF_FONT }]}>
+            Publish New Column (Coordinator)
+          </Text>
           <TextInput
             value={newName}
             onChangeText={setNewName}
             placeholder="Forum name"
-            placeholderTextColor={palette.textMuted}
-            style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
           />
           <TextInput
             value={newDesc}
             onChangeText={setNewDesc}
             placeholder="Short description"
-            placeholderTextColor={palette.textMuted}
-            style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
           />
-          <Text style={{ color: palette.textMuted, fontSize: 12, fontWeight: '600' }}>Visibility</Text>
-          <ChipRow
+          <Text style={{ color: t.textMuted, fontSize: 12, fontWeight: '700' }}>Visibility</Text>
+          <DestChipRow
+            theme="forums"
             options={['public', 'private_visible', 'private_hidden']}
             value={newVis}
             onSelect={(v) => setNewVis(v as 'public' | 'private_visible' | 'private_hidden')}
           />
-          <Text style={{ color: palette.textMuted, fontSize: 12, fontWeight: '600' }}>Posting Policy</Text>
-          <ChipRow
+          <Text style={{ color: t.textMuted, fontSize: 12, fontWeight: '700' }}>Posting Policy</Text>
+          <DestChipRow
+            theme="forums"
             options={['everyone', 'admins_only']}
             value={newPolicy}
             onSelect={(v) => setNewPolicy(v as 'everyone' | 'admins_only')}
           />
-          <PrimaryButton title="Add Forum to Board" loading={busy} onPress={() => void createForum()} />
-        </Card>
+          <DestButton theme="forums" title="Publish Forum Column" loading={busy} onPress={() => void createForum()} />
+        </DestPanel>
       ) : null}
-    </Screen>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  board: { backgroundColor: '#0F172A', borderRadius: 16, padding: 14, gap: 10, borderWidth: 2, borderColor: '#334155' },
-  boardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#334155', paddingBottom: 8 },
-  boardTitle: { color: '#FACC15', fontSize: 14, fontWeight: '900', letterSpacing: 1 },
-  boardSub: { color: '#94A3B8', fontSize: 10, fontWeight: '800' },
-  boardCols: { flexDirection: 'row', paddingHorizontal: 4 },
-  colHead: { color: '#64748B', fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
-  emptyBoard: { color: '#CBD5E1', fontSize: 13, paddingVertical: 14, textAlign: 'center' },
-  boardRow: { backgroundColor: '#1E293B', borderRadius: 10, padding: 10, gap: 8, borderLeftWidth: 3, borderLeftColor: '#FACC15' },
-  rowTap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  forumName: { color: '#F8FAFC', fontSize: 13.5, fontWeight: '900', letterSpacing: 0.6 },
-  forumMeta: { color: '#94A3B8', fontSize: 10.5, fontWeight: '700' },
-  accessText: { color: '#CBD5E1', fontSize: 11, fontWeight: '800' },
-  statusText: { fontSize: 11, fontWeight: '900', textAlign: 'right' },
+  mastheadRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', borderBottomWidth: 2, paddingBottom: 8 },
+  mastheadTitle: { fontSize: 15.5, fontWeight: '900', letterSpacing: 1 },
+  mastheadMeta: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.9 },
+  columnRow: { borderRadius: 6, borderWidth: 1, padding: 12, gap: 9 },
+  rowTap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  forumName: { fontSize: 16.5, fontWeight: '900' },
   rowActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  secTitle: { fontSize: 15, fontWeight: '800' },
-  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
+  secTitle: { fontSize: 16, fontWeight: '800' },
+  input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
 });
