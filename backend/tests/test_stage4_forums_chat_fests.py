@@ -293,19 +293,16 @@ def test_dm_blocking_profile_calendar_teammates_and_fest_clashes(s4_env):
             "description": "Annual fest",
             "start_at": (now + timedelta(days=4)).isoformat(),
             "end_at": (now + timedelta(days=7)).isoformat(),
+            "is_paid": True,
+            "pass_price_paise": 10000,
+            "pass_capacity": 10,
         },
     )
     assert fest.status_code == 201
     fest_id = fest.json()["id"]
+    pass_id = fest.json()["pass_id"]
     assert client.post(f"/api/v1/fests/{fest_id}/sub-events/{ctx['ev1'].id}", headers=ctx["hdr_fac1"]).status_code == 200
     assert client.post(f"/api/v1/fests/{fest_id}/sub-events/{ctx['ev2'].id}", headers=ctx["hdr_fac1"]).status_code == 200
-    fp = client.post(
-        f"/api/v1/fests/{fest_id}/passes",
-        headers=ctx["hdr_fac1"],
-        json={"name": "Choose 2", "pass_type": "choose_n", "max_choices": 2, "price_paise": 10000, "capacity": 10},
-    )
-    assert fp.status_code == 201
-    pass_id = fp.json()["id"]
 
     purch = client.post(
         f"/api/v1/fests/passes/{pass_id}/purchase",
@@ -314,7 +311,7 @@ def test_dm_blocking_profile_calendar_teammates_and_fest_clashes(s4_env):
     )
     assert purch.status_code == 201
     assert any("overlaps with" in c for c in purch.json()["time_clashes"])
-    assert client.get("/api/v1/fests/my-passes", headers=ctx["hdr_s1"]).json()[0]["pass_name"] == "Choose 2"
+    assert client.get("/api/v1/fests/my-passes", headers=ctx["hdr_s1"]).json()[0]["pass_name"] == "General Admission Pass"
 
 
 @pytest.mark.skipif(not (PG_MIG_URL and PG_APP_URL), reason="Isolated PostgreSQL env vars not configured")

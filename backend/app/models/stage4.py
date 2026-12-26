@@ -37,17 +37,23 @@ class Forum(Base):
         UniqueConstraint("college_id", "id", name="uq_forums_college_id_id"),
         CheckConstraint("visibility IN ('public', 'private_visible', 'private_hidden')", name="ck_forums_visibility"),
         CheckConstraint("posting_policy IN ('everyone', 'admins_only')", name="ck_forums_posting"),
+        CheckConstraint(
+            "forum_type IN ('general', 'faculty_coordinators', 'student_coordinators', 'organizing', 'team', 'college_faculty')",
+            name="ck_forums_forum_type",
+        ),
         ForeignKeyConstraint(["college_id", "club_id"], ["clubs.college_id", "clubs.id"], name="fk_forums_college_club", ondelete="CASCADE"),
         ForeignKeyConstraint(["college_id", "created_by_user_id"], ["users.college_id", "users.id"], name="fk_forums_college_creator", ondelete="RESTRICT"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
-    club_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    club_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     visibility: Mapped[str] = mapped_column(String(24), nullable=False, default="public")
     posting_policy: Mapped[str] = mapped_column(String(20), nullable=False, default="everyone")
+    forum_type: Mapped[str] = mapped_column(String(32), nullable=False, default="general")
+    team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -204,6 +210,10 @@ class Fest(Base):
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     od_per_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     max_sub_events_per_club: Mapped[int | None] = mapped_column(Integer)
+    is_paid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pass_price_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pass_capacity: Mapped[int] = mapped_column(Integer, nullable=False, default=500)
+    is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 

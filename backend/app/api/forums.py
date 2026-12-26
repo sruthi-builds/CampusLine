@@ -14,7 +14,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_college_member
+from app.api.deps import require_college_member, require_student
 from app.core.database import get_db, set_rls_context
 from app.core.security import decode_access_token
 from app.models.stage1 import User
@@ -88,8 +88,20 @@ def _is_forum_member(db: Session, forum: Forum, user: User) -> ForumMember | Non
 
 
 def _is_club_admin(db: Session, forum: Forum, user: User) -> bool:
+    if forum.forum_type == "college_faculty" or forum.club_id is None:
+        return user.role == "faculty_mgmt" and user.is_college_admin
     roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
+    if forum.forum_type == "faculty_coordinators":
+        return "faculty_coordinator" in roles and user.role == "faculty_mgmt"
     return bool(roles & {"faculty_coordinator", "student_coordinator"})
+
+
+def _can_access_forum_type(forum: Forum, user: User) -> bool:
+    if forum.forum_type == "college_faculty":
+        return user.role == "faculty_mgmt"
+    if forum.forum_type == "faculty_coordinators":
+        return user.role == "faculty_mgmt"
+    return True
 
 
 def _is_blocked_between(db: Session, college_id: UUID, a: UUID, b: UUID) -> bool:
@@ -116,6 +128,8 @@ def list_forums(
     rows = db.query(Forum).filter(Forum.college_id == user.college_id, Forum.club_id == club_id).order_by(Forum.created_at.asc()).all()
     out = []
     for f in rows:
+        if not _can_access_forum_type(f, user):
+            continue
         mem = _is_forum_member(db, f, user)
         admin = _is_club_admin(db, f, user)
         if f.visibility == "private_hidden" and mem is None and not admin:
@@ -136,11 +150,12 @@ def list_forums(
         out.append(
             {
                 "id": str(f.id),
-                "club_id": str(f.club_id),
+                "club_id": str(f.club_id) if f.club_id else None,
                 "name": f.name,
                 "description": f.description,
                 "visibility": f.visibility,
                 "posting_policy": f.posting_policy,
+                "forum_type": f.forum_type,
                 "is_member": mem is not None or admin,
                 "is_admin": admin or (mem is not None and mem.role == "admin"),
                 "unread_count": unread_q.count() if (mem is not None or admin) else 0,
@@ -173,7 +188,7 @@ def create_forum(body: ForumCreateRequest, user: User = Depends(require_college_
 @router.post("/forums/{forum_id}/join")
 def join_public_forum(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None or (f.visibility == "private_hidden" and not _is_club_admin(db, f, user)):
+    if f is None or not _can_access_forum_type(f, user) or (f.visibility == "private_hidden" and not _is_club_admin(db, f, user)):
         raise HTTPException(status_code=404, detail="Forum not found")
     if f.visibility != "public" and not _is_club_admin(db, f, user):
         raise HTTPException(status_code=403, detail="Invite link required to join this private forum.")
@@ -226,6 +241,8 @@ def join_by_invite(code: str = Query(..., min_length=4), user: User = Depends(re
     if exp <= datetime.now(UTC):
         raise HTTPException(status_code=409, detail="Invite link has expired.")
     f = db.query(Forum).filter(Forum.id == inv.forum_id).one()
+    if not _can_access_forum_type(f, user):
+        raise HTTPException(status_code=403, detail="You are not eligible for this forum.")
     if _is_forum_member(db, f, user) is None:
         db.add(ForumMember(college_id=f.college_id, forum_id=f.id, user_id=user.id, role="member"))
         db.commit()
@@ -267,7 +284,7 @@ def mark_forum_read(forum_id: UUID, user: User = Depends(require_college_member)
 @router.get("/forums/{forum_id}/members")
 def list_forum_members(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     mem = _is_forum_member(db, f, user)
     admin = _is_club_admin(db, f, user)
@@ -318,7 +335,7 @@ def list_forum_invites(forum_id: UUID, user: User = Depends(require_college_memb
 @router.get("/forums/{forum_id}/messages")
 def list_forum_messages(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     mem = _is_forum_member(db, f, user)
     admin = _is_club_admin(db, f, user)
@@ -346,7 +363,7 @@ def list_forum_messages(forum_id: UUID, user: User = Depends(require_college_mem
 @router.post("/forums/{forum_id}/messages", status_code=status.HTTP_201_CREATED)
 async def post_forum_message(forum_id: UUID, body: MessageCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     mem = _is_forum_member(db, f, user)
     admin = _is_club_admin(db, f, user)
@@ -383,8 +400,12 @@ async def forum_websocket(ws: WebSocket, forum_id: UUID, token: str = Query(...)
         claims = decode_access_token(token)
         uid = UUID(claims["sub"])
         cid = UUID(claims["college_id"])
+        role = str(claims.get("role", ""))
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         await ws.close(code=4401)
+        return
+    if role != "student":
+        await ws.close(code=4403)
         return
     set_rls_context(db, college_id=cid, current_user_id=uid)
     user = db.query(User).filter(User.id == uid, User.college_id == cid, User.status == "active").first()
@@ -438,15 +459,24 @@ def list_blocked_users(user: User = Depends(require_college_member), db: Session
 
 
 @router.post("/social/dm")
-def start_or_get_dm(body: DmStartRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+def start_or_get_dm(body: DmStartRequest, user: User = Depends(require_student), db: Session = Depends(get_db)):
     assert user.college_id is not None
     if body.target_user_id == user.id:
         raise HTTPException(status_code=409, detail="Cannot message yourself.")
     if _is_blocked_between(db, user.college_id, user.id, body.target_user_id):
         raise HTTPException(status_code=403, detail="Messaging is blocked between these users.")
-    target = db.query(User).filter(User.id == body.target_user_id, User.college_id == user.college_id, User.status == "active").first()
+    target = (
+        db.query(User)
+        .filter(
+            User.id == body.target_user_id,
+            User.college_id == user.college_id,
+            User.status == "active",
+            User.role == "student",
+        )
+        .first()
+    )
     if target is None:
-        raise HTTPException(status_code=404, detail="User not found in your college.")
+        raise HTTPException(status_code=404, detail="Student not found in your college.")
     low, high = sorted([user.id, target.id])
     thread = db.query(DmThread).filter(DmThread.college_id == user.college_id, DmThread.user_low_id == low, DmThread.user_high_id == high).first()
     if thread is None:
@@ -459,7 +489,7 @@ def start_or_get_dm(body: DmStartRequest, user: User = Depends(require_college_m
 
 
 @router.get("/social/dm")
-def list_dm_threads(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+def list_dm_threads(user: User = Depends(require_student), db: Session = Depends(get_db)):
     rows = (
         db.query(DmThread)
         .filter(DmThread.college_id == user.college_id, or_(DmThread.user_low_id == user.id, DmThread.user_high_id == user.id))
@@ -486,7 +516,7 @@ def list_dm_threads(user: User = Depends(require_college_member), db: Session = 
 
 
 @router.post("/social/dm/{thread_id}/read")
-def mark_dm_read(thread_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+def mark_dm_read(thread_id: UUID, user: User = Depends(require_student), db: Session = Depends(get_db)):
     assert user.college_id is not None
     t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == user.college_id).first()
     if t is None or user.id not in (t.user_low_id, t.user_high_id):
@@ -507,8 +537,12 @@ async def dm_websocket(ws: WebSocket, thread_id: UUID, token: str = Query(...), 
         claims = decode_access_token(token)
         uid = UUID(claims["sub"])
         cid = UUID(claims["college_id"])
+        role = str(claims.get("role", ""))
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         await ws.close(code=4401)
+        return
+    if role != "student":
+        await ws.close(code=4403)
         return
     set_rls_context(db, college_id=cid, current_user_id=uid)
     t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == cid).first()
@@ -525,7 +559,7 @@ async def dm_websocket(ws: WebSocket, thread_id: UUID, token: str = Query(...), 
 
 
 @router.get("/social/dm/{thread_id}/messages")
-def list_dm_messages(thread_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+def list_dm_messages(thread_id: UUID, user: User = Depends(require_student), db: Session = Depends(get_db)):
     t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == user.college_id).first()
     if t is None or user.id not in (t.user_low_id, t.user_high_id):
         raise HTTPException(status_code=404, detail="DM thread not found")
@@ -540,7 +574,7 @@ def list_dm_messages(thread_id: UUID, user: User = Depends(require_college_membe
 
 
 @router.post("/social/dm/{thread_id}/messages", status_code=status.HTTP_201_CREATED)
-async def send_dm_message(thread_id: UUID, body: MessageCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+async def send_dm_message(thread_id: UUID, body: MessageCreateRequest, user: User = Depends(require_student), db: Session = Depends(get_db)):
     assert user.college_id is not None
     t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == user.college_id).first()
     if t is None or user.id not in (t.user_low_id, t.user_high_id):

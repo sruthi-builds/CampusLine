@@ -187,10 +187,9 @@ def test_new_endpoints_wallet_reports_xlsx_drafts_calendar_and_blocks(feat_env):
     fest = client.post(
         "/api/v1/fests",
         headers=fac_h,
-        json={"name": "Mini Fest", "start_at": (now + timedelta(days=5)).isoformat(), "end_at": (now + timedelta(days=6)).isoformat()},
+        json={"name": "Mini Fest", "start_at": (now + timedelta(days=5)).isoformat(), "end_at": (now + timedelta(days=6)).isoformat(), "pass_capacity": 5},
     ).json()
-    p = client.post(f"/api/v1/fests/{fest['id']}/passes", headers=fac_h, json={"name": "Std", "pass_type": "common", "capacity": 5}).json()
-    client.post(f"/api/v1/fests/passes/{p['id']}/purchase", headers=s1_h, json={})
+    client.post(f"/api/v1/fests/passes/{fest['pass_id']}/purchase", headers=s1_h, json={})
     fests = client.get("/api/v1/fests", headers=s1_h).json()
     assert fests[0]["passes"][0]["sold_count"] == 1
     assert fests[0]["passes"][0]["seats_remaining"] == 4
