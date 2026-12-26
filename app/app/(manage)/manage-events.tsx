@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
-import { apiRequest } from '@/api/client';
+import { API_BASE_URL, apiRequest } from '@/api/client';
 import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
@@ -18,6 +18,7 @@ export default function ManageEventsScreen() {
   const [regs, setRegs] = useState<EventRegistration[]>([]);
   const [sessionId, setSessionId] = useState('');
   const [qrInput, setQrInput] = useState('');
+  const [sheetVersions, setSheetVersions] = useState<{ id: string; version_number: number; created_at: string }[]>([]);
 
   // Create form
   const [clubId, setClubId] = useState('');
@@ -59,12 +60,14 @@ export default function ManageEventsScreen() {
     setSelectedEventId(evId);
     setError(null);
     try {
-      const [rRows, sRows] = await Promise.all([
+      const [rRows, sRows, vRows] = await Promise.all([
         apiRequest<EventRegistration[]>(`/events/${evId}/registrations`, { token: accessToken }),
         apiRequest<{ id: string; name: string; is_open: boolean }[]>(`/events/${evId}/attendance/sessions`, { token: accessToken }),
+        apiRequest<{ id: string; version_number: number; created_at: string }[]>(`/events/${evId}/sheet/versions`, { token: accessToken }),
       ]);
       setRegs(rRows);
       setSessionId(sRows[0]?.id || '');
+      setSheetVersions(vRows);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load registration sheet.');
     }
@@ -192,8 +195,41 @@ export default function ManageEventsScreen() {
               if (!accessToken) return;
               const v = await apiRequest<{ version_number: number }>(`/events/${selectedEventId}/sheet/snapshot`, { method: 'POST', token: accessToken });
               setFeedback(`Saved sheet snapshot v${v.version_number}.`);
+              await loadSheet(selectedEventId);
             }}
           />
+          {sheetVersions.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: palette.textMuted, fontSize: 12, fontWeight: '700' }}>
+                Sheet Versions (restore preserves payment status)
+              </Text>
+              {sheetVersions.slice(0, 5).map((v) => (
+                <PrimaryButton
+                  key={v.id}
+                  title={`Restore v${v.version_number}`}
+                  variant="secondary"
+                  loading={busy}
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    try {
+                      await apiRequest(`/events/${selectedEventId}/sheet/versions/${v.id}/restore`, {
+                        method: 'POST',
+                        token: accessToken,
+                      });
+                      setFeedback(`Restored sheet v${v.version_number} without altering payments.`);
+                      await loadSheet(selectedEventId);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Restore failed.');
+                    }
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+          <Text selectable style={{ color: palette.textMuted, fontSize: 11.5 }}>
+            CSV Export: {API_BASE_URL}/events/{selectedEventId}/registrations/export{'\n'}
+            OD Export: {API_BASE_URL}/events/{selectedEventId}/od/export
+          </Text>
           {regs.map((r) => (
             <View key={r.id} style={[styles.box, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
               <Text style={{ color: palette.text, fontWeight: '700' }}>

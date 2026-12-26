@@ -46,6 +46,14 @@ export default function StudentLayout() {
       <Stack.Screen name="events" options={{ title: 'Events Wheel' }} />
       <Stack.Screen name="event/[eventId]" options={{ title: 'Event Details' }} />
       <Stack.Screen name="wallet" options={{ title: 'Ticket Wallet' }} />
+      <Stack.Screen name="club-platform/[clubId]" options={{ title: 'Club Station' }} />
+      <Stack.Screen name="forums/[clubId]" options={{ title: 'Forums Board' }} />
+      <Stack.Screen name="chat/[forumId]" options={{ title: 'Forum Chat' }} />
+      <Stack.Screen name="messages" options={{ title: 'Direct Messages' }} />
+      <Stack.Screen name="calendar" options={{ title: 'Event Calendar' }} />
+      <Stack.Screen name="profile" options={{ title: 'Student Profile' }} />
+      <Stack.Screen name="teammates" options={{ title: 'Teammate Finder' }} />
+      <Stack.Screen name="fests" options={{ title: 'College Fests' }} />
     </Stack>
   );
 }
