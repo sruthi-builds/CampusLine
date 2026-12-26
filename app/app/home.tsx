@@ -146,6 +146,11 @@ export default function HomeScreen() {
             variant="secondary"
             onPress={() => router.push('/(student)/profile')}
           />
+          <PrimaryButton
+            title="Notifications & Preferences"
+            variant="secondary"
+            onPress={() => router.push('/(student)/notifications')}
+          />
           {user.role === 'faculty_mgmt' ? (
             <>
               <PrimaryButton
@@ -208,9 +213,18 @@ export default function HomeScreen() {
       ) : null}
 
       <Card>
-        <Text style={[styles.subTitle, { color: palette.text }]}>
-          Notifications ({notifications.length})
-        </Text>
+        <View style={styles.topRow}>
+          <Text style={[styles.subTitle, { color: palette.text, flex: 1 }]}>
+            Notifications ({notifications.length})
+          </Text>
+          {user.role !== 'founder' && user.status === 'active' ? (
+            <PrimaryButton
+              title="Inbox & Settings"
+              variant="secondary"
+              onPress={() => router.push('/(student)/notifications')}
+            />
+          ) : null}
+        </View>
         {notifications.length === 0 ? (
           <Text style={{ color: palette.textMuted, fontSize: 13 }}>No notifications yet.</Text>
         ) : (

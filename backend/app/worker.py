@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
@@ -139,6 +139,81 @@ def release_expired_reservations_and_waitlist(db: Session, *, as_of: datetime | 
     return released
 
 
+def send_upcoming_event_reminders(db: Session, *, as_of: datetime | None = None, window_hours: int = 24) -> int:
+    """Send in-app + email-outbox reminders for confirmed events starting within window_hours, respecting preferences."""
+    from app.models.stage1 import Notification
+    from app.models.stage3 import Event, EventRegistration
+    from app.models.stage4 import NotificationPreference
+    from app.services.email_service import send_email
+
+    if not inspect(db.get_bind()).has_table("event_registrations"):
+        return 0
+
+    now = as_of or datetime.now(UTC)
+    horizon = now + timedelta(hours=window_hours)
+    set_rls_context(db, is_system=True)
+
+    rows = (
+        db.query(EventRegistration, Event, User)
+        .join(Event, Event.id == EventRegistration.event_id)
+        .join(User, User.id == EventRegistration.user_id)
+        .filter(
+            EventRegistration.status == "confirmed",
+            Event.is_cancelled.is_(False),
+            Event.start_at > now,
+            Event.start_at <= horizon,
+            User.status == "active",
+        )
+        .all()
+    )
+    has_prefs = inspect(db.get_bind()).has_table("notification_preferences")
+    sent = 0
+    for reg, ev, user in rows:
+        pref = (
+            db.query(NotificationPreference).filter(NotificationPreference.user_id == user.id).first()
+            if has_prefs
+            else None
+        )
+        if pref is not None and not pref.event_reminders_enabled:
+            continue
+
+        # Dedup check: avoid sending duplicate 24h reminders for the same registration.
+        existing_notes = (
+            db.query(Notification)
+            .filter(Notification.user_id == user.id, Notification.category == "event_reminder")
+            .all()
+        )
+        if any((n.data_json or {}).get("registration_id") == str(reg.id) for n in existing_notes):
+            continue
+
+        if pref is None or pref.in_app_enabled:
+            db.add(
+                Notification(
+                    college_id=user.college_id,
+                    user_id=user.id,
+                    category="event_reminder",
+                    title=f"Upcoming Event: {ev.title}",
+                    body=f"Starts at {ev.start_at.isoformat()} · Venue: {ev.venue}",
+                    data_json={"registration_id": str(reg.id), "event_id": str(ev.id)},
+                )
+            )
+        if pref is None or pref.email_enabled:
+            try:
+                send_email(
+                    to_email=user.email,
+                    subject=f"Reminder: {ev.title} starts soon",
+                    body_text=f"Hi {user.name},\n\nYour registered event '{ev.title}' starts at {ev.start_at.isoformat()} at {ev.venue}.\nOpen your CampusLine Wallet for your signed QR pass.",
+                )
+            except OSError as exc:
+                # Keep the in-app notification even if SMTP is temporarily unreachable.
+                print(f"[worker] Event reminder email skipped for {user.id}: {exc}")
+        sent += 1
+
+    if sent > 0:
+        db.commit()
+    return sent
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="CampusLine background job worker")
     parser.add_argument("--once", action="store_true", help="Run one sweep and exit")
@@ -155,6 +230,9 @@ def main() -> None:
             released = release_expired_reservations_and_waitlist(db)
             if released:
                 print(f"[{datetime.now(UTC).isoformat()}] Released {released} expired reservation(s).")
+            reminded = send_upcoming_event_reminders(db)
+            if reminded:
+                print(f"[{datetime.now(UTC).isoformat()}] Sent {reminded} event reminder(s).")
         if args.once:
             break
         time.sleep(settings.worker_poll_seconds)

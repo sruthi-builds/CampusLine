@@ -25,16 +25,21 @@ export default function WalletScreen() {
       const rows = await apiRequest<WalletTicket[]>('/wallet/tickets', { token: accessToken });
       setTickets(rows);
       setOffline(false);
-      if (Platform.OS !== 'web') {
+      if (Platform.OS === 'web') {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(CACHE_KEY, JSON.stringify(rows));
+      } else {
         await SecureStore.setItemAsync(CACHE_KEY, JSON.stringify(rows));
       }
     } catch {
-      if (Platform.OS !== 'web') {
-        const cached = await SecureStore.getItemAsync(CACHE_KEY);
-        if (cached) {
-          setTickets(JSON.parse(cached) as WalletTicket[]);
-          setOffline(true);
-        }
+      const cached =
+        Platform.OS === 'web'
+          ? typeof localStorage !== 'undefined'
+            ? localStorage.getItem(CACHE_KEY)
+            : null
+          : await SecureStore.getItemAsync(CACHE_KEY);
+      if (cached) {
+        setTickets(JSON.parse(cached) as WalletTicket[]);
+        setOffline(true);
       }
     } finally {
       setLoading(false);

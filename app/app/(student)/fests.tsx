@@ -48,9 +48,13 @@ export default function FestsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Faculty create fest state
+  // Faculty create fest & pass state
   const [festName, setFestName] = useState('');
   const [festDesc, setFestDesc] = useState('');
+  const [passName, setPassName] = useState('');
+  const [passPrice, setPassPrice] = useState('0');
+  const [passType, setPassType] = useState<'common' | 'tier' | 'choose_n'>('common');
+  const [linkEventId, setLinkEventId] = useState('');
 
   const isStudent = user?.role === 'student';
   const isFaculty = user?.role === 'faculty_mgmt';
@@ -132,6 +136,52 @@ export default function FestsScreen() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create fest.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createPass = async (festId: string) => {
+    if (!accessToken || !passName.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/fests/${festId}/passes`, {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({
+          name: passName.trim(),
+          pass_type: passType,
+          max_choices: passType === 'choose_n' ? 3 : null,
+          price_paise: Math.max(0, Math.round((parseFloat(passPrice) || 0) * 100)),
+          capacity: 200,
+        }),
+      });
+      setPassName('');
+      setPassPrice('0');
+      setFeedback('Fest pass added.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create fest pass.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const linkSubEvent = async (festId: string) => {
+    if (!accessToken || !linkEventId.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/fests/${festId}/sub-events/${encodeURIComponent(linkEventId.trim())}`, {
+        method: 'POST',
+        token: accessToken,
+      });
+      setLinkEventId('');
+      setFeedback('Linked event to fest.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not link event.');
     } finally {
       setBusy(false);
     }
@@ -223,6 +273,23 @@ export default function FestsScreen() {
                 </View>
               );
             })}
+            {isFaculty ? (
+              <View style={[styles.box, { borderColor: palette.primary }]}>
+                <Text style={{ color: palette.text, fontWeight: '700', fontSize: 13 }}>Manage Fest Passes & Sub-Events</Text>
+                <TextInput value={passName} onChangeText={setPassName} placeholder="Pass name (e.g., Gold Pass)" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
+                <TextInput value={passPrice} onChangeText={setPassPrice} placeholder="Price (INR)" keyboardType="decimal-pad" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
+                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                  {(['common', 'tier', 'choose_n'] as const).map((pt) => (
+                    <Pressable key={pt} onPress={() => setPassType(pt)} style={[styles.subPick, { borderColor: passType === pt ? palette.primary : palette.border }]}>
+                      <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: passType === pt ? '800' : '500' }}>{pt}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <PrimaryButton title="Add Fest Pass" variant="secondary" loading={busy} onPress={() => void createPass(f.id)} />
+                <TextInput value={linkEventId} onChangeText={setLinkEventId} placeholder="Event UUID to link as sub-event" autoCapitalize="none" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
+                <PrimaryButton title="Link Sub-Event" variant="secondary" loading={busy} onPress={() => void linkSubEvent(f.id)} />
+              </View>
+            ) : null}
           </Card>
         ))
       )}

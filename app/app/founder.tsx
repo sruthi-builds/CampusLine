@@ -24,6 +24,7 @@ interface ReportItem {
   reporter_name: string | null;
   reason: string;
   details: string | null;
+  reported_message_snapshot?: string | null;
   status: string;
 }
 
@@ -68,6 +69,10 @@ export default function FounderDashboardScreen() {
   const [newCollegeName, setNewCollegeName] = useState('');
   const [newCollegeSlug, setNewCollegeSlug] = useState('');
   const [newDomain, setNewDomain] = useState('');
+  const [idFilter, setIdFilter] = useState<'pending' | 'approved' | 'rejected' | 'retake' | 'all'>('pending');
+  const [reportFilter, setReportFilter] = useState<'open' | 'reviewed' | 'dismissed' | 'actioned' | 'all'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'student' | 'faculty_mgmt' | 'founder'>('all');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'pending_id' | 'disabled' | 'graduated'>('all');
   const [recClubId, setRecClubId] = useState('');
   const [recNewFacId, setRecNewFacId] = useState('');
   const [recRemoveFacId, setRecRemoveFacId] = useState('');
@@ -78,24 +83,25 @@ export default function FounderDashboardScreen() {
     setError(null);
     try {
       if (tab === 'ID Queue') {
-        setQueue(await apiRequest<IDQueueItem[]>('/founder/id-queue?status_filter=pending', { token: accessToken }));
+        setQueue(await apiRequest<IDQueueItem[]>(`/founder/id-queue?status_filter=${idFilter}`, { token: accessToken }));
       } else if (tab === 'Reports') {
-        setReports(await apiRequest<ReportItem[]>('/founder/reports?status_filter=all', { token: accessToken }));
+        setReports(await apiRequest<ReportItem[]>(`/founder/reports?status_filter=${reportFilter}`, { token: accessToken }));
       } else if (tab === 'Domains') {
         setDomains(await apiRequest<DomainItem[]>('/founder/domains', { token: accessToken }));
       } else if (tab === 'Users') {
         setUsers(
-          await apiRequest<UserRow[]>(`/founder/users?q=${encodeURIComponent(userSearch)}`, {
-            token: accessToken,
-          })
+          await apiRequest<UserRow[]>(
+            `/founder/users?q=${encodeURIComponent(userSearch)}&role=${roleFilter}&status_filter=${userStatusFilter}`,
+            { token: accessToken }
+          )
         );
       } else if (tab === 'Audit Log') {
-        setAudit(await apiRequest<AuditResp>('/founder/audit-logs?limit=50', { token: accessToken }));
+        setAudit(await apiRequest<AuditResp>('/founder/audit-logs?limit=100', { token: accessToken }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load data');
     }
-  }, [accessToken, tab, user?.role, userSearch]);
+  }, [accessToken, idFilter, reportFilter, roleFilter, tab, user?.role, userSearch, userStatusFilter]);
 
   useEffect(() => {
     void loadTab();
@@ -221,10 +227,16 @@ export default function FounderDashboardScreen() {
       {msg ? <Banner text={msg} tone="success" /> : null}
 
       {tab === 'ID Queue' ? (
-        queue.length === 0 ? (
-          <Card><Text style={{ color: palette.textMuted }}>No pending ID verifications.</Text></Card>
-        ) : (
-          queue.map((item) => (
+        <>
+          <ChipRow
+            options={['pending', 'retake', 'approved', 'rejected', 'all']}
+            value={idFilter}
+            onSelect={(v) => setIdFilter(v as typeof idFilter)}
+          />
+          {queue.length === 0 ? (
+            <Card><Text style={{ color: palette.textMuted }}>No {idFilter} ID verifications.</Text></Card>
+          ) : (
+            queue.map((item) => (
             <Card key={item.id}>
               <Text style={{ color: palette.text, fontWeight: '700', fontSize: 15 }}>
                 {item.user.name} · {item.user.role}
@@ -264,39 +276,58 @@ export default function FounderDashboardScreen() {
               </View>
             </Card>
           ))
-        )
+        )}
+        </>
       ) : null}
 
       {tab === 'Reports' ? (
-        reports.length === 0 ? (
-          <Card><Text style={{ color: palette.textMuted }}>No account reports.</Text></Card>
-        ) : (
-          reports.map((r) => (
-            <Card key={r.id}>
-              <Text style={{ color: palette.text, fontWeight: '700' }}>
-                {r.target_name || r.target_email || 'Reported Target'} · [{r.status}]
-              </Text>
-              <Text style={{ color: palette.textMuted, fontSize: 13 }}>
-                Reason: {r.reason}{r.details ? ` — ${r.details}` : ''}
-              </Text>
-              {r.status === 'open' ? (
-                <PrimaryButton
-                  title="Mark Reviewed"
-                  variant="secondary"
-                  onPress={async () => {
-                    if (!accessToken) return;
-                    await apiRequest(`/founder/reports/${r.id}/resolve`, {
-                      method: 'POST',
-                      token: accessToken,
-                      body: JSON.stringify({ status: 'reviewed', resolution_note: 'Reviewed by founder' }),
-                    });
-                    await loadTab();
-                  }}
-                />
-              ) : null}
-            </Card>
-          ))
-        )
+        <>
+          <ChipRow
+            options={['all', 'open', 'reviewed', 'actioned', 'dismissed']}
+            value={reportFilter}
+            onSelect={(v) => setReportFilter(v as typeof reportFilter)}
+          />
+          {reports.length === 0 ? (
+            <Card><Text style={{ color: palette.textMuted }}>No account reports.</Text></Card>
+          ) : (
+            reports.map((r) => (
+              <Card key={r.id}>
+                <Text style={{ color: palette.text, fontWeight: '700' }}>
+                  {r.target_name || r.target_email || 'Reported Target'} · [{r.status}]
+                </Text>
+                <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+                  Reason: {r.reason}{r.details ? ` — ${r.details}` : ''}
+                </Text>
+                {r.reported_message_snapshot ? (
+                  <Text style={{ color: palette.warning, fontSize: 12 }}>
+                    Reported snapshot: &quot;{r.reported_message_snapshot}&quot;
+                  </Text>
+                ) : null}
+                {r.status === 'open' ? (
+                  <View style={styles.btnRow}>
+                    {(['reviewed', 'actioned', 'dismissed'] as const).map((nextStatus) => (
+                      <PrimaryButton
+                        key={nextStatus}
+                        title={nextStatus === 'reviewed' ? 'Mark Reviewed' : nextStatus === 'actioned' ? 'Mark Actioned' : 'Dismiss'}
+                        variant={nextStatus === 'dismissed' ? 'secondary' : nextStatus === 'actioned' ? 'danger' : 'primary'}
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          await apiRequest(`/founder/reports/${r.id}/resolve`, {
+                            method: 'POST',
+                            token: accessToken,
+                            body: JSON.stringify({ status: nextStatus, resolution_note: `Marked ${nextStatus} by founder` }),
+                          });
+                          setMsg(`Report marked ${nextStatus}.`);
+                          await loadTab();
+                        }}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+              </Card>
+            ))
+          )}
+        </>
       ) : null}
 
       {tab === 'Domains' ? (
@@ -314,6 +345,24 @@ export default function FounderDashboardScreen() {
               <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
                 {d.college_name} · {d.college_timezone} · {d.is_active ? 'Active' : 'Disabled'}
               </Text>
+              <PrimaryButton
+                title={d.is_active ? 'Disable Domain' : 'Enable Domain'}
+                variant={d.is_active ? 'danger' : 'secondary'}
+                onPress={async () => {
+                  if (!accessToken) return;
+                  try {
+                    await apiRequest(`/founder/domains/${d.id}`, {
+                      method: 'PATCH',
+                      token: accessToken,
+                      body: JSON.stringify({ is_active: !d.is_active }),
+                    });
+                    setMsg(`Domain @${d.domain} ${!d.is_active ? 'enabled' : 'disabled'}.`);
+                    await loadTab();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Domain update failed');
+                  }
+                }}
+              />
             </Card>
           ))}
         </>
@@ -323,6 +372,16 @@ export default function FounderDashboardScreen() {
         <>
           <Card>
             <Field label="Search all students & faculty" value={userSearch} onChangeText={setUserSearch} />
+            <ChipRow
+              options={['all', 'student', 'faculty_mgmt', 'founder']}
+              value={roleFilter}
+              onSelect={(v) => setRoleFilter(v as typeof roleFilter)}
+            />
+            <ChipRow
+              options={['all', 'active', 'pending_id', 'disabled', 'graduated']}
+              value={userStatusFilter}
+              onSelect={(v) => setUserStatusFilter(v as typeof userStatusFilter)}
+            />
             <PrimaryButton title="Search" variant="secondary" onPress={loadTab} />
           </Card>
           {users.map((u) => (
@@ -362,6 +421,7 @@ export default function FounderDashboardScreen() {
 
       {tab === 'Audit Log' && audit ? (
         <>
+          <PrimaryButton title="Refresh Audit Logs" variant="secondary" onPress={() => void loadTab()} />
           <Card>
             <Text style={{ color: palette.text, fontWeight: '700' }}>
               ID File Access Logs ({audit.id_file_access_logs.length})
