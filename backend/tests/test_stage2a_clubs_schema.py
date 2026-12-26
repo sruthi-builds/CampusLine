@@ -632,15 +632,36 @@ def test_founder_actor_trigger_rejects_non_founders_and_preserves_rls_context(
                 db.commit()
             db.rollback()
 
-    # Valid founder INSERT under restricted `campusline_app` with `is_founder=true` succeeds
-    # AND restores `app.is_system` to 'false' within the same transaction.
+    # Under Stage 2B migration 0004, broad `is_founder=true` INSERT of a non-recovery
+    # `member` row MUST be blocked by RLS. Valid scoped recovery INSERT of `faculty_coordinator`
+    # succeeds AND restores `app.is_system` to 'false' within the same transaction.
     with AppSession() as app_db:
-        set_rls_context(app_db, is_founder=True)
+        set_rls_context(app_db, is_founder=True, current_user_id=fid)
+        app_db.add(
+            ClubRole(
+                college_id=ids["c1"],
+                club_id=ids["club1"],
+                user_id=ids["stu1"],
+                role="member",
+                appointed_by_founder_id=fid,
+            )
+        )
+        with pytest.raises(Exception, match="row-level security policy"):
+            app_db.flush()
+        app_db.rollback()
+
+    with AppSession() as app_db:
+        set_rls_context(
+            app_db,
+            is_founder=True,
+            current_user_id=fid,
+            recovery_club_id=ids["club1"],
+        )
         r = ClubRole(
             college_id=ids["c1"],
             club_id=ids["club1"],
-            user_id=ids["stu1"],
-            role="member",
+            user_id=ids["fac1"],
+            role="faculty_coordinator",
             appointed_by_founder_id=fid,
         )
         app_db.add(r)

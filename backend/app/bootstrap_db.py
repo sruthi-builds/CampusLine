@@ -57,6 +57,26 @@ def bootstrap_runtime_role() -> None:
                     "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO campusline_app;"
                 )
             )
+            conn.execute(
+                text(
+                    """
+                    DO $$
+                    BEGIN
+                        IF EXISTS (
+                            SELECT 1
+                            FROM pg_proc p
+                            JOIN pg_namespace n ON n.oid = p.pronamespace
+                            WHERE n.nspname = 'public'
+                              AND p.proname = 'is_active_founder_recovery'
+                        ) THEN
+                            REVOKE ALL ON FUNCTION public.is_active_founder_recovery(uuid) FROM PUBLIC;
+                            GRANT EXECUTE ON FUNCTION public.is_active_founder_recovery(uuid) TO campusline_app;
+                        END IF;
+                    END;
+                    $$;
+                    """
+                )
+            )
             print("Granted DML privileges on public schema tables to campusline_app.")
     except SQLAlchemyError as exc:
         # Never re-raise raw SQLAlchemy error text that could echo SQL containing the role password.

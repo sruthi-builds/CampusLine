@@ -45,6 +45,7 @@ from app.core.database import Base
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 
 CLUB_ROLES = ("faculty_coordinator", "advisor", "student_coordinator", "member")
+CLUB_JOINING_MODES = ("open", "application")
 STUDENT_GRADUATION_REVOKED_ROLES = ("student_coordinator", "member")
 APPLICATION_STATUSES = ("pending", "approved", "rejected", "withdrawn")
 HANDOVER_STATUSES = ("pending", "accepted", "declined", "cancelled")
@@ -57,6 +58,10 @@ def utcnow() -> datetime:
 class Club(Base):
     __tablename__ = "clubs"
     __table_args__ = (
+        CheckConstraint(
+            "joining_mode IN ('open', 'application')",
+            name="ck_clubs_joining_mode",
+        ),
         UniqueConstraint("college_id", "slug", name="uq_clubs_college_slug"),
         UniqueConstraint("college_id", "id", name="uq_clubs_college_id_id"),
         ForeignKeyConstraint(
@@ -86,6 +91,7 @@ class Club(Base):
     logo_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     ticket_color: Mapped[str | None] = mapped_column(String(16))
     application_form_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    joining_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="application")
     payments_disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)

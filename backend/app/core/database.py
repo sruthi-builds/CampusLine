@@ -6,7 +6,9 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from uuid import UUID
 
+from fastapi import HTTPException, status
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
@@ -38,6 +40,7 @@ def set_rls_context(
     is_founder: bool = False,
     current_user_id: UUID | str | None = None,
     is_system: bool = False,
+    recovery_club_id: UUID | str | None = None,
 ) -> None:
     """Bind transaction-local GUCs read by PostgreSQL Row-Level Security policies.
 
@@ -51,6 +54,7 @@ def set_rls_context(
     user_val = str(current_user_id) if current_user_id else ""
     founder_val = "true" if is_founder else "false"
     system_val = "true" if is_system else "false"
+    recovery_val = str(recovery_club_id) if recovery_club_id else ""
 
     db.execute(
         text(
@@ -59,7 +63,8 @@ def set_rls_context(
                 set_config('app.current_college_id', :college_id, true),
                 set_config('app.is_founder', :is_founder, true),
                 set_config('app.current_user_id', :user_id, true),
-                set_config('app.is_system', :is_system, true)
+                set_config('app.is_system', :is_system, true),
+                set_config('app.recovery_club_id', :recovery_club_id, true)
             """
         ),
         {
@@ -67,15 +72,60 @@ def set_rls_context(
             "is_founder": founder_val,
             "user_id": user_val,
             "is_system": system_val,
+            "recovery_club_id": recovery_val,
         },
     )
+
+
+def _snapshot_rls_guccs(db: Session) -> tuple[str, str, str, str, str]:
+    row = db.execute(
+        text(
+            """
+            SELECT
+                COALESCE(current_setting('app.current_college_id', true), ''),
+                COALESCE(current_setting('app.is_founder', true), ''),
+                COALESCE(current_setting('app.current_user_id', true), ''),
+                COALESCE(current_setting('app.is_system', true), ''),
+                COALESCE(current_setting('app.recovery_club_id', true), '')
+            """
+        )
+    ).one()
+    return (row[0], row[1], row[2], row[3], row[4])
+
+
+def _restore_rls_gucs(db: Session, snapshot: tuple[str, str, str, str, str], *, active_exc: bool) -> None:
+    if not db.is_active:
+        return
+    try:
+        db.execute(
+            text(
+                """
+                SELECT
+                    set_config('app.current_college_id', :college_id, true),
+                    set_config('app.is_founder', :is_founder, true),
+                    set_config('app.current_user_id', :user_id, true),
+                    set_config('app.is_system', :is_system, true),
+                    set_config('app.recovery_club_id', :recovery_club_id, true)
+                """
+            ),
+            {
+                "college_id": snapshot[0],
+                "is_founder": snapshot[1],
+                "user_id": snapshot[2],
+                "is_system": snapshot[3],
+                "recovery_club_id": snapshot[4],
+            },
+        )
+    except Exception:
+        if not active_exc:
+            raise
 
 
 @contextmanager
 def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
     """Temporarily scope transaction-local PostgreSQL RLS GUCs to system context.
 
-    Snapshots all four RLS settings before setting `app.is_system = 'true'` (is_local=true)
+    Snapshots all five RLS settings before setting `app.is_system = 'true'` (is_local=true)
     and restores the exact previous values in `finally:` so system access cannot leak to
     subsequent statements in the same transaction or across pooled connections.
     """
@@ -83,17 +133,7 @@ def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
         yield
         return
 
-    prev_college_id, prev_is_founder, prev_user_id, prev_is_system = db.execute(
-        text(
-            """
-            SELECT
-                COALESCE(current_setting('app.current_college_id', true), ''),
-                COALESCE(current_setting('app.is_founder', true), ''),
-                COALESCE(current_setting('app.current_user_id', true), ''),
-                COALESCE(current_setting('app.is_system', true), '')
-            """
-        )
-    ).one()
+    snapshot = _snapshot_rls_guccs(db)
 
     db.execute(
         text(
@@ -102,7 +142,8 @@ def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
                 set_config('app.current_college_id', '', true),
                 set_config('app.is_founder', 'false', true),
                 set_config('app.current_user_id', '', true),
-                set_config('app.is_system', 'true', true)
+                set_config('app.is_system', 'true', true),
+                set_config('app.recovery_club_id', '', true)
             """
         )
     )
@@ -115,31 +156,84 @@ def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
     finally:
         # Restore strictly whenever the session transaction is still active — including after
         # non-DB Python exceptions (e.g. HTTPException / ValueError) that may be caught by the
-        # caller without rolling back. If a DB error aborted the transaction, swallow only the
-        # restore error when an exception is already propagating so rollback clears SET LOCAL GUCs
-        # without masking the root cause.
-        if db.is_active:
-            try:
-                db.execute(
-                    text(
-                        """
-                        SELECT
-                            set_config('app.current_college_id', :college_id, true),
-                            set_config('app.is_founder', :is_founder, true),
-                            set_config('app.current_user_id', :user_id, true),
-                            set_config('app.is_system', :is_system, true)
-                        """
-                    ),
-                    {
-                        "college_id": prev_college_id,
-                        "is_founder": prev_is_founder,
-                        "user_id": prev_user_id,
-                        "is_system": prev_is_system,
-                    },
-                )
-            except Exception:
-                if not active_exc:
-                    raise
+        # caller without rolling back.
+        _restore_rls_gucs(db, snapshot, active_exc=active_exc)
+
+
+@contextmanager
+def temporary_founder_recovery_rls_context(
+    db: Session,
+    *,
+    founder_user_id: UUID,
+    club_id: UUID,
+) -> Generator[None, None, None]:
+    """Scope transaction-local PostgreSQL RLS to single-club founder coordinator recovery.
+
+    Never grants access to `club_applications`, `club_handovers`, `club_follows`,
+    `club_visits`, or non-`faculty_coordinator` rows in `club_roles`.
+    """
+    if db.bind is None or db.bind.dialect.name != "postgresql":
+        yield
+        return
+
+    snapshot = _snapshot_rls_guccs(db)
+
+    db.execute(
+        text(
+            """
+            SELECT
+                set_config('app.current_college_id', '', true),
+                set_config('app.is_founder', 'true', true),
+                set_config('app.current_user_id', :user_id, true),
+                set_config('app.is_system', 'false', true),
+                set_config('app.recovery_club_id', :club_id, true)
+            """
+        ),
+        {"user_id": str(founder_user_id), "club_id": str(club_id)},
+    )
+    active_exc = False
+    try:
+        yield
+    except BaseException:
+        active_exc = True
+        raise
+    finally:
+        _restore_rls_gucs(db, snapshot, active_exc=active_exc)
+
+
+def configure_mutation_timeouts(
+    db: Session,
+    *,
+    lock_timeout: str = "3s",
+    statement_timeout: str = "10s",
+) -> None:
+    """Apply transaction-local PostgreSQL lock and statement timeouts before row locks."""
+    if db.bind is None or db.bind.dialect.name != "postgresql":
+        return
+    db.execute(
+        text(
+            "SELECT set_config('lock_timeout', :lt, true), set_config('statement_timeout', :st, true)"
+        ),
+        {"lt": lock_timeout, "st": statement_timeout},
+    )
+
+
+def handle_pg_concurrency_error(db: Session, exc: OperationalError) -> None:
+    """Roll back aborted PG transactions on lock timeout (55P03) or deadlock (40P01).
+
+    Raises HTTP 409 Conflict for retryable PG concurrency errors; re-raises everything else
+    after ensuring the aborted transaction is rolled back.
+    """
+    pgcode = getattr(getattr(exc, "orig", None), "sqlstate", None) or getattr(
+        getattr(exc, "orig", None), "pgcode", None
+    )
+    db.rollback()
+    if pgcode in ("55P03", "40P01"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Concurrent update conflict; please retry.",
+        ) from None
+    raise exc
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 ClubRoleName = Literal["faculty_coordinator", "advisor", "student_coordinator", "member"]
+ClubJoiningMode = Literal["open", "application"]
 AppointableClubRole = Literal["faculty_coordinator", "advisor", "student_coordinator"]
 ApplicationStatus = Literal["pending", "approved", "rejected", "withdrawn"]
 ApplicationDecision = Literal["approved", "rejected"]
@@ -82,6 +83,7 @@ class ClubSummaryOut(BaseModel):
     logo_file_id: UUID | None = None
     payments_disabled: bool
     is_active: bool
+    joining_mode: ClubJoiningMode = "application"
     follower_count: int = 0
     member_count: int = 0
     is_following: bool = False
@@ -105,6 +107,7 @@ class ClubCreateRequest(BaseModel):
     description: str = Field(default="", max_length=4000)
     category: str = Field(default="General", min_length=2, max_length=64)
     ticket_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
+    joining_mode: ClubJoiningMode = "application"
     application_form_json: list[dict] = Field(default_factory=list)
 
     @field_validator("application_form_json")
@@ -120,6 +123,7 @@ class ClubUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=4000)
     category: str | None = Field(default=None, min_length=2, max_length=64)
     ticket_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
+    joining_mode: ClubJoiningMode | None = None
     application_form_json: list[dict] | None = None
     is_active: bool | None = None
 
@@ -127,6 +131,18 @@ class ClubUpdateRequest(BaseModel):
     @classmethod
     def validate_form_bounds(cls, value: list[dict] | None) -> list[dict] | None:
         return _validate_application_form(value)
+
+
+class ClubApplicationFormUpdateRequest(BaseModel):
+    """Dedicated schema for updating club application forms (faculty or student coordinator)."""
+
+    application_form_json: list[dict] = Field(default_factory=list)
+
+    @field_validator("application_form_json")
+    @classmethod
+    def validate_form_bounds(cls, value: list[dict]) -> list[dict]:
+        validated = _validate_application_form(value)
+        return validated if validated is not None else []
 
 
 class ClubPaymentsToggleRequest(BaseModel):
