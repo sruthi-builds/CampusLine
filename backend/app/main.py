@@ -8,12 +8,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import (
     auth,
     events,
+    forums,
     founder,
     founder_clubs,
     health,
     manage_clubs,
     payments,
     safety,
+    social_fests,
     student_clubs,
     verification,
     wallet,
@@ -58,3 +60,5 @@ app.include_router(founder_clubs.router, prefix=prefix)
 app.include_router(events.router, prefix=prefix)
 app.include_router(payments.router, prefix=prefix)
 app.include_router(wallet.router, prefix=prefix)
+app.include_router(forums.router, prefix=prefix)
+app.include_router(social_fests.router, prefix=prefix)

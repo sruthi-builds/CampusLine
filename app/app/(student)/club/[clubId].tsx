@@ -300,6 +300,16 @@ export default function ClubDetailScreen() {
                 onPress={() => void toggleFollow()}
               />
             ) : null}
+            <PrimaryButton
+              title="Open Club Platform (Train & Forums)"
+              variant="secondary"
+              onPress={() =>
+                router.push({
+                  pathname: '/(student)/club-platform/[clubId]',
+                  params: { clubId: club.id },
+                })
+              }
+            />
           </View>
         </View>
       </View>

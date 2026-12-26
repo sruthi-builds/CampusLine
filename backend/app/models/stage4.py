@@ -1,0 +1,255 @@
+"""Stage 4 SQLAlchemy models: forums, invites, messages, DMs, blocks, profiles, teammates, fests."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+JSONType = JSON().with_variant(JSONB(), "postgresql")
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Forum(Base):
+    __tablename__ = "forums"
+    __table_args__ = (
+        UniqueConstraint("college_id", "id", name="uq_forums_college_id_id"),
+        CheckConstraint("visibility IN ('public', 'private_visible', 'private_hidden')", name="ck_forums_visibility"),
+        CheckConstraint("posting_policy IN ('everyone', 'admins_only')", name="ck_forums_posting"),
+        ForeignKeyConstraint(["college_id", "club_id"], ["clubs.college_id", "clubs.id"], name="fk_forums_college_club", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "created_by_user_id"], ["users.college_id", "users.id"], name="fk_forums_college_creator", ondelete="RESTRICT"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    club_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    visibility: Mapped[str] = mapped_column(String(24), nullable=False, default="public")
+    posting_policy: Mapped[str] = mapped_column(String(20), nullable=False, default="everyone")
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ForumMember(Base):
+    __tablename__ = "forum_members"
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'member')", name="ck_forum_members_role"),
+        ForeignKeyConstraint(["college_id", "forum_id"], ["forums.college_id", "forums.id"], name="fk_forum_members_college_forum", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_forum_members_college_user", ondelete="CASCADE"),
+    )
+
+    forum_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, index=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ForumInvite(Base):
+    __tablename__ = "forum_invites"
+    __table_args__ = (
+        ForeignKeyConstraint(["college_id", "forum_id"], ["forums.college_id", "forums.id"], name="fk_forum_invites_college_forum", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "created_by_user_id"], ["users.college_id", "users.id"], name="fk_forum_invites_college_creator", ondelete="RESTRICT"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    forum_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        UniqueConstraint("sender_user_id", "client_msg_id", name="uq_chat_msg_client_dedup"),
+        ForeignKeyConstraint(["college_id", "sender_user_id"], ["users.college_id", "users.id"], name="fk_chat_messages_college_sender", ondelete="CASCADE"),
+        Index("ix_chat_messages_forum_time", "forum_id", "created_at"),
+        Index("ix_chat_messages_dm_time", "dm_thread_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    forum_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    dm_thread_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    sender_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    client_msg_id: Mapped[str | None] = mapped_column(String(80))
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DmThread(Base):
+    __tablename__ = "dm_threads"
+    __table_args__ = (
+        UniqueConstraint("college_id", "user_low_id", "user_high_id", name="uq_dm_threads_pair"),
+        CheckConstraint("user_low_id < user_high_id", name="ck_dm_threads_ordered"),
+        ForeignKeyConstraint(["college_id", "user_low_id"], ["users.college_id", "users.id"], name="fk_dm_threads_college_low", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "user_high_id"], ["users.college_id", "users.id"], name="fk_dm_threads_college_high", ondelete="CASCADE"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    user_low_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    user_high_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class UserBlock(Base):
+    __tablename__ = "user_blocks"
+    __table_args__ = (
+        CheckConstraint("blocker_user_id <> blocked_user_id", name="ck_user_blocks_distinct"),
+        ForeignKeyConstraint(["college_id", "blocker_user_id"], ["users.college_id", "users.id"], name="fk_user_blocks_college_blocker", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "blocked_user_id"], ["users.college_id", "users.id"], name="fk_user_blocks_college_blocked", ondelete="CASCADE"),
+    )
+
+    blocker_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    blocked_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, index=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ExtendedProfile(Base):
+    __tablename__ = "extended_profiles"
+    __table_args__ = (
+        ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_ext_profiles_college_user", ondelete="CASCADE"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    headline: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    bio: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    skills_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    certifications_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    experience_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class TeammatePost(Base):
+    __tablename__ = "teammate_posts"
+    __table_args__ = (
+        UniqueConstraint("college_id", "id", name="uq_teammate_posts_college_id_id"),
+        ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_teammate_posts_college_user", ondelete="CASCADE"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    event_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    title: Mapped[str] = mapped_column(String(140), nullable=False)
+    looking_for: Mapped[str] = mapped_column(String(240), nullable=False)
+    skills_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class TeammateRequest(Base):
+    __tablename__ = "teammate_requests"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'accepted', 'declined')", name="ck_teammate_req_status"),
+        UniqueConstraint("post_id", "requester_user_id", name="uq_teammate_req_post_user"),
+        ForeignKeyConstraint(["college_id", "post_id"], ["teammate_posts.college_id", "teammate_posts.id"], name="fk_teammate_req_college_post", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "requester_user_id"], ["users.college_id", "users.id"], name="fk_teammate_req_college_user", ondelete="CASCADE"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    post_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    requester_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class Fest(Base):
+    __tablename__ = "fests"
+    __table_args__ = (
+        UniqueConstraint("college_id", "id", name="uq_fests_college_id_id"),
+        CheckConstraint("end_at > start_at", name="ck_fests_time_order"),
+        ForeignKeyConstraint(["college_id", "created_by_user_id"], ["users.college_id", "users.id"], name="fk_fests_college_creator", ondelete="RESTRICT"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    od_per_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class FestSubEvent(Base):
+    __tablename__ = "fest_sub_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["college_id", "fest_id"], ["fests.college_id", "fests.id"], name="fk_fest_sub_events_college_fest", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "event_id"], ["events.college_id", "events.id"], name="fk_fest_sub_events_college_event", ondelete="CASCADE"),
+    )
+
+    fest_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    tier: Mapped[str] = mapped_column(String(32), nullable=False, default="standard")
+
+
+class FestPass(Base):
+    __tablename__ = "fest_passes"
+    __table_args__ = (
+        UniqueConstraint("college_id", "id", name="uq_fest_passes_college_id_id"),
+        CheckConstraint("pass_type IN ('common', 'tier', 'choose_n')", name="ck_fest_passes_type"),
+        CheckConstraint("capacity >= 1", name="ck_fest_passes_cap"),
+        CheckConstraint("price_paise >= 0", name="ck_fest_passes_price"),
+        ForeignKeyConstraint(["college_id", "fest_id"], ["fests.college_id", "fests.id"], name="fk_fest_passes_college_fest", ondelete="CASCADE"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    fest_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    pass_type: Mapped[str] = mapped_column(String(16), nullable=False, default="common")
+    tier: Mapped[str | None] = mapped_column(String(32))
+    max_choices: Mapped[int | None] = mapped_column(Integer)
+    price_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    capacity: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+
+
+class FestPassPurchase(Base):
+    __tablename__ = "fest_pass_purchases"
+    __table_args__ = (
+        UniqueConstraint("pass_id", "user_id", name="uq_fest_pass_user"),
+        ForeignKeyConstraint(["college_id", "pass_id"], ["fest_passes.college_id", "fest_passes.id"], name="fk_fest_pass_purchases_college_pass", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_fest_pass_purchases_college_user", ondelete="CASCADE"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    pass_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    selected_event_ids_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

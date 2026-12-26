@@ -121,6 +121,31 @@ export default function HomeScreen() {
             variant="secondary"
             onPress={() => router.push('/(student)/wallet')}
           />
+          <PrimaryButton
+            title="Event Calendar"
+            variant="secondary"
+            onPress={() => router.push('/(student)/calendar')}
+          />
+          <PrimaryButton
+            title="College Fests & Passes"
+            variant="secondary"
+            onPress={() => router.push('/(student)/fests')}
+          />
+          <PrimaryButton
+            title="Teammate Finder"
+            variant="secondary"
+            onPress={() => router.push('/(student)/teammates')}
+          />
+          <PrimaryButton
+            title="Direct Messages"
+            variant="secondary"
+            onPress={() => router.push('/(student)/messages')}
+          />
+          <PrimaryButton
+            title="My Extended Profile"
+            variant="secondary"
+            onPress={() => router.push('/(student)/profile')}
+          />
           {user.role === 'faculty_mgmt' ? (
             <>
               <PrimaryButton

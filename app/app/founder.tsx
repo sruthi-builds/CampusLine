@@ -5,7 +5,7 @@ import { Banner, Card, ChipRow, Field, PrimaryButton, Screen } from '@/component
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 
-type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'Users' | 'Audit Log';
+type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'Users' | 'Recovery' | 'Audit Log';
 
 interface IDQueueItem {
   id: string;
@@ -68,6 +68,10 @@ export default function FounderDashboardScreen() {
   const [newCollegeName, setNewCollegeName] = useState('');
   const [newCollegeSlug, setNewCollegeSlug] = useState('');
   const [newDomain, setNewDomain] = useState('');
+  const [recClubId, setRecClubId] = useState('');
+  const [recNewFacId, setRecNewFacId] = useState('');
+  const [recRemoveFacId, setRecRemoveFacId] = useState('');
+  const [recReason, setRecReason] = useState('');
 
   const loadTab = useCallback(async () => {
     if (!accessToken || user?.role !== 'founder') return;
@@ -179,10 +183,37 @@ export default function FounderDashboardScreen() {
     await loadTab();
   };
 
+  const reassignCoordinator = async () => {
+    if (!accessToken || !recClubId.trim() || !recNewFacId.trim() || !recReason.trim()) {
+      setError('Club ID, replacement faculty user ID, and reason are required.');
+      return;
+    }
+    setError(null);
+    setMsg(null);
+    try {
+      const payload: Record<string, string> = {
+        new_faculty_user_id: recNewFacId.trim(),
+        reason: recReason.trim(),
+      };
+      if (recRemoveFacId.trim()) payload.remove_existing_user_id = recRemoveFacId.trim();
+      const res = await apiRequest<{ club_id: string; appointed_role_id: string }>(
+        `/founder/clubs/${encodeURIComponent(recClubId.trim())}/reassign-coordinator`,
+        { method: 'POST', token: accessToken, body: JSON.stringify(payload) }
+      );
+      setMsg(`Coordinator recovery applied for club ${res.club_id} (role ${res.appointed_role_id}).`);
+      setRecClubId('');
+      setRecNewFacId('');
+      setRecRemoveFacId('');
+      setRecReason('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Recovery reassignment failed.');
+    }
+  };
+
   return (
     <Screen>
       <ChipRow
-        options={['ID Queue', 'Reports', 'Domains', 'Users', 'Audit Log']}
+        options={['ID Queue', 'Reports', 'Domains', 'Users', 'Recovery', 'Audit Log']}
         value={tab}
         onSelect={(v) => setTab(v as Tab)}
       />
@@ -310,6 +341,23 @@ export default function FounderDashboardScreen() {
             </Card>
           ))}
         </>
+      ) : null}
+
+      {tab === 'Recovery' ? (
+        <Card>
+          <Text style={{ color: palette.text, fontWeight: '700', fontSize: 15 }}>
+            Emergency Coordinator Recovery
+          </Text>
+          <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+            Uses scoped Stage 2B founder recovery RLS for a single club ID only. Does not grant
+            access to private applications, handovers, or student chats.
+          </Text>
+          <Field label="Club UUID" value={recClubId} onChangeText={setRecClubId} autoCapitalize="none" placeholder="00000000-0000-..." />
+          <Field label="Replacement Active Faculty User UUID" value={recNewFacId} onChangeText={setRecNewFacId} autoCapitalize="none" placeholder="00000000-0000-..." />
+          <Field label="Existing Coordinator UUID to Remove (optional)" value={recRemoveFacId} onChangeText={setRecRemoveFacId} autoCapitalize="none" placeholder="Leave blank to add without removing" />
+          <Field label="Audit Reason (required)" value={recReason} onChangeText={setRecReason} placeholder="e.g., Coordinator departed campus" />
+          <PrimaryButton title="Reassign Faculty Coordinator" variant="danger" onPress={() => void reassignCoordinator()} />
+        </Card>
       ) : null}
 
       {tab === 'Audit Log' && audit ? (
