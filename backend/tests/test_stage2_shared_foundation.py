@@ -467,16 +467,13 @@ def test_stage2_schema_bounds_and_ticket_color_validation():
 
 
 def test_empty_stub_routers_have_no_premature_endpoints():
-    # Workstream A (`/api/v1/clubs`) is implemented on `feature/student-work`.
-    # Workstream B (`/api/v1/manage/clubs`, `/api/v1/founder/clubs`) must remain empty stubs.
-    workstream_b_paths = [
-        route.path
-        for route in app.routes
-        if getattr(route, "path", "").startswith(
-            ("/api/v1/manage/clubs", "/api/v1/founder/clubs")
-        )
-    ]
-    assert workstream_b_paths == []
+    # All Stage 2 club workstreams (/clubs, /manage/clubs, /founder/clubs) are now implemented.
+    paths = set(app.openapi()["paths"].keys())
+    assert "/api/v1/clubs" in paths
+    assert "/api/v1/clubs/{club_id}/join" in paths
+    assert "/api/v1/manage/clubs" in paths
+    assert "/api/v1/manage/clubs/{club_id}/application-form" in paths
+    assert "/api/v1/founder/clubs/{club_id}/reassign-coordinator" in paths
 
 
 @pytest.mark.skipif(
