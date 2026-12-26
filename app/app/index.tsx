@@ -22,7 +22,7 @@ export default function WelcomeScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
+      <Screen scroll={false} edges={['top', 'left', 'right', 'bottom']}>
         <View style={styles.center}>
           <ActivityIndicator size="large" color={palette.primary} />
         </View>
@@ -31,7 +31,7 @@ export default function WelcomeScreen() {
   }
 
   return (
-    <Screen>
+    <Screen edges={['top', 'left', 'right', 'bottom']}>
       <View style={styles.topRow}>
         <Text style={[styles.badge, { color: palette.accent }]}>STAGE 1 · VERIFIED ENTRY</Text>
         <Pressable onPress={toggle} style={[styles.themeBtn, { borderColor: palette.border }]}>

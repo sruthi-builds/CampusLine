@@ -113,10 +113,33 @@ export async function apiRequest<T>(
   return res.json() as Promise<T>;
 }
 
-export async function fetchAuthorizedImageDataUrl(path: string, token: string): Promise<string> {
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+export async function fetchAuthorizedImageDataUrl(
+  path: string,
+  token: string,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<string> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Image request timed out — check server connection and Wi-Fi.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
   if (!res.ok) throw new Error(`Unable to fetch private file (${res.status})`);
   const blob = await res.blob();
   return new Promise<string>((resolve, reject) => {

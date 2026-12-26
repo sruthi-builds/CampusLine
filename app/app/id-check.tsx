@@ -21,6 +21,7 @@ export default function IDCheckScreen() {
   const [idUri, setIdUri] = useState<string | null>(null);
   const [selfieUri, setSelfieUri] = useState<string | null>(null);
   const [livenessConfirmed, setLivenessConfirmed] = useState(false);
+  const [capturing, setCapturing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -83,7 +84,8 @@ export default function IDCheckScreen() {
 
   const capture = async () => {
     setError(null);
-    if (!cameraRef.current) return;
+    if (!cameraRef.current || capturing) return;
+    setCapturing(true);
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
       if (!photo?.uri) return;
@@ -97,6 +99,8 @@ export default function IDCheckScreen() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Camera capture failed');
+    } finally {
+      setCapturing(false);
     }
   };
 
@@ -130,6 +134,8 @@ export default function IDCheckScreen() {
     const clean = uri.split('?')[0].toLowerCase();
     if (clean.endsWith('.png')) return 'image/png';
     if (clean.endsWith('.webp')) return 'image/webp';
+    if (clean.endsWith('.heic')) return 'image/heic';
+    if (clean.endsWith('.heif')) return 'image/heif';
     return 'image/jpeg';
   };
 
@@ -141,7 +147,16 @@ export default function IDCheckScreen() {
       return;
     }
     const type = guessImageMime(uri);
-    const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
+    const ext =
+      type === 'image/png'
+        ? 'png'
+        : type === 'image/webp'
+        ? 'webp'
+        : type === 'image/heic'
+        ? 'heic'
+        : type === 'image/heif'
+        ? 'heif'
+        : 'jpg';
     const safeName = filename.replace(/\.[^.]+$/, `.${ext}`);
     form.append(field, { uri, name: safeName, type } as unknown as Blob);
   };
@@ -212,6 +227,7 @@ export default function IDCheckScreen() {
             <PrimaryButton
               title={idUri ? 'Capture New ID Card Photo' : 'Capture ID Card Photo'}
               onPress={capture}
+              loading={capturing}
             />
             {idUri ? (
               <View style={styles.preservedBox}>
@@ -234,6 +250,7 @@ export default function IDCheckScreen() {
             <PrimaryButton
               title={selfieUri ? 'Capture New Live Selfie' : 'Capture Live Selfie'}
               onPress={capture}
+              loading={capturing}
             />
             {selfieUri ? (
               <View style={styles.preservedBox}>

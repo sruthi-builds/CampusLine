@@ -36,6 +36,8 @@ export default function ForgotPasswordScreen() {
           value={email}
           onChangeText={setEmail}
           autoCapitalize="none"
+          autoCorrect={false}
+          textContentType="emailAddress"
           keyboardType="email-address"
           placeholder="you@snuchennai.edu.in"
         />
