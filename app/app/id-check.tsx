@@ -3,15 +3,21 @@ import { Alert, Image, Platform, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router, useNavigation } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 
 const LIVENESS_PROMPT = 'Center your face, turn slightly left, then blink once';
 
 export default function IDCheckScreen() {
   const { accessToken, refreshUser } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('campus');
   const navigation = useNavigation();
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
@@ -60,25 +66,26 @@ export default function IDCheckScreen() {
 
   if (!permission) {
     return (
-      <Screen>
-        <Card>
-          <Text style={{ color: palette.textMuted }}>Checking camera permissions…</Text>
-        </Card>
-      </Screen>
+      <DestinationScreen theme="campus" kicker="Live Identity Gate" title="ID Verification">
+        <DestPanel theme="campus">
+          <Text style={{ color: t.textMuted }}>Checking camera permissions…</Text>
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
   if (!permission.granted) {
     return (
-      <Screen>
-        <Card>
-          <Banner
+      <DestinationScreen theme="campus" kicker="Live Identity Gate" title="ID Verification">
+        <DestPanel theme="campus">
+          <DestBanner
+            theme="campus"
             text="Camera access is mandatory for live ID verification. Gallery uploads are disabled for security."
             tone="warning"
           />
-          <PrimaryButton title="Grant Camera Permission" onPress={requestPermission} />
-        </Card>
-      </Screen>
+          <DestButton theme="campus" title="Grant Camera Permission" onPress={requestPermission} />
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
@@ -200,16 +207,22 @@ export default function IDCheckScreen() {
   };
 
   return (
-    <Screen>
-      <Card>
-        <Text style={[styles.heading, { color: palette.text }]}>
+    <DestinationScreen
+      theme="campus"
+      kicker="Live Identity Gate"
+      title="ID Verification"
+      subtitle="Camera-only encrypted ID card and liveness selfie submission."
+    >
+      <DestPanel theme="campus">
+        <Text style={[styles.heading, { color: t.text, fontFamily: SERIF_FONT }]}>
           {step === 'id'
             ? 'Step 1 of 2: Capture College ID Card'
             : step === 'selfie'
             ? 'Step 2 of 2: Live Selfie'
             : 'Review & Encrypt Submission'}
         </Text>
-        <Banner
+        <DestBanner
+          theme="campus"
           text={
             step === 'id'
               ? 'Hold your physical college ID flat in good lighting. No gallery uploads are accepted.'
@@ -219,10 +232,10 @@ export default function IDCheckScreen() {
           }
           tone="info"
         />
-        {error ? <Banner text={error} tone="error" /> : null}
+        {error ? <DestBanner theme="campus" text={error} tone="error" /> : null}
 
         {step !== 'review' ? (
-          <View style={[styles.cameraBox, { borderColor: palette.border }]}>
+          <View style={[styles.cameraBox, { borderColor: t.accent }]}>
             <CameraView
               ref={cameraRef}
               style={StyleSheet.absoluteFill}
@@ -235,18 +248,20 @@ export default function IDCheckScreen() {
 
         {step === 'id' ? (
           <>
-            <PrimaryButton
+            <DestButton
+              theme="campus"
               title={idUri ? 'Capture New ID Card Photo' : 'Capture ID Card Photo'}
               onPress={capture}
               loading={capturing}
             />
             {idUri ? (
               <View style={styles.preservedBox}>
-                <Text style={[styles.miniLabel, { color: palette.textMuted }]}>
+                <Text style={[styles.miniLabel, { color: t.textMuted }]}>
                   Current ID photo (preserved)
                 </Text>
                 <Image source={{ uri: idUri }} style={styles.miniPreview} />
-                <PrimaryButton
+                <DestButton
+                  theme="campus"
                   title={selfieUri ? 'Keep ID & Return to Review' : 'Keep ID & Continue to Selfie'}
                   variant="secondary"
                   disabled={capturing}
@@ -259,18 +274,20 @@ export default function IDCheckScreen() {
 
         {step === 'selfie' ? (
           <>
-            <PrimaryButton
+            <DestButton
+              theme="campus"
               title={selfieUri ? 'Capture New Live Selfie' : 'Capture Live Selfie'}
               onPress={capture}
               loading={capturing}
             />
             {selfieUri ? (
               <View style={styles.preservedBox}>
-                <Text style={[styles.miniLabel, { color: palette.textMuted }]}>
+                <Text style={[styles.miniLabel, { color: t.textMuted }]}>
                   Current selfie (preserved)
                 </Text>
                 <Image source={{ uri: selfieUri }} style={styles.miniPreview} />
-                <PrimaryButton
+                <DestButton
+                  theme="campus"
                   title="Keep Selfie & Continue to Review"
                   variant="secondary"
                   disabled={capturing}
@@ -278,7 +295,8 @@ export default function IDCheckScreen() {
                 />
               </View>
             ) : null}
-            <PrimaryButton
+            <DestButton
+              theme="campus"
               title="Back to ID Photo"
               variant="secondary"
               disabled={capturing}
@@ -291,54 +309,59 @@ export default function IDCheckScreen() {
           <>
             <View style={styles.previewRow}>
               <View style={styles.previewCol}>
-                <Text style={[styles.miniLabel, { color: palette.textMuted }]}>College ID Card</Text>
+                <Text style={[styles.miniLabel, { color: t.textMuted }]}>College ID Card</Text>
                 {idUri ? <Image source={{ uri: idUri }} style={styles.preview} /> : null}
-                <PrimaryButton
+                <DestButton
+                  theme="campus"
                   title="Retake ID Photo"
                   variant="secondary"
                   onPress={retakeIdOnly}
                 />
               </View>
               <View style={styles.previewCol}>
-                <Text style={[styles.miniLabel, { color: palette.textMuted }]}>Live Selfie</Text>
+                <Text style={[styles.miniLabel, { color: t.textMuted }]}>Live Selfie</Text>
                 {selfieUri ? <Image source={{ uri: selfieUri }} style={styles.preview} /> : null}
-                <PrimaryButton
+                <DestButton
+                  theme="campus"
                   title="Retake Selfie"
                   variant="secondary"
                   onPress={retakeSelfieOnly}
                 />
               </View>
             </View>
-            <PrimaryButton
+            <DestButton
+              theme="campus"
               title={livenessConfirmed ? 'Liveness Prompt Completed ✓' : 'Confirm I Completed the Liveness Prompt'}
               variant="secondary"
               onPress={() => setLivenessConfirmed(!livenessConfirmed)}
             />
-            <PrimaryButton
+            <DestButton
+              theme="campus"
               title="Submit for Founder Review"
               onPress={submit}
               loading={loading}
               disabled={!idUri || !selfieUri || !livenessConfirmed}
             />
-            <PrimaryButton
+            <DestButton
+              theme="campus"
               title="Retake Both Photos"
               variant="secondary"
               onPress={retakeBoth}
             />
           </>
         ) : null}
-      </Card>
-    </Screen>
+      </DestPanel>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  heading: { fontSize: 17, fontWeight: '700' },
-  cameraBox: { height: 320, borderRadius: 14, overflow: 'hidden', borderWidth: 1 },
+  heading: { fontSize: 18, fontWeight: '800' },
+  cameraBox: { height: 320, borderRadius: 14, overflow: 'hidden', borderWidth: 1.5 },
   previewRow: { flexDirection: 'row', gap: 10 },
   previewCol: { flex: 1, gap: 8 },
   preview: { width: '100%', height: 150, borderRadius: 12, backgroundColor: '#111' },
   preservedBox: { gap: 8, paddingTop: 4 },
-  miniLabel: { fontSize: 12, fontWeight: '600' },
+  miniLabel: { fontSize: 12, fontWeight: '700' },
   miniPreview: { width: 140, height: 95, borderRadius: 10, backgroundColor: '#111' },
 });

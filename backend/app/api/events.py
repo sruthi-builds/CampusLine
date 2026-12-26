@@ -25,6 +25,7 @@ from app.models.stage1 import User
 from app.models.stage2 import Club
 from app.models.stage3 import (
     AttendanceRecord,
+    AttendanceRejection,
     AttendanceSession,
     Event,
     EventBookmark,
@@ -62,7 +63,11 @@ from app.services.club_authz import (
     require_club_read_private,
 )
 from app.services.qr_signing import sign_ticket_payload, verify_ticket_payload
-from app.services.razorpay_service import create_test_order_id
+from app.services.razorpay_service import (
+    RazorpayProviderError,
+    create_razorpay_order,
+    create_razorpay_refund,
+)
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -246,6 +251,11 @@ def _serialize_event(
         is_cancelled=event.is_cancelled,
         accent_color=event.accent_color,
         form_schema_json=event.form_schema_json or [],
+        tags=event.tags_json or [],
+        external_reg_url=event.external_reg_url,
+        reg_open_at=event.reg_open_at,
+        reg_close_at=event.reg_close_at,
+        has_poster=event.poster_file_id is not None,
         is_bookmarked=bookmarked,
         my_registration_status=my_reg[1] if my_reg else None,
         my_registration_id=my_reg[0] if my_reg else None,
@@ -315,18 +325,39 @@ def list_events(
     time_filter: EventTimeFilter = Query(default="all"),
     bookmarked_only: bool = Query(default=False),
     registered_only: bool = Query(default=False),
+    include_drafts: bool = Query(default=False),
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    """List published college events for the Ferris Wheel and Calendar."""
+    """List published college events for the Ferris Wheel and Calendar (drafts only for club managers)."""
     assert user.college_id is not None
     now = datetime.now(UTC)
 
     query = (
         db.query(Event, Club.name)
         .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
-        .filter(Event.college_id == user.college_id, Event.is_published.is_(True))
+        .filter(Event.college_id == user.college_id)
     )
+    if include_drafts:
+        from app.models.stage2 import ClubRole
+
+        managed_club_ids = [
+            r[0]
+            for r in db.query(ClubRole.club_id)
+            .filter(
+                ClubRole.college_id == user.college_id,
+                ClubRole.user_id == user.id,
+                ClubRole.removed_at.is_(None),
+                ClubRole.role.in_(("faculty_coordinator", "student_coordinator", "advisor")),
+            )
+            .all()
+        ]
+        if managed_club_ids:
+            query = query.filter(or_(Event.is_published.is_(True), Event.club_id.in_(managed_club_ids)))
+        else:
+            query = query.filter(Event.is_published.is_(True))
+    else:
+        query = query.filter(Event.is_published.is_(True))
     if club_id is not None:
         query = query.filter(Event.club_id == club_id)
     if category and category.strip():
@@ -412,6 +443,10 @@ def create_event(
         is_published=body.is_published,
         accent_color=body.accent_color,
         form_schema_json=body.form_schema_json,
+        tags_json=[t.strip() for t in body.tags if t.strip()],
+        external_reg_url=body.external_reg_url.strip() if body.external_reg_url else None,
+        reg_open_at=body.reg_open_at,
+        reg_close_at=body.reg_close_at,
         created_by_user_id=user.id,
     )
     db.add(ev)
@@ -455,10 +490,15 @@ def update_event(
         "is_published",
         "is_cancelled",
         "accent_color",
+        "external_reg_url",
+        "reg_open_at",
+        "reg_close_at",
     ):
         val = getattr(body, field)
         if val is not None:
-            setattr(ev, field, val.strip() if isinstance(val, str) and field in ("title", "category", "venue") else val)
+            setattr(ev, field, val.strip() if isinstance(val, str) and field in ("title", "category", "venue", "external_reg_url") else val)
+    if body.tags is not None:
+        ev.tags_json = [t.strip() for t in body.tags if t.strip()]
     if ev.end_at <= ev.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
     write_audit(
@@ -583,6 +623,57 @@ def list_teams(event_id: UUID, user: User = Depends(require_college_member), db:
     return out
 
 
+@router.delete("/{event_id}/teams/{team_id}/leave")
+def leave_team(
+    event_id: UUID,
+    team_id: UUID,
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """Allow a student to leave a team unless they hold a paid/confirmed team registration."""
+    ev = _get_event_in_college(db, event_id, user, lock=True)
+    team = (
+        db.query(EventTeam)
+        .filter(EventTeam.id == team_id, EventTeam.event_id == ev.id, EventTeam.college_id == ev.college_id)
+        .with_for_update()
+        .first()
+    )
+    if team is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    membership = (
+        db.query(EventTeamMember)
+        .filter(EventTeamMember.team_id == team.id, EventTeamMember.user_id == user.id)
+        .first()
+    )
+    if membership is None:
+        raise HTTPException(status_code=404, detail="You are not a member of this team.")
+    paid_reg = (
+        db.query(EventRegistration)
+        .filter(
+            EventRegistration.event_id == ev.id,
+            EventRegistration.team_id == team.id,
+            EventRegistration.user_id == user.id,
+            EventRegistration.status.in_(("confirmed", "pending_payment")),
+            EventRegistration.amount_paise > 0,
+        )
+        .first()
+    )
+    if paid_reg is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot leave a team with an active paid registration. Cancel your registration first.",
+        )
+    db.delete(membership)
+    db.flush()
+    remaining = db.query(EventTeamMember).filter(EventTeamMember.team_id == team.id).all()
+    if team.leader_user_id == user.id and remaining:
+        team.leader_user_id = remaining[0].user_id
+    elif not remaining:
+        db.delete(team)
+    db.commit()
+    return {"left": True, "team_id": str(team_id)}
+
+
 @router.post("/{event_id}/register", response_model=RegistrationOut, status_code=status.HTTP_201_CREATED)
 def register_for_event(
     event_id: UUID,
@@ -611,6 +702,27 @@ def register_for_event(
             raise HTTPException(status_code=409, detail=f"Already registered (status: {existing.status}).")
 
         now = datetime.now(UTC)
+        if ev.reg_open_at is not None:
+            ro = ev.reg_open_at.replace(tzinfo=UTC) if ev.reg_open_at.tzinfo is None else ev.reg_open_at
+            if now < ro:
+                raise HTTPException(status_code=409, detail="Registration has not opened yet.")
+        if ev.reg_close_at is not None:
+            rc = ev.reg_close_at.replace(tzinfo=UTC) if ev.reg_close_at.tzinfo is None else ev.reg_close_at
+            if now > rc:
+                raise HTTPException(status_code=409, detail="Registration deadline has passed.")
+
+        # Validate required custom registration form answers when schema defines fields.
+        if ev.form_schema_json:
+            supplied = body.answers_json or {}
+            for field in ev.form_schema_json:
+                if not isinstance(field, dict):
+                    continue
+                fkey = field.get("key") or field.get("id")
+                if fkey and field.get("required"):
+                    fval = supplied.get(fkey)
+                    if fval is None or (isinstance(fval, str) and not fval.strip()) or (isinstance(fval, list) and len(fval) == 0):
+                        raise HTTPException(status_code=422, detail=f"Missing required registration answer: {field.get('label') or fkey}")
+
         taken = _active_seat_count(db, ev.id, ev.college_id, now)
         settings = get_settings()
 
@@ -664,12 +776,23 @@ def register_for_event(
                 data={"event_id": str(ev.id), "registration_id": str(reg.id)},
             )
         elif reg_status == "pending_payment":
+            try:
+                rzp = create_razorpay_order(
+                    amount_paise=ev.price_paise,
+                    currency=ev.currency,
+                    receipt=f"ev_{reg.id.hex[:16]}",
+                    notes={"event_id": str(ev.id), "registration_id": str(reg.id)},
+                )
+            except RazorpayProviderError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from None
             order = PaymentOrder(
                 college_id=ev.college_id,
                 registration_id=reg.id,
                 user_id=user.id,
-                provider="razorpay_test",
-                provider_order_id=create_test_order_id(),
+                provider=rzp["provider"],
+                provider_order_id=rzp["provider_order_id"],
                 amount_paise=ev.price_paise,
                 currency=ev.currency,
                 status="created",
@@ -732,9 +855,27 @@ def cancel_registration(
         within_refund_window = ev.refund_allowed and (ev_start - now >= timedelta(hours=ev.refund_cutoff_hours))
 
         if paid_order is not None and within_refund_window:
+            payment_id = (paid_order.provider_payment_id or "").strip()
+            if not payment_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Refund unavailable: missing payment reference. Please contact support.",
+                )
+            try:
+                rfnd = create_razorpay_refund(
+                    payment_id=payment_id,
+                    amount_paise=paid_order.amount_paise,
+                    notes={"registration_id": str(reg.id)},
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            except RazorpayProviderError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from None
             reg.status = "refunded"
             paid_order.status = "refunded"
-            paid_order.refund_id = f"rfnd_test_{secrets.token_hex(6)}"
+            paid_order.refund_id = rfnd["refund_id"]
             paid_order.refunded_at = now
         else:
             reg.status = "cancelled"
@@ -816,12 +957,23 @@ def accept_waitlist_offer(
             settings = get_settings()
             reg.status = "pending_payment"
             reg.reservation_expires_at = now + timedelta(minutes=settings.payment_hold_minutes)
+            try:
+                rzp = create_razorpay_order(
+                    amount_paise=ev.price_paise,
+                    currency=ev.currency,
+                    receipt=f"wl_{reg.id.hex[:16]}",
+                    notes={"event_id": str(ev.id), "registration_id": str(reg.id)},
+                )
+            except RazorpayProviderError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from None
             order = PaymentOrder(
                 college_id=ev.college_id,
                 registration_id=reg.id,
                 user_id=user.id,
-                provider="razorpay_test",
-                provider_order_id=create_test_order_id(),
+                provider=rzp["provider"],
+                provider_order_id=rzp["provider_order_id"],
                 amount_paise=ev.price_paise,
                 currency=ev.currency,
                 status="created",
@@ -1003,6 +1155,34 @@ def export_registrations_csv(event_id: UUID, user: User = Depends(require_colleg
     )
 
 
+@router.get("/{event_id}/registrations/export.xlsx")
+def export_registrations_xlsx(event_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    from app.services.xlsx_export import build_xlsx_bytes
+
+    ev = _get_event_in_college(db, event_id, user)
+    require_club_read_private(db, ev.club_id, user)
+    rows = (
+        db.query(EventRegistration, User)
+        .join(User, (User.id == EventRegistration.user_id) & (User.college_id == EventRegistration.college_id))
+        .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
+        .order_by(EventRegistration.created_at.asc())
+        .all()
+    )
+    data = build_xlsx_bytes(
+        headers=["registration_id", "name", "email", "status", "amount_paise", "od_marked", "sheet_notes", "created_at"],
+        rows=[
+            [str(r.id), u.name, u.email, r.status, r.amount_paise, r.od_marked, r.sheet_notes or "", r.created_at.isoformat()]
+            for r, u in rows
+        ],
+        sheet_name="Registrations",
+    )
+    return StreamingResponse(
+        iter([data]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="event-{ev.id}-registrations.xlsx"'},
+    )
+
+
 @router.get("/{event_id}/od/export")
 def export_od_csv(event_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     ev = _get_event_in_college(db, event_id, user)
@@ -1054,6 +1234,30 @@ def list_attendance_sessions(event_id: UUID, user: User = Depends(require_colleg
     return [AttendanceSessionOut(id=s.id, event_id=s.event_id, name=s.name, is_open=s.is_open, created_at=s.created_at) for s in rows]
 
 
+@router.patch("/{event_id}/attendance/sessions/{session_id}/close", response_model=AttendanceSessionOut)
+def close_attendance_session(
+    event_id: UUID,
+    session_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    ev = _get_event_in_college(db, event_id, user)
+    require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+    sess = (
+        db.query(AttendanceSession)
+        .filter(AttendanceSession.id == session_id, AttendanceSession.event_id == ev.id, AttendanceSession.college_id == ev.college_id)
+        .first()
+    )
+    if sess is None:
+        raise HTTPException(status_code=404, detail="Attendance session not found.")
+    sess.is_open = False
+    sess.closed_at = datetime.now(UTC)
+    db.flush()
+    out = AttendanceSessionOut(id=sess.id, event_id=sess.event_id, name=sess.name, is_open=sess.is_open, created_at=sess.created_at)
+    db.commit()
+    return out
+
+
 @router.post("/{event_id}/attendance/scan", response_model=AttendanceRecordOut, status_code=status.HTTP_201_CREATED)
 def scan_qr_attendance(
     event_id: UUID,
@@ -1063,27 +1267,44 @@ def scan_qr_attendance(
 ):
     ev = _get_event_in_college(db, event_id, user)
     require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+    def _log_rejection(reason: str) -> None:
+        db.add(
+            AttendanceRejection(
+                college_id=ev.college_id,
+                event_id=ev.id,
+                session_id=body.session_id,
+                scanned_by_user_id=user.id,
+                reason=reason[:200],
+            )
+        )
+        db.commit()
+
     verified = verify_ticket_payload(body.qr_payload)
     if verified is None:
+        _log_rejection("Invalid or tampered QR ticket signature")
         raise HTTPException(status_code=400, detail="Invalid or tampered QR ticket signature.")
     reg_id, payload_event_id, _ = verified
     if payload_event_id != ev.id:
+        _log_rejection("QR ticket belongs to a different event")
         raise HTTPException(status_code=409, detail="QR ticket belongs to a different event.")
 
     sess = db.query(AttendanceSession).filter(
         AttendanceSession.id == body.session_id, AttendanceSession.event_id == ev.id, AttendanceSession.college_id == ev.college_id
     ).first()
     if sess is None or not sess.is_open:
+        _log_rejection("Attendance session is closed or not found")
         raise HTTPException(status_code=409, detail="Attendance session is closed or not found.")
 
     ticket = db.query(QrTicket).filter(
         QrTicket.registration_id == reg_id, QrTicket.event_id == ev.id, QrTicket.college_id == ev.college_id
     ).first()
     if ticket is None or ticket.is_revoked:
+        _log_rejection("QR ticket has been revoked")
         raise HTTPException(status_code=409, detail="QR ticket has been revoked.")
 
     reg = db.query(EventRegistration).filter(EventRegistration.id == reg_id).first()
     if reg is None or reg.status != "confirmed":
+        _log_rejection("Registration is not confirmed")
         raise HTTPException(status_code=409, detail="Registration is not confirmed.")
 
     rec = AttendanceRecord(

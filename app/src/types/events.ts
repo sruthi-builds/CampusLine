@@ -26,6 +26,11 @@ export interface EventItem {
   is_cancelled: boolean;
   accent_color: string | null;
   form_schema_json: Record<string, unknown>[];
+  tags?: string[];
+  external_reg_url?: string | null;
+  reg_open_at?: string | null;
+  reg_close_at?: string | null;
+  has_poster?: boolean;
   is_bookmarked: boolean;
   my_registration_status: string | null;
   my_registration_id: string | null;

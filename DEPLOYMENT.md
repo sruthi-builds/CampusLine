@@ -10,8 +10,13 @@ Set these in your host's secret manager (never commit `.env` files):
 - `DATABASE_URL` (restricted `campusline_app` role with `NOBYPASSRLS`)
 - `APP_DB_ROLE_PASSWORD`
 - `JWT_SECRET` (minimum 32 random bytes, hex)
-- `FILE_ENCRYPTION_KEY` (base64-encoded 32 bytes for AES-256-GCM)
-- `EMAIL_PAYLOAD_ENCRYPTION_KEY` (base64-encoded 32 bytes)
+- `QR_SIGNING_SECRET` (minimum 32 random bytes; required in `APP_ENV=production`)
+- `FILE_ENCRYPTION_KEY` (base64-encoded 32 bytes for AES-256-GCM; required in `APP_ENV=production`)
+- `EMAIL_PAYLOAD_ENCRYPTION_KEY` (base64-encoded 32 bytes; required in `APP_ENV=production`)
+- `STORAGE_BACKEND` (`local` or `s3`), plus `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL` when using `s3`
+- `REDIS_URL` (optional; recommended for distributed rate limiting / multi-replica deployments)
+- `AUTH_RATE_LIMIT_PER_MIN` (sliding-window per-IP limit for auth endpoints; default configured in `config.py`)
+- `EXPO_PUSH_ACCESS_TOKEN` (optional; used by `push_service.py` for Expo Push API delivery)
 - `CORS_ORIGINS` (comma-separated allowed web origins)
 - `PUBLIC_APP_URL` (https URL of the deployed web app)
 - `EMAIL_BACKEND=smtp` + SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM`)
@@ -62,7 +67,13 @@ eas build --platform ios --profile preview
 ```
 Requires an Apple Developer account for device provisioning / TestFlight distribution. For immediate hackathon testing without signing, run `npx expo start` and open in Expo Go on iPhone over the same Wi-Fi with `EXPO_PUBLIC_API_URL=http://<LAN_IP>:8000/api/v1`.
 
-## 5. Verification Before Going Live
+## 5. Platform Notes & Pending Approvals
+- **Database Migration `0008_platform_completeness`:** Adds event metadata (`poster_file_id`, `tags_json`, `external_reg_url`, `reg_open_at`, `reg_close_at`), profile `internships_json`, teammate `max_team_size`, fest `max_sub_events_per_club`, paid fest pass tracking columns on `fest_pass_purchases`, and FORCE-RLS tables (`attendance_rejections`, `fest_coordinators`, `chat_read_cursors`, `push_tokens`). Verified via isolated PostgreSQL 18.4 (`0001→0008→0007→0008` + full `75/75` pytest). **Apply to the local development `campusline` database only after explicit approval.**
+- **Payments (Expo Go vs EAS Dev Build):** `react-native-razorpay` (with GPay/PhonePe/Paytm UPI intent) requires a native EAS development build or standalone APK; `RazorpayCheckout.tsx` loads it dynamically so Expo Go never crashes and falls back to hosted Razorpay Payment Links (`POST /payments/link`) or Razorpay `checkout.js` on web. Without `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`, local dev uses honest mock order/refund IDs and never simulates payment success.
+- **Push Notifications:** Registering remote Expo Push Tokens requires an EAS `projectId` and a physical Android/iOS build (gracefully skipped in Expo Go and web).
+- **ID Verification Checks:** Server-side `id_checker.py` currently performs deterministic blur/glare/moiré heuristics only; automated OCR, face matching, and liveness anti-spoofing require integrating an external verification provider or self-hosted ML pipeline.
+
+## 6. Verification Before Going Live
 - Confirm `campusline_app` has `rolsuper = false` and `rolbypassrls = false`.
 - Configure Razorpay webhook URL to `https://api.your-domain.example/api/v1/payments/webhook`.
 - Verify `/healthz` and `/readyz` return `200 OK`.

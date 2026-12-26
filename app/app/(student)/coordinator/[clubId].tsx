@@ -10,11 +10,18 @@ import {
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { ApplicationFormEditor } from '@/components/clubs/ApplicationFormEditor';
 import { formatStatusLabel, formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 import type { ApplicationStatus, ClubApplication, ClubDetail, PageOut } from '@/types/clubs';
 
 const STATUS_FILTERS: readonly ('all' | ApplicationStatus)[] = [
@@ -38,7 +45,7 @@ const STATUS_FILTERS: readonly ('all' | ApplicationStatus)[] = [
 export default function StudentCoordinatorDeskScreen() {
   const { clubId } = useLocalSearchParams<{ clubId: string }>();
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('clubs');
 
   const [club, setClub] = useState<ClubDetail | null>(null);
   const [applications, setApplications] = useState<ClubApplication[]>([]);
@@ -135,41 +142,40 @@ export default function StudentCoordinatorDeskScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
+      <DestinationScreen theme="clubs" scroll={false}>
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={palette.primary} />
+          <ActivityIndicator size="large" color={t.accent} />
         </View>
-      </Screen>
+      </DestinationScreen>
     );
   }
 
   if (!club || user?.role !== 'student' || !club.my_roles.includes('student_coordinator')) {
     return (
-      <Screen>
-        <Card>
-          <Banner
+      <DestinationScreen theme="clubs" kicker="Railway Station" title="Coordinator Desk">
+        <DestPanel theme="clubs">
+          <DestBanner
+            theme="clubs"
             tone="error"
             text={error || 'Student coordinator role is required to open this coordinator desk.'}
           />
-          <PrimaryButton title="Back to My Memberships" variant="secondary" onPress={goBack} />
-        </Card>
-      </Screen>
+          <DestButton theme="clubs" title="Back to My Memberships" variant="secondary" onPress={goBack} />
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
   return (
-    <Screen>
-      <Card>
-        <Text style={[styles.title, { color: palette.text }]}>{club.name} — Coordinator Desk</Text>
-        <Text style={{ color: palette.textMuted, fontSize: 13, lineHeight: 19 }}>
-          You can manage this club&apos;s application form and review incoming membership
-          applications. Overall club settings, payments, role appointments, and coordinator
-          handovers remain restricted to faculty coordinators.
-        </Text>
-      </Card>
-
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+    <DestinationScreen
+      theme="clubs"
+      kicker="Station Coordinator Desk"
+      title={club.name}
+      subtitle="Manage this club's application form and review incoming membership applications. Overall club settings, payments, role appointments, and coordinator handovers remain restricted to faculty coordinators."
+      refreshing={loading}
+      onRefresh={() => void load()}
+    >
+      {error ? <DestBanner theme="clubs" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
 
       <ApplicationFormEditor
         initialForm={club.application_form_json || []}
@@ -177,8 +183,8 @@ export default function StudentCoordinatorDeskScreen() {
         onSave={handleSaveForm}
       />
 
-      <Card>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
           Membership Applications ({applications.length})
         </Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
@@ -191,16 +197,16 @@ export default function StudentCoordinatorDeskScreen() {
                 style={[
                   styles.chip,
                   {
-                    backgroundColor: active ? palette.primary : palette.surfaceAlt,
-                    borderColor: active ? palette.primary : palette.border,
+                    backgroundColor: active ? t.accent : t.surfaceAlt,
+                    borderColor: active ? t.accent : t.border,
                   },
                 ]}
               >
                 <Text
                   style={{
-                    color: active ? palette.primaryText : palette.text,
+                    color: active ? t.onAccent : t.text,
                     fontSize: 12,
-                    fontWeight: active ? '700' : '500',
+                    fontWeight: active ? '800' : '600',
                   }}
                 >
                   {st === 'all' ? 'All' : formatStatusLabel(st)}
@@ -211,7 +217,7 @@ export default function StudentCoordinatorDeskScreen() {
         </ScrollView>
 
         {applications.length === 0 ? (
-          <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+          <Text style={{ color: t.textMuted, fontSize: 13 }}>
             No {statusFilter === 'all' ? '' : `${statusFilter} `}applications found.
           </Text>
         ) : (
@@ -220,26 +226,39 @@ export default function StudentCoordinatorDeskScreen() {
             return (
               <View
                 key={app.id}
-                style={[styles.appBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
+                style={[styles.appBox, { backgroundColor: t.surfaceAlt, borderColor: t.border }]}
               >
-                <Text style={{ color: palette.text, fontWeight: '700', fontSize: 14 }}>
-                  {app.applicant_name || app.applicant_email || app.user_id} · {formatStatusLabel(app.status)}
-                </Text>
-                <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+                <View style={styles.headerRow}>
+                  <Text style={{ color: t.text, fontWeight: '800', fontSize: 14, flex: 1 }}>
+                    {app.applicant_name || app.applicant_email || app.user_id}
+                  </Text>
+                  <DestBadge
+                    theme="clubs"
+                    label={formatStatusLabel(app.status)}
+                    tone={
+                      app.status === 'approved'
+                        ? 'success'
+                        : app.status === 'rejected'
+                        ? 'danger'
+                        : 'accent'
+                    }
+                  />
+                </View>
+                <Text style={{ color: t.textMuted, fontSize: 12 }}>
                   Submitted {formatTimestampInCollegeTz(app.created_at, user?.college?.timezone)}
                 </Text>
                 {entries.length > 0 ? (
-                  <View style={[styles.answersBox, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                  <View style={[styles.answersBox, { backgroundColor: t.surface, borderColor: t.border }]}>
                     {entries.map(([k, v]) => (
-                      <Text key={k} style={{ color: palette.text, fontSize: 12.5 }}>
-                        <Text style={{ fontWeight: '700' }}>{k}: </Text>
+                      <Text key={k} style={{ color: t.text, fontSize: 12.5 }}>
+                        <Text style={{ fontWeight: '700', color: t.accentSecondary }}>{k}: </Text>
                         {Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)}
                       </Text>
                     ))}
                   </View>
                 ) : null}
                 {app.review_note ? (
-                  <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+                  <Text style={{ color: t.textMuted, fontSize: 12 }}>
                     Reviewer note: {app.review_note}
                   </Text>
                 ) : null}
@@ -249,16 +268,18 @@ export default function StudentCoordinatorDeskScreen() {
                       value={reviewNotes[app.id] || ''}
                       onChangeText={(text) => setReviewNotes((prev) => ({ ...prev, [app.id]: text }))}
                       placeholder="Optional note to applicant"
-                      placeholderTextColor={palette.textMuted}
-                      style={[styles.input, { backgroundColor: palette.surface, borderColor: palette.border, color: palette.text }]}
+                      placeholderTextColor={t.textMuted}
+                      style={[styles.input, { backgroundColor: t.surface, borderColor: t.border, color: t.text }]}
                     />
                     <View style={styles.rowWrap}>
-                      <PrimaryButton
+                      <DestButton
+                        theme="clubs"
                         title="Approve"
                         loading={decidingId === app.id}
                         onPress={() => void handleDecision(app, 'approved')}
                       />
-                      <PrimaryButton
+                      <DestButton
+                        theme="clubs"
                         title="Reject"
                         variant="danger"
                         loading={decidingId === app.id}
@@ -271,20 +292,20 @@ export default function StudentCoordinatorDeskScreen() {
             );
           })
         )}
-      </Card>
+      </DestPanel>
 
-      <PrimaryButton title="Back" variant="secondary" onPress={goBack} />
-    </Screen>
+      <DestButton theme="clubs" title="Back" variant="secondary" onPress={goBack} />
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  title: { fontSize: 20, fontWeight: '800' },
-  sectionTitle: { fontSize: 16, fontWeight: '800' },
+  sectionTitle: { fontSize: 16.5, fontWeight: '800' },
   filterRow: { gap: 8, paddingVertical: 2 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
+  chip: { borderWidth: 1.2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   appBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 6 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   answersBox: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 3 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

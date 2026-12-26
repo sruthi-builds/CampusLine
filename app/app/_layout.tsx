@@ -26,8 +26,9 @@ function RootNavigator() {
         <Stack.Screen name="reset-password" options={{ title: 'Reset Password' }} />
         <Stack.Screen name="id-check" options={{ title: 'Live ID Verification' }} />
         <Stack.Screen name="status" options={{ title: 'Verification Status' }} />
-        <Stack.Screen name="home" options={{ title: 'CampusLine', headerBackVisible: false }} />
+        <Stack.Screen name="home" options={{ title: 'CampusLine', headerShown: false, headerBackVisible: false }} />
         <Stack.Screen name="founder" options={{ title: 'Founder Dashboard' }} />
+        <Stack.Screen name="payment-return" options={{ title: 'Payment Status' }} />
         <Stack.Screen name="(student)" options={{ headerShown: false }} />
         <Stack.Screen name="(manage)" options={{ headerShown: false }} />
       </Stack>

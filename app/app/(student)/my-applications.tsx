@@ -4,19 +4,24 @@ import {
   Alert,
   Platform,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { formatStatusLabel, formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 import type { ApplicationStatus, ClubApplication, PageOut } from '@/types/clubs';
 
 const STATUS_FILTERS: readonly ('all' | ApplicationStatus)[] = [
@@ -29,7 +34,7 @@ const STATUS_FILTERS: readonly ('all' | ApplicationStatus)[] = [
 
 export default function MyApplicationsScreen() {
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('clubs');
 
   const [applications, setApplications] = useState<ClubApplication[]>([]);
   const [statusFilter, setStatusFilter] = useState<'all' | ApplicationStatus>('all');
@@ -112,185 +117,175 @@ export default function MyApplicationsScreen() {
     );
   };
 
-  const statusColor = (st: ApplicationStatus) => {
-    if (st === 'approved') return palette.success;
-    if (st === 'rejected') return palette.danger;
-    if (st === 'pending') return palette.accent;
-    return palette.textMuted;
+  const statusTone = (st: ApplicationStatus): 'success' | 'danger' | 'accent' | 'secondary' => {
+    if (st === 'approved') return 'success';
+    if (st === 'rejected') return 'danger';
+    if (st === 'pending') return 'accent';
+    return 'secondary';
   };
 
   if (user?.role !== 'student') {
     return (
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.safe, { backgroundColor: palette.background }]}>
-        <View style={[styles.inner, { padding: 16 }]}>
-          <Card>
-            <Banner
-              tone="info"
-              text="Student membership applications apply to student accounts only."
-            />
-            <PrimaryButton
-              title="Back to Clubs Counter"
-              variant="secondary"
-              onPress={() => router.replace('/(student)/clubs')}
-            />
-          </Card>
-        </View>
-      </SafeAreaView>
+      <DestinationScreen theme="clubs" kicker="Railway Station" title="My Applications">
+        <DestPanel theme="clubs">
+          <DestBanner
+            theme="clubs"
+            tone="info"
+            text="Student membership applications apply to student accounts only."
+          />
+          <DestButton
+            theme="clubs"
+            title="Back to Clubs Counter"
+            variant="secondary"
+            onPress={() => router.replace('/(student)/clubs')}
+          />
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
   return (
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.safe, { backgroundColor: palette.background }]}>
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              void load({ silent: true });
-            }}
-            tintColor={palette.primary}
-          />
-        }
-      >
-        <View style={styles.inner}>
-          <Text style={[styles.subtitle, { color: palette.textMuted }]}>
-            Track your club membership requests and withdraw any pending application.
-          </Text>
+    <DestinationScreen
+      theme="clubs"
+      kicker="Railway Station"
+      title="My Applications"
+      subtitle="Track your club membership requests and withdraw any pending application."
+      refreshing={refreshing}
+      onRefresh={() => {
+        setRefreshing(true);
+        void load({ silent: true });
+      }}
+    >
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+        {STATUS_FILTERS.map((st) => {
+          const active = st === statusFilter;
+          return (
+            <Pressable
+              key={st}
+              onPress={() => setStatusFilter(st)}
+              style={[
+                styles.filterChip,
+                {
+                  backgroundColor: active ? t.accent : t.surface,
+                  borderColor: active ? t.accent : t.border,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? t.onAccent : t.text,
+                  fontSize: 12,
+                  fontWeight: active ? '800' : '600',
+                }}
+              >
+                {st === 'all' ? 'All' : formatStatusLabel(st)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-            {STATUS_FILTERS.map((st) => {
-              const active = st === statusFilter;
-              return (
+      {error ? <DestBanner theme="clubs" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
+
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={t.accent} />
+        </View>
+      ) : applications.length === 0 ? (
+        <DestPanel theme="clubs">
+          <Text style={[styles.emptyTitle, { color: t.text, fontFamily: SERIF_FONT }]}>
+            No applications found
+          </Text>
+          <Text style={{ color: t.textMuted, fontSize: 13.5, lineHeight: 20 }}>
+            {statusFilter === 'all'
+              ? 'You have not applied to any clubs yet.'
+              : `You have no ${statusFilter} applications.`}
+          </Text>
+          <DestButton
+            theme="clubs"
+            title="Explore Clubs Counter"
+            variant="secondary"
+            onPress={() => router.replace('/(student)/clubs')}
+          />
+        </DestPanel>
+      ) : (
+        applications.map((app) => {
+          const answerEntries = Object.entries(app.answers_json || {});
+          return (
+            <DestPanel key={app.id} theme="clubs">
+              <View style={styles.headerRow}>
                 <Pressable
-                  key={st}
-                  onPress={() => setStatusFilter(st)}
-                  style={[
-                    styles.filterChip,
-                    {
-                      backgroundColor: active ? palette.primary : palette.surface,
-                      borderColor: active ? palette.primary : palette.border,
-                    },
-                  ]}
+                  style={{ flex: 1 }}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(student)/club/[clubId]',
+                      params: { clubId: app.club_id },
+                    })
+                  }
                 >
-                  <Text
-                    style={{
-                      color: active ? palette.primaryText : palette.text,
-                      fontSize: 12,
-                      fontWeight: active ? '700' : '500',
-                    }}
-                  >
-                    {st === 'all' ? 'All' : formatStatusLabel(st)}
+                  <Text style={[styles.clubName, { color: t.text, fontFamily: SERIF_FONT }]}>
+                    {app.club_name || 'Club'}
                   </Text>
                 </Pressable>
-              );
-            })}
-          </ScrollView>
+                <DestBadge
+                  theme="clubs"
+                  label={formatStatusLabel(app.status)}
+                  tone={statusTone(app.status)}
+                />
+              </View>
 
-          {error ? <Banner tone="error" text={error} /> : null}
-          {feedback ? <Banner tone="success" text={feedback} /> : null}
-
-          {loading ? (
-            <View style={styles.center}>
-              <ActivityIndicator size="large" color={palette.primary} />
-            </View>
-          ) : applications.length === 0 ? (
-            <Card>
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>
-                No applications found
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                Submitted {formatTimestampInCollegeTz(app.created_at, user?.college?.timezone)}
               </Text>
-              <Text style={{ color: palette.textMuted, fontSize: 13.5, lineHeight: 20 }}>
-                {statusFilter === 'all'
-                  ? 'You have not applied to any clubs yet.'
-                  : `You have no ${statusFilter} applications.`}
-              </Text>
-              <PrimaryButton
-                title="Explore Clubs Counter"
-                variant="secondary"
-                onPress={() => router.replace('/(student)/clubs')}
-              />
-            </Card>
-          ) : (
-            applications.map((app) => {
-              const color = statusColor(app.status);
-              const answerEntries = Object.entries(app.answers_json || {});
-              return (
-                <Card key={app.id}>
-                  <View style={styles.headerRow}>
-                    <Pressable
-                      style={{ flex: 1 }}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/(student)/club/[clubId]',
-                          params: { clubId: app.club_id },
-                        })
-                      }
-                    >
-                      <Text style={[styles.clubName, { color: palette.text }]}>
-                        {app.club_name || 'Club'}
-                      </Text>
-                    </Pressable>
-                    <View style={[styles.statusPill, { backgroundColor: `${color}1F`, borderColor: color }]}>
-                      <Text style={{ color, fontSize: 11, fontWeight: '800' }}>
-                        {formatStatusLabel(app.status)}
-                      </Text>
-                    </View>
-                  </View>
 
-                  <Text style={{ color: palette.textMuted, fontSize: 12 }}>
-                    Submitted {formatTimestampInCollegeTz(app.created_at, user?.college?.timezone)}
-                  </Text>
+              {answerEntries.length > 0 ? (
+                <View style={[styles.answersBox, { backgroundColor: t.surfaceAlt, borderColor: t.border }]}>
+                  {answerEntries.map(([k, v]) => (
+                    <Text key={k} style={{ color: t.text, fontSize: 12.5, lineHeight: 18 }}>
+                      <Text style={{ fontWeight: '700', color: t.accentSecondary }}>{k}: </Text>
+                      {Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
 
-                  {answerEntries.length > 0 ? (
-                    <View style={[styles.answersBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
-                      {answerEntries.map(([k, v]) => (
-                        <Text key={k} style={{ color: palette.text, fontSize: 12.5, lineHeight: 18 }}>
-                          <Text style={{ fontWeight: '700' }}>{k}: </Text>
-                          {Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)}
-                        </Text>
-                      ))}
-                    </View>
-                  ) : null}
+              {app.review_note ? (
+                <DestBanner
+                  theme="clubs"
+                  tone={app.status === 'rejected' ? 'warning' : 'info'}
+                  text={`Reviewer note: ${app.review_note}`}
+                />
+              ) : null}
 
-                  {app.review_note ? (
-                    <Banner tone={app.status === 'rejected' ? 'warning' : 'info'} text={`Reviewer note: ${app.review_note}`} />
-                  ) : null}
-
-                  {app.status === 'pending' ? (
-                    <PrimaryButton
-                      title="Withdraw Application"
-                      variant="danger"
-                      loading={busyId === app.id}
-                      onPress={() => confirmWithdraw(app)}
-                    />
-                  ) : null}
-                </Card>
-              );
-            })
-          )}
-        </View>
-      </ScrollView>
-    </SafeAreaView>
+              {app.status === 'pending' ? (
+                <DestButton
+                  theme="clubs"
+                  title="Withdraw Application"
+                  variant="danger"
+                  loading={busyId === app.id}
+                  onPress={() => confirmWithdraw(app)}
+                />
+              ) : null}
+            </DestPanel>
+          );
+        })
+      )}
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
-  content: { padding: 16, paddingBottom: 40 },
-  inner: { width: '100%', maxWidth: 680, alignSelf: 'center', gap: 12 },
-  subtitle: { fontSize: 13.5, lineHeight: 20 },
   filterRow: { gap: 8, paddingVertical: 2 },
   filterChip: {
-    borderWidth: 1,
+    borderWidth: 1.2,
     borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 6.5,
   },
   center: { paddingVertical: 40, alignItems: 'center' },
-  emptyTitle: { fontSize: 16, fontWeight: '700' },
+  emptyTitle: { fontSize: 17, fontWeight: '800' },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  clubName: { fontSize: 16.5, fontWeight: '800' },
-  statusPill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
+  clubName: { fontSize: 17.5, fontWeight: '900' },
   answersBox: { borderWidth: 1, borderRadius: 10, padding: 10, gap: 4 },
 });

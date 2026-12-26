@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, ChipRow, Field, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBanner,
+  DestButton,
+  DestChipRow,
+  DestInput,
+  DestPanel,
+  DestinationScreen,
+} from '@/components/world/DestinationScreen';
 
 const STREAMS = [
   'CSE', 'AI & DS', 'IoT', 'Cyber Security', 'IT', 'ECE', 'EEE',
@@ -88,18 +95,25 @@ export default function RegisterScreen() {
   };
 
   return (
-    <Screen>
-      <Card>
-        <ChipRow
+    <DestinationScreen
+      theme="campus"
+      kicker="CampusLine Admissions"
+      title="Create Account"
+      subtitle="Register with your approved college email to receive a single-use verification link."
+    >
+      <DestPanel theme="campus">
+        <DestChipRow
+          theme="campus"
           options={['Student', 'Faculty / Management']}
           value={accountType}
           onSelect={(v) => setAccountType(v as 'Student' | 'Faculty / Management')}
         />
-        {error ? <Banner text={error} tone="error" /> : null}
+        {error ? <DestBanner theme="campus" text={error} tone="error" /> : null}
         {success ? (
           <>
-            <Banner text={success} tone="success" />
-            <PrimaryButton
+            <DestBanner theme="campus" text={success} tone="success" />
+            <DestButton
+              theme="campus"
               title="Enter Verification Token"
               variant="secondary"
               onPress={() => router.push('/verify-email')}
@@ -107,8 +121,9 @@ export default function RegisterScreen() {
           </>
         ) : null}
 
-        <Field label="Full Name" value={name} onChangeText={setName} placeholder="As printed on college ID" />
-        <Field
+        <DestInput theme="campus" label="Full Name" value={name} onChangeText={setName} placeholder="As printed on college ID" />
+        <DestInput
+          theme="campus"
           label="Official College Email"
           value={email}
           onChangeText={setEmail}
@@ -118,7 +133,8 @@ export default function RegisterScreen() {
           keyboardType="email-address"
           placeholder="name@snuchennai.edu.in"
         />
-        <Field
+        <DestInput
+          theme="campus"
           label="Password (min 8 chars)"
           value={password}
           onChangeText={setPassword}
@@ -129,35 +145,36 @@ export default function RegisterScreen() {
 
         {accountType === 'Student' ? (
           <>
-            <Field label="Registration Number" value={regNumber} onChangeText={setRegNumber} placeholder="SNUC24IOT042" />
-            <Field label="Batch" value={batch} onChangeText={setBatch} placeholder="2024-2028" />
-            <Field label="Graduation Year" value={gradYear} onChangeText={setGradYear} keyboardType="number-pad" placeholder="2028" />
-            <ChipRow options={STREAMS} value={stream} onSelect={setStream} />
+            <DestInput theme="campus" label="Registration Number" value={regNumber} onChangeText={setRegNumber} placeholder="SNUC24IOT042" />
+            <DestInput theme="campus" label="Batch" value={batch} onChangeText={setBatch} placeholder="2024-2028" />
+            <DestInput theme="campus" label="Graduation Year" value={gradYear} onChangeText={setGradYear} keyboardType="number-pad" placeholder="2028" />
+            <DestChipRow theme="campus" options={STREAMS} value={stream} onSelect={setStream} />
             {stream === 'Other' ? (
-              <Field label="Specify Stream" value={streamOtherText} onChangeText={setStreamOtherText} />
+              <DestInput theme="campus" label="Specify Stream" value={streamOtherText} onChangeText={setStreamOtherText} />
             ) : null}
-            <Field label="Specialization (optional)" value={specialization} onChangeText={setSpecialization} />
-            <Field label="Class / Section (optional)" value={classSection} onChangeText={setClassSection} placeholder="IOT-B" />
+            <DestInput theme="campus" label="Specialization (optional)" value={specialization} onChangeText={setSpecialization} />
+            <DestInput theme="campus" label="Class / Section (optional)" value={classSection} onChangeText={setClassSection} placeholder="IOT-B" />
           </>
         ) : (
           <>
-            <ChipRow options={TITLES} value={title} onSelect={setTitle} />
-            <Field label="Employee ID" value={employeeId} onChangeText={setEmployeeId} placeholder="EMP-CSE-108" />
-            <ChipRow
+            <DestChipRow theme="campus" options={TITLES} value={title} onSelect={setTitle} />
+            <DestInput theme="campus" label="Employee ID" value={employeeId} onChangeText={setEmployeeId} placeholder="EMP-CSE-108" />
+            <DestChipRow
+              theme="campus"
               options={['faculty', 'management']}
               value={kind}
               onSelect={(v) => setKind(v as 'faculty' | 'management')}
             />
-            <Field label="Department" value={department} onChangeText={setDepartment} placeholder="Computer Science & Engineering" />
-            <ChipRow options={DESIGNATIONS} value={designation} onSelect={setDesignation} />
+            <DestInput theme="campus" label="Department" value={department} onChangeText={setDepartment} placeholder="Computer Science & Engineering" />
+            <DestChipRow theme="campus" options={DESIGNATIONS} value={designation} onSelect={setDesignation} />
             {designation === 'Other' ? (
-              <Field label="Specify Designation" value={designationOtherText} onChangeText={setDesignationOtherText} />
+              <DestInput theme="campus" label="Specify Designation" value={designationOtherText} onChangeText={setDesignationOtherText} />
             ) : null}
           </>
         )}
 
-        <PrimaryButton title="Send Verification Link" onPress={onSubmit} loading={loading} />
-      </Card>
-    </Screen>
+        <DestButton theme="campus" title="Send Verification Link" onPress={onSubmit} loading={loading} />
+      </DestPanel>
+    </DestinationScreen>
   );
 }

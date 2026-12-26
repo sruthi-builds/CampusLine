@@ -33,6 +33,10 @@ class EventCreateRequest(BaseModel):
     is_published: bool = True
     accent_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
     form_schema_json: list[dict] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+    external_reg_url: str | None = Field(default=None, max_length=500)
+    reg_open_at: datetime | None = None
+    reg_close_at: datetime | None = None
 
 
 class EventUpdateRequest(BaseModel):
@@ -51,6 +55,10 @@ class EventUpdateRequest(BaseModel):
     is_published: bool | None = None
     is_cancelled: bool | None = None
     accent_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
+    tags: list[str] | None = None
+    external_reg_url: str | None = Field(default=None, max_length=500)
+    reg_open_at: datetime | None = None
+    reg_close_at: datetime | None = None
 
 
 class EventOut(BaseModel):
@@ -81,6 +89,11 @@ class EventOut(BaseModel):
     is_cancelled: bool
     accent_color: str | None = None
     form_schema_json: list[dict] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    external_reg_url: str | None = None
+    reg_open_at: datetime | None = None
+    reg_close_at: datetime | None = None
+    has_poster: bool = False
     is_bookmarked: bool = False
     my_registration_status: str | None = None
     my_registration_id: UUID | None = None
@@ -204,6 +217,7 @@ class WalletTicketOut(BaseModel):
     start_at: datetime
     end_at: datetime
     status: str
+    ticket_state: str = "valid"
     amount_paise: int
     currency: str
     od_eligible: bool
@@ -211,3 +225,20 @@ class WalletTicketOut(BaseModel):
     attended: bool
     qr_payload: str
     accent_color: str | None = None
+
+
+class PaymentTransactionOut(BaseModel):
+    id: UUID
+    registration_id: UUID
+    event_id: UUID
+    event_title: str
+    provider: str
+    provider_order_id: str
+    provider_payment_id: str | None = None
+    amount_paise: int
+    currency: str
+    status: str
+    refund_id: str | None = None
+    paid_at: datetime | None = None
+    refunded_at: datetime | None = None
+    created_at: datetime

@@ -147,6 +147,7 @@ class ExtendedProfile(Base):
     skills_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     certifications_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     experience_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    internships_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
@@ -164,6 +165,7 @@ class TeammatePost(Base):
     title: Mapped[str] = mapped_column(String(140), nullable=False)
     looking_for: Mapped[str] = mapped_column(String(240), nullable=False)
     skills_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    max_team_size: Mapped[int | None] = mapped_column(Integer)
     is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -201,6 +203,7 @@ class Fest(Base):
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     od_per_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    max_sub_events_per_club: Mapped[int | None] = mapped_column(Integer)
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -242,6 +245,10 @@ class FestPass(Base):
 class FestPassPurchase(Base):
     __tablename__ = "fest_pass_purchases"
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending_payment', 'confirmed', 'cancelled', 'refunded', 'expired')",
+            name="ck_fest_pass_purchases_status",
+        ),
         UniqueConstraint("pass_id", "user_id", name="uq_fest_pass_user"),
         ForeignKeyConstraint(["college_id", "pass_id"], ["fest_passes.college_id", "fest_passes.id"], name="fk_fest_pass_purchases_college_pass", ondelete="CASCADE"),
         ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_fest_pass_purchases_college_user", ondelete="CASCADE"),
@@ -252,7 +259,58 @@ class FestPassPurchase(Base):
     pass_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     selected_event_ids_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="confirmed")
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    provider: Mapped[str] = mapped_column(String(24), nullable=False, default="free")
+    provider_order_id: Mapped[str | None] = mapped_column(String(120), unique=True)
+    provider_payment_id: Mapped[str | None] = mapped_column(String(120), unique=True)
+    refund_id: Mapped[str | None] = mapped_column(String(120))
+    reservation_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class FestCoordinator(Base):
+    __tablename__ = "fest_coordinators"
+    __table_args__ = (
+        UniqueConstraint("fest_id", "user_id", name="uq_fest_coordinators_fest_user"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    fest_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fests.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    appointed_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ChatReadCursor(Base):
+    __tablename__ = "chat_read_cursors"
+    __table_args__ = (
+        CheckConstraint("scope_type IN ('forum', 'dm')", name="ck_chat_read_cursors_scope"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    scope_type: Mapped[str] = mapped_column(String(12), primary_key=True)
+    scope_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    last_read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PushToken(Base):
+    __tablename__ = "push_tokens"
+    __table_args__ = (
+        CheckConstraint("platform IN ('android', 'ios', 'web')", name="ck_push_tokens_platform"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False, default="android")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
 class NotificationPreference(Base):

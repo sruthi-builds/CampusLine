@@ -12,9 +12,14 @@ import {
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { API_BASE_URL, apiRequest } from '@/api/client';
-import { Banner, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 
 interface ChatMsg {
   id: string;
@@ -24,11 +29,11 @@ interface ChatMsg {
   created_at: string;
 }
 
-/** Real-time WebSocket + REST forum chat with paper-aeroplane send animation and retry dedup. */
+/** Real-time WebSocket + REST forum chat styled as Editorial Newspaper dispatches. */
 export default function ForumChatScreen() {
   const { forumId, title } = useLocalSearchParams<{ forumId: string; title?: string }>();
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('forums');
 
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [draft, setDraft] = useState('');
@@ -46,6 +51,7 @@ export default function ForumChatScreen() {
     try {
       const rows = await apiRequest<ChatMsg[]>(`/forums/${forumId}/messages`, { token: accessToken });
       setMessages(rows);
+      void apiRequest(`/forums/${forumId}/read`, { method: 'POST', token: accessToken }).catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load messages.');
     }
@@ -129,15 +135,15 @@ export default function ForumChatScreen() {
     }
   };
 
-  const reportUser = async (targetUserId: string, name: string) => {
-    if (!accessToken || targetUserId === user?.id) return;
+  const reportMessage = async (msgId: string, senderUserId: string, name: string) => {
+    if (!accessToken || senderUserId === user?.id) return;
     try {
-      await apiRequest('/reports', {
+      await apiRequest('/reports/message', {
         method: 'POST',
         token: accessToken,
-        body: JSON.stringify({ target_user_id: targetUserId, reason: 'Inappropriate forum message' }),
+        body: JSON.stringify({ message_id: msgId, reason: 'Inappropriate forum message' }),
       });
-      setFeedback(`Reported ${name} to founders.`);
+      setFeedback(`Reported message from ${name} (snapshot sent to founders).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not submit report.');
     }
@@ -148,19 +154,17 @@ export default function ForumChatScreen() {
   const planeOpacity = planeAnim.interpolate({ inputRange: [0, 0.2, 1], outputRange: [0, 1, 0] });
 
   return (
-    <Screen scroll={false} edges={['left', 'right', 'bottom']}>
+    <DestinationScreen theme="forums" scroll={false} edges={['left', 'right', 'bottom']}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[styles.topBar, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-          <Text style={{ color: palette.text, fontWeight: '800', flex: 1 }} numberOfLines={1}>
-            {title || 'Forum Chat'}
+        <View style={[styles.topBar, { borderColor: t.border, borderBottomColor: t.accent, backgroundColor: t.surface }]}>
+          <Text style={{ color: t.text, fontWeight: '900', fontSize: 16, flex: 1, fontFamily: SERIF_FONT }} numberOfLines={1}>
+            {title || 'Forum Dispatch'}
           </Text>
-          <Text style={{ color: wsConnected ? palette.success : palette.warning, fontSize: 11.5, fontWeight: '700' }}>
-            {wsConnected ? '● LIVE' : '○ SYNC'}
-          </Text>
+          <DestBadge theme="forums" label={wsConnected ? 'Live Wire' : 'Sync'} tone={wsConnected ? 'success' : 'secondary'} />
         </View>
 
-        {error ? <Banner tone="error" text={error} /> : null}
-        {feedback ? <Banner tone="success" text={feedback} /> : null}
+        {error ? <DestBanner theme="forums" tone="error" text={error} /> : null}
+        {feedback ? <DestBanner theme="forums" tone="success" text={feedback} /> : null}
 
         <FlatList
           ref={listRef}
@@ -168,8 +172,8 @@ export default function ForumChatScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.list}
           ListEmptyComponent={
-            <Text style={{ color: palette.textMuted, textAlign: 'center', paddingVertical: 24 }}>
-              No messages yet. Launch the first paper plane!
+            <Text style={{ color: t.textMuted, textAlign: 'center', paddingVertical: 24, fontStyle: 'italic' }}>
+              No dispatches yet. Launch the first paper plane!
             </Text>
           }
           renderItem={({ item }) => {
@@ -179,23 +183,25 @@ export default function ForumChatScreen() {
                 style={[
                   styles.bubble,
                   mine
-                    ? [styles.mine, { backgroundColor: palette.primary }]
-                    : [styles.theirs, { backgroundColor: palette.surface, borderColor: palette.border }],
+                    ? [styles.mine, { backgroundColor: t.accent }]
+                    : [styles.theirs, { backgroundColor: t.surface, borderColor: t.border, borderLeftColor: t.accentSecondary }],
                 ]}
               >
                 {!mine ? (
-                  <Text style={{ color: palette.primary, fontSize: 11, fontWeight: '800' }}>{item.sender_name}</Text>
+                  <Text style={{ color: t.accent, fontSize: 11, fontWeight: '900', fontFamily: SERIF_FONT }}>
+                    {item.sender_name}
+                  </Text>
                 ) : null}
-                <Text style={{ color: mine ? palette.primaryText : palette.text, fontSize: 14.5, lineHeight: 20 }}>
+                <Text style={{ color: mine ? t.onAccent : t.text, fontSize: 14.5, lineHeight: 20 }}>
                   {item.body}
                 </Text>
                 {!mine ? (
                   <View style={styles.msgActions}>
-                    <Pressable onPress={() => void reportUser(item.sender_user_id, item.sender_name)}>
-                      <Text style={{ color: palette.warning, fontSize: 10.5, fontWeight: '700' }}>Report</Text>
+                    <Pressable onPress={() => void reportMessage(item.id, item.sender_user_id, item.sender_name)}>
+                      <Text style={{ color: t.accent, fontSize: 10.5, fontWeight: '800' }}>Report</Text>
                     </Pressable>
                     <Pressable onPress={() => void blockUser(item.sender_user_id, item.sender_name)}>
-                      <Text style={{ color: palette.danger, fontSize: 10.5, fontWeight: '700' }}>Block</Text>
+                      <Text style={{ color: t.danger, fontSize: 10.5, fontWeight: '800' }}>Block</Text>
                     </Pressable>
                   </View>
                 ) : null}
@@ -204,23 +210,23 @@ export default function ForumChatScreen() {
           }}
         />
 
-        <View style={[styles.composer, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <View style={[styles.composer, { backgroundColor: t.surface, borderColor: t.border }]}>
           <TextInput
             value={draft}
-            onChangeText={(t) => {
-              setDraft(t);
+            onChangeText={(txt) => {
+              setDraft(txt);
               pendingClientIdRef.current = null;
             }}
-            placeholder="Write a message..."
-            placeholderTextColor={palette.textMuted}
-            style={[styles.input, { backgroundColor: palette.surfaceAlt, color: palette.text, borderColor: palette.border }]}
+            placeholder="Write a dispatch..."
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, color: t.text, borderColor: t.border }]}
           />
           <View style={styles.sendWrap}>
             <View pointerEvents="none" style={styles.planeWrap}>
               <Animated.Text
                 style={[
                   styles.plane,
-                  { opacity: planeOpacity, transform: [{ translateX: planeTx }, { translateY: planeTy }, { rotate: '-20deg' }] },
+                  { color: t.accent, opacity: planeOpacity, transform: [{ translateX: planeTx }, { translateY: planeTy }, { rotate: '-20deg' }] },
                 ]}
               >
                 ✈
@@ -233,30 +239,30 @@ export default function ForumChatScreen() {
               disabled={sending || !draft.trim()}
               style={[
                 styles.sendBtn,
-                { backgroundColor: palette.primary, opacity: sending || !draft.trim() ? 0.55 : 1 },
+                { backgroundColor: t.accent, opacity: sending || !draft.trim() ? 0.5 : 1 },
               ]}
             >
-              <Text style={{ color: palette.primaryText, fontSize: 17, fontWeight: '900' }}>✈</Text>
+              <Text style={{ color: t.onAccent, fontSize: 17, fontWeight: '900' }}>✈</Text>
             </Pressable>
           </View>
         </View>
       </KeyboardAvoidingView>
-    </Screen>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  topBar: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 12, borderWidth: 1, gap: 8 },
+  topBar: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 6, borderWidth: 1, borderBottomWidth: 2.5, gap: 8 },
   list: { paddingVertical: 10, gap: 8 },
-  bubble: { maxWidth: '82%', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9, gap: 3 },
-  mine: { alignSelf: 'flex-end', borderBottomRightRadius: 4 },
-  theirs: { alignSelf: 'flex-start', borderWidth: 1, borderBottomLeftRadius: 4 },
+  bubble: { maxWidth: '84%', borderRadius: 8, paddingHorizontal: 13, paddingVertical: 9, gap: 3 },
+  mine: { alignSelf: 'flex-end', borderBottomRightRadius: 2 },
+  theirs: { alignSelf: 'flex-start', borderWidth: 1, borderLeftWidth: 3.5, borderBottomLeftRadius: 2 },
   msgActions: { flexDirection: 'row', gap: 12, marginTop: 2 },
-  composer: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 8, borderRadius: 14, borderWidth: 1 },
-  input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
+  composer: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 8, borderRadius: 8, borderWidth: 1 },
+  input: { flex: 1, borderWidth: 1, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
   sendWrap: { position: 'relative' },
   planeWrap: { position: 'absolute', top: 4, left: 10, zIndex: 10 },
-  plane: { fontSize: 22, color: '#38BDF8' },
-  sendBtn: { width: 44, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  plane: { fontSize: 22 },
+  sendBtn: { width: 44, height: 42, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
 });

@@ -11,7 +11,14 @@ import {
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import {
   buildValidatedAnswersPayload,
   formatRoleLabel,
@@ -21,14 +28,13 @@ import {
   normalizeApplicationForm,
 } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 import type { ClubApplication, ClubDetail, ClubRole } from '@/types/clubs';
 
 export default function ClubDetailScreen() {
   const { clubId, visitRecorded } = useLocalSearchParams<{ clubId: string; visitRecorded?: string }>();
   const { user, accessToken } = useAuth();
-  const { palette, resolved } = useTheme();
-  const isDark = resolved === 'dark';
+  const t = useDestination('clubs');
 
   const [club, setClub] = useState<ClubDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -48,8 +54,6 @@ export default function ClubDetailScreen() {
     try {
       const detail = await apiRequest<ClubDetail>(`/clubs/${clubId}`, { token: accessToken });
       setClub(detail);
-      // Record the visit on direct deep-links without duplicating the counter-tap upsert.
-      // Only active clubs or clubs where the caller is an active member accept visit tracking.
       if (visitRecorded !== '1' && (detail.is_active || detail.my_roles.length > 0)) {
         apiRequest(`/clubs/${clubId}/visit`, { method: 'POST', token: accessToken }).catch(() => {});
       }
@@ -208,99 +212,96 @@ export default function ClubDetailScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
+      <DestinationScreen theme="clubs" scroll={false}>
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={palette.primary} />
-          <Text style={{ color: palette.textMuted }}>Loading club ticket…</Text>
+          <ActivityIndicator size="large" color={t.accent} />
+          <Text style={{ color: t.textMuted }}>Punching club ticket…</Text>
         </View>
-      </Screen>
+      </DestinationScreen>
     );
   }
 
   if (error && !club) {
     return (
-      <Screen>
-        <Card>
-          <Banner tone="error" text={error} />
-          <PrimaryButton title="Back to Clubs Counter" variant="secondary" onPress={goBack} />
-        </Card>
-      </Screen>
+      <DestinationScreen theme="clubs" kicker="Railway Station" title="Club Ticket">
+        <DestPanel theme="clubs">
+          <DestBanner theme="clubs" tone="error" text={error} />
+          <DestButton theme="clubs" title="Back to Clubs Counter" variant="secondary" onPress={goBack} />
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
   if (!club) return null;
 
-  const accent = isValidHexColor(club.ticket_color) ? club.ticket_color : palette.primary;
-  const accentText = getAccessibleAccentTextColor(accent, palette.surface, isDark);
+  const accent = isValidHexColor(club.ticket_color) ? club.ticket_color : t.accent;
+  const accentText = getAccessibleAccentTextColor(accent, '#2D1633', true);
   const onAccentText = getAccessibleOnAccentTextColor(accent);
   const isStudent = user?.role === 'student';
   const isMember = club.my_roles.length > 0;
 
   return (
-    <Screen>
-      {/* Ticket Header Banner */}
+    <DestinationScreen theme="clubs" refreshing={loading} onRefresh={() => void loadClub()}>
+      {/* Vintage Railway Ticket Hero */}
       <View
         style={[
           styles.heroTicket,
-          { backgroundColor: palette.surface, borderColor: accent },
+          { backgroundColor: t.surface, borderColor: t.accent },
         ]}
       >
         <View style={[styles.heroStripe, { backgroundColor: accent }]} />
         <View style={styles.heroBody}>
+          <View style={styles.stationTopRow}>
+            <Text style={[styles.stationKicker, { color: t.accent }]}>
+              RAILWAY STATION · CLUB PASS
+            </Text>
+            <Text style={[styles.stationNo, { color: t.accentSecondary }]}>
+              {club.joining_mode === 'open' ? 'OPEN LINE' : 'APPLY PASS'}
+            </Text>
+          </View>
+
           <View style={styles.badgeRow}>
-            <View style={[styles.pill, { backgroundColor: `${accent}20`, borderColor: `${accent}55` }]}>
+            <View style={[styles.pill, { backgroundColor: `${accent}26`, borderColor: accent }]}>
               <Text style={{ color: accentText, fontSize: 10.5, fontWeight: '800' }}>
                 {club.category.toUpperCase()}
               </Text>
             </View>
-            <View
-              style={[
-                styles.pill,
-                {
-                  backgroundColor:
-                    club.joining_mode === 'open' ? `${palette.success}1F` : `${palette.primary}1A`,
-                  borderColor: club.joining_mode === 'open' ? palette.success : palette.primary,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  color: club.joining_mode === 'open' ? palette.success : palette.primary,
-                  fontSize: 10.5,
-                  fontWeight: '800',
-                }}
-              >
-                {club.joining_mode === 'open' ? 'OPEN JOIN' : 'APPLY'}
-              </Text>
-            </View>
+            <DestBadge
+              theme="clubs"
+              label={club.joining_mode === 'open' ? 'Open Join' : 'Apply'}
+              tone={club.joining_mode === 'open' ? 'success' : 'accent'}
+            />
             {!club.is_active ? (
-              <View style={[styles.pill, { backgroundColor: `${palette.danger}1F`, borderColor: palette.danger }]}>
-                <Text style={{ color: palette.danger, fontSize: 10.5, fontWeight: '800' }}>INACTIVE</Text>
-              </View>
+              <DestBadge theme="clubs" label="Inactive" tone="danger" />
             ) : null}
           </View>
 
-          <Text style={[styles.title, { color: palette.text }]}>{club.name}</Text>
+          <Text style={[styles.title, { color: t.text, fontFamily: SERIF_FONT }]}>{club.name}</Text>
           {club.short_tagline ? (
-            <Text style={{ color: palette.textMuted, fontSize: 14, lineHeight: 20 }}>
+            <Text style={{ color: t.textMuted, fontSize: 14, lineHeight: 20 }}>
               {club.short_tagline}
             </Text>
           ) : null}
-          <Text style={{ color: palette.textMuted, fontSize: 12.5, fontWeight: '600' }}>
+
+          <View style={[styles.perfLine, { borderColor: t.border }]} />
+
+          <Text style={{ color: t.accentSecondary, fontSize: 12.5, fontWeight: '700' }}>
             {club.member_count} official {club.member_count === 1 ? 'member' : 'members'} ·{' '}
             {club.follower_count} {club.follower_count === 1 ? 'follower' : 'followers'}
           </Text>
 
           <View style={styles.actionRow}>
             {club.is_active || club.is_following ? (
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title={club.is_following ? 'Following ✓ (Unfollow)' : 'Follow Club'}
                 variant={club.is_following ? 'secondary' : 'primary'}
                 loading={followBusy}
                 onPress={() => void toggleFollow()}
               />
             ) : null}
-            <PrimaryButton
+            <DestButton
+              theme="clubs"
               title="Open Club Platform (Train & Forums)"
               variant="secondary"
               onPress={() =>
@@ -314,38 +315,36 @@ export default function ClubDetailScreen() {
         </View>
       </View>
 
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+      {error ? <DestBanner theme="clubs" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
       {!club.is_active ? (
-        <Banner
+        <DestBanner
+          theme="clubs"
           tone="warning"
           text="This club is currently inactive and is not accepting new followers or membership applications."
         />
       ) : null}
 
-      {/* Official Roles (kept clearly separate from Follow status) */}
+      {/* Official Roles */}
       {isMember ? (
-        <Card>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>Your Official Club Role</Text>
+        <DestPanel theme="clubs">
+          <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+            Your Official Club Role
+          </Text>
           <View style={styles.badgeRow}>
             {club.my_roles.map((r) => (
-              <View
-                key={r}
-                style={[styles.pill, { backgroundColor: `${palette.success}20`, borderColor: palette.success }]}
-              >
-                <Text style={{ color: palette.success, fontSize: 12, fontWeight: '700' }}>
-                  {formatRoleLabel(r)}
-                </Text>
-              </View>
+              <DestBadge key={r} theme="clubs" label={formatRoleLabel(r)} tone="success" />
             ))}
           </View>
-          <PrimaryButton
+          <DestButton
+            theme="clubs"
             title="View All My Memberships"
             variant="secondary"
             onPress={() => router.push('/(student)/my-memberships')}
           />
           {club.my_roles.includes('student_coordinator') ? (
-            <PrimaryButton
+            <DestButton
+              theme="clubs"
               title="Open Coordinator Desk"
               onPress={() =>
                 router.push({
@@ -355,36 +354,43 @@ export default function ClubDetailScreen() {
               }
             />
           ) : null}
-        </Card>
+        </DestPanel>
       ) : null}
 
       {/* About */}
-      <Card>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>About</Text>
-        <Text style={{ color: palette.textMuted, fontSize: 14, lineHeight: 21 }}>
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+          Station Dispatch · About
+        </Text>
+        <Text style={{ color: t.textMuted, fontSize: 14, lineHeight: 21 }}>
           {club.description || 'No description added yet.'}
         </Text>
-      </Card>
+      </DestPanel>
 
       {/* Membership Application Section */}
       {isStudent ? (
-        <Card>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>Official Membership</Text>
-          {formError ? <Banner tone="error" text={formError} /> : null}
+        <DestPanel theme="clubs">
+          <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+            Official Membership
+          </Text>
+          {formError ? <DestBanner theme="clubs" tone="error" text={formError} /> : null}
 
           {isMember ? (
-            <Banner
+            <DestBanner
+              theme="clubs"
               tone="success"
               text="You are already an active official member of this club."
             />
           ) : !club.is_active ? (
             club.my_pending_application_id ? (
               <View style={{ gap: 10 }}>
-                <Banner
+                <DestBanner
+                  theme="clubs"
                   tone="warning"
                   text="This club is inactive. You can still withdraw your pending application."
                 />
-                <PrimaryButton
+                <DestButton
+                  theme="clubs"
                   title="Withdraw Application"
                   variant="danger"
                   loading={withdrawing}
@@ -392,24 +398,27 @@ export default function ClubDetailScreen() {
                 />
               </View>
             ) : (
-              <Banner
+              <DestBanner
+                theme="clubs"
                 tone="warning"
                 text="Membership is closed while this club is inactive."
               />
             )
           ) : club.joining_mode === 'open' ? (
             <View style={{ gap: 10 }}>
-              <Text style={{ color: palette.textMuted, fontSize: 13.5, lineHeight: 20 }}>
+              <Text style={{ color: t.textMuted, fontSize: 13.5, lineHeight: 20 }}>
                 This club uses open joining. Join directly below to become an official member
                 (following alone does not grant membership).
               </Text>
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title="Join Club"
                 loading={joining}
                 onPress={() => void joinOpenClub()}
               />
               {club.my_pending_application_id ? (
-                <PrimaryButton
+                <DestButton
+                  theme="clubs"
                   title="Withdraw Earlier Pending Application"
                   variant="secondary"
                   loading={withdrawing}
@@ -419,27 +428,30 @@ export default function ClubDetailScreen() {
             </View>
           ) : club.my_pending_application_id ? (
             <View style={{ gap: 10 }}>
-              <Banner
+              <DestBanner
+                theme="clubs"
                 tone="info"
                 text="Your membership application is pending review by this club's coordinators."
               />
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title="Withdraw Application"
                 variant="danger"
                 loading={withdrawing}
                 onPress={confirmWithdraw}
               />
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title="View My Applications"
                 variant="secondary"
                 onPress={() => router.push('/(student)/my-applications')}
               />
             </View>
           ) : parsedForm.error ? (
-            <Banner tone="error" text={parsedForm.error} />
+            <DestBanner theme="clubs" tone="error" text={parsedForm.error} />
           ) : (
             <View style={{ gap: 12 }}>
-              <Text style={{ color: palette.textMuted, fontSize: 13, lineHeight: 19 }}>
+              <Text style={{ color: t.textMuted, fontSize: 13, lineHeight: 19 }}>
                 {parsedForm.fields.length === 0
                   ? 'Official membership requires coordinator approval. Submit your application below (no extra questions required).'
                   : 'Complete the club application form below. Following alone does not grant membership.'}
@@ -449,9 +461,9 @@ export default function ClubDetailScreen() {
                 const val = drafts[field.key];
                 return (
                   <View key={field.key} style={{ gap: 6 }}>
-                    <Text style={[styles.fieldLabel, { color: palette.text }]}>
+                    <Text style={[styles.fieldLabel, { color: t.text }]}>
                       {field.label}
-                      {field.required ? <Text style={{ color: palette.danger }}> *</Text> : null}
+                      {field.required ? <Text style={{ color: t.danger }}> *</Text> : null}
                     </Text>
 
                     {field.type === 'text' || field.type === 'textarea' || field.type === 'number' ? (
@@ -464,7 +476,7 @@ export default function ClubDetailScreen() {
                           field.placeholder ||
                           (field.type === 'number' ? 'Enter a number' : 'Type your answer')
                         }
-                        placeholderTextColor={palette.textMuted}
+                        placeholderTextColor={t.textMuted}
                         keyboardType={field.type === 'number' ? 'decimal-pad' : 'default'}
                         multiline={field.type === 'textarea'}
                         maxLength={field.maxLength ?? 2000}
@@ -472,9 +484,9 @@ export default function ClubDetailScreen() {
                           styles.input,
                           field.type === 'textarea' && styles.textarea,
                           {
-                            backgroundColor: palette.surfaceAlt,
-                            borderColor: palette.border,
-                            color: palette.text,
+                            backgroundColor: t.surfaceAlt,
+                            borderColor: t.border,
+                            color: t.text,
                           },
                         ]}
                       />
@@ -486,134 +498,141 @@ export default function ClubDetailScreen() {
                         style={[
                           styles.checkRow,
                           {
-                            backgroundColor: palette.surfaceAlt,
-                            borderColor: val === true ? accent : palette.border,
+                            backgroundColor: t.surfaceAlt,
+                            borderColor: val === true ? accent : t.border,
                           },
                         ]}
                       >
-                        <Text style={{ color: val === true ? accent : palette.textMuted, fontWeight: '900' }}>
+                        <Text style={{ color: val === true ? accent : t.textMuted, fontWeight: '900' }}>
                           {val === true ? '☑' : '☐'}
                         </Text>
-                        <Text style={{ color: palette.text, fontSize: 13.5, flex: 1 }}>
+                        <Text style={{ color: t.text, fontSize: 13.5, flex: 1 }}>
                           {field.placeholder || 'Yes, I confirm'}
                         </Text>
                       </Pressable>
                     ) : field.type === 'select' ? (
                       field.hasOptionsList && field.options.length === 0 ? (
-                        <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+                        <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
                           No options are currently configured for this question.
                         </Text>
                       ) : (
-                      <View style={styles.optionRow}>
-                        {field.options.map((opt) => {
-                          const selected = val === opt.value;
-                          return (
-                            <Pressable
-                              key={opt.value}
-                              onPress={() =>
-                                setDrafts((prev) => ({ ...prev, [field.key]: opt.value }))
-                              }
-                              style={[
-                                styles.optionChip,
-                                {
-                                  backgroundColor: selected ? accent : palette.surfaceAlt,
-                                  borderColor: selected ? accent : palette.border,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={{
-                                  color: selected ? onAccentText : palette.text,
-                                  fontSize: 12.5,
-                                  fontWeight: selected ? '700' : '500',
-                                }}
+                        <View style={styles.optionRow}>
+                          {field.options.map((opt) => {
+                            const selected = val === opt.value;
+                            return (
+                              <Pressable
+                                key={opt.value}
+                                onPress={() =>
+                                  setDrafts((prev) => ({ ...prev, [field.key]: opt.value }))
+                                }
+                                style={[
+                                  styles.optionChip,
+                                  {
+                                    backgroundColor: selected ? accent : t.surfaceAlt,
+                                    borderColor: selected ? accent : t.border,
+                                  },
+                                ]}
                               >
-                                {opt.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
+                                <Text
+                                  style={{
+                                    color: selected ? onAccentText : t.text,
+                                    fontSize: 12.5,
+                                    fontWeight: selected ? '700' : '500',
+                                  }}
+                                >
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
                       )
                     ) : field.type === 'multi_select' ? (
                       field.hasOptionsList && field.options.length === 0 ? (
-                        <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+                        <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
                           No options are currently configured for this question.
                         </Text>
                       ) : (
-                      <View style={styles.optionRow}>
-                        {field.options.map((opt) => {
-                          const current = Array.isArray(val) ? val : [];
-                          const selected = current.includes(opt.value);
-                          return (
-                            <Pressable
-                              key={opt.value}
-                              onPress={() => {
-                                const next = selected
-                                  ? current.filter((x) => x !== opt.value)
-                                  : [...current, opt.value];
-                                setDrafts((prev) => ({ ...prev, [field.key]: next }));
-                              }}
-                              style={[
-                                styles.optionChip,
-                                {
-                                  backgroundColor: selected ? accent : palette.surfaceAlt,
-                                  borderColor: selected ? accent : palette.border,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={{
-                                  color: selected ? onAccentText : palette.text,
-                                  fontSize: 12.5,
-                                  fontWeight: selected ? '700' : '500',
+                        <View style={styles.optionRow}>
+                          {field.options.map((opt) => {
+                            const current = Array.isArray(val) ? val : [];
+                            const selected = current.includes(opt.value);
+                            return (
+                              <Pressable
+                                key={opt.value}
+                                onPress={() => {
+                                  const next = selected
+                                    ? current.filter((x) => x !== opt.value)
+                                    : [...current, opt.value];
+                                  setDrafts((prev) => ({ ...prev, [field.key]: next }));
                                 }}
+                                style={[
+                                  styles.optionChip,
+                                  {
+                                    backgroundColor: selected ? accent : t.surfaceAlt,
+                                    borderColor: selected ? accent : t.border,
+                                  },
+                                ]}
                               >
-                                {selected ? '✓ ' : ''}
-                                {opt.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
+                                <Text
+                                  style={{
+                                    color: selected ? onAccentText : t.text,
+                                    fontSize: 12.5,
+                                    fontWeight: selected ? '700' : '500',
+                                  }}
+                                >
+                                  {selected ? '✓ ' : ''}
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
                       )
                     ) : null}
                   </View>
                 );
               })}
 
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title="Submit Application"
                 loading={submitting}
                 onPress={() => void submitApplication()}
               />
             </View>
           )}
-        </Card>
+        </DestPanel>
       ) : (
-        <Card>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>Faculty & Management Access</Text>
-          <Banner
+        <DestPanel theme="clubs">
+          <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+            Faculty & Management Access
+          </Text>
+          <DestBanner
+            theme="clubs"
             tone="info"
             text="Faculty and management accounts can browse and follow clubs here. Official faculty roles (Faculty Coordinator / Advisor) are assigned via club appointments and handovers."
           />
-        </Card>
+        </DestPanel>
       )}
 
-      <PrimaryButton title="Back to Clubs Counter" variant="secondary" onPress={goBack} />
-    </Screen>
+      <DestButton theme="clubs" title="Back to Clubs Counter" variant="secondary" onPress={goBack} />
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10 },
   heroTicket: {
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1.5,
     overflow: 'hidden',
   },
   heroStripe: { height: 10, width: '100%' },
-  heroBody: { padding: 16, gap: 8 },
+  heroBody: { padding: 16, gap: 9 },
+  stationTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  stationKicker: { fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
+  stationNo: { fontSize: 10, fontWeight: '800', letterSpacing: 0.9 },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   pill: {
     borderWidth: 1,
@@ -621,9 +640,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 3,
   },
-  title: { fontSize: 24, fontWeight: '800', letterSpacing: -0.4 },
-  actionRow: { marginTop: 4 },
-  sectionTitle: { fontSize: 16, fontWeight: '800' },
+  perfLine: { borderBottomWidth: 1.2, borderStyle: 'dashed', marginVertical: 2 },
+  title: { fontSize: 25, fontWeight: '900', letterSpacing: -0.3 },
+  actionRow: { gap: 8, marginTop: 4 },
+  sectionTitle: { fontSize: 16.5, fontWeight: '800' },
   fieldLabel: { fontSize: 13, fontWeight: '700' },
   input: {
     borderWidth: 1,

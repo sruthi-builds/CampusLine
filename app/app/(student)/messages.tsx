@@ -1,14 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import { API_BASE_URL, apiRequest } from '@/api/client';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
 
 interface DmThread {
   id: string;
   peer_id: string;
   peer_name: string;
+  unread_count?: number;
 }
 
 interface DmMsg {
@@ -26,11 +33,19 @@ interface DirectoryUser {
   role: string;
 }
 
+interface BlockedUser {
+  blocked_user_id: string;
+  name: string;
+  email: string;
+}
+
+/** Campus Post Office — powder blue, coral, ivory & ink navy postcard correspondence. */
 export default function MessagesScreen() {
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('messages');
 
   const [threads, setThreads] = useState<DmThread[]>([]);
+  const [blocked, setBlocked] = useState<BlockedUser[]>([]);
   const [selected, setSelected] = useState<DmThread | null>(null);
   const [messages, setMessages] = useState<DmMsg[]>([]);
   const [search, setSearch] = useState('');
@@ -42,7 +57,12 @@ export default function MessagesScreen() {
   const loadThreads = useCallback(async () => {
     if (!accessToken) return;
     try {
-      setThreads(await apiRequest<DmThread[]>('/social/dm', { token: accessToken }));
+      const [ts, bs] = await Promise.all([
+        apiRequest<DmThread[]>('/social/dm', { token: accessToken }),
+        apiRequest<BlockedUser[]>('/social/blocks', { token: accessToken }).catch(() => [] as BlockedUser[]),
+      ]);
+      setThreads(ts);
+      setBlocked(bs);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load direct messages.');
     }
@@ -52,14 +72,58 @@ export default function MessagesScreen() {
     void loadThreads();
   }, [loadThreads]);
 
-  const openThread = async (t: DmThread) => {
+  const openThread = async (th: DmThread) => {
     if (!accessToken) return;
-    setSelected(t);
+    setSelected(th);
     setError(null);
     try {
-      setMessages(await apiRequest<DmMsg[]>(`/social/dm/${t.id}/messages`, { token: accessToken }));
+      const msgs = await apiRequest<DmMsg[]>(`/social/dm/${th.id}/messages`, { token: accessToken });
+      setMessages(msgs);
+      void apiRequest(`/social/dm/${th.id}/read`, { method: 'POST', token: accessToken }).catch(() => undefined);
+      setThreads((prev) => prev.map((x) => (x.id === th.id ? { ...x, unread_count: 0 } : x)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to open thread.');
+    }
+  };
+
+  useEffect(() => {
+    if (!accessToken || !selected?.id || typeof WebSocket === 'undefined') return;
+    const wsUrl = `${API_BASE_URL.replace(/^http/, 'ws')}/ws/dm/${selected.id}?token=${encodeURIComponent(accessToken)}`;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(String(evt.data)) as DmMsg;
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        } catch {
+          // ignore malformed payload
+        }
+      };
+    } catch {
+      // ignore ws init failure
+    }
+    return () => {
+      try {
+        ws?.close();
+      } catch {
+        // ignore close error
+      }
+    };
+  }, [accessToken, selected?.id]);
+
+  const reportDmMessage = async (msgId: string, senderName: string) => {
+    if (!accessToken) return;
+    setError(null);
+    try {
+      await apiRequest('/reports/message', {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({ message_id: msgId, reason: 'Inappropriate direct message' }),
+      });
+      setFeedback(`Reported message from ${senderName} (snapshot sent to founders).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not report message.');
     }
   };
 
@@ -80,13 +144,13 @@ export default function MessagesScreen() {
     if (!accessToken) return;
     setError(null);
     try {
-      const t = await apiRequest<DmThread>('/social/dm', {
+      const th = await apiRequest<DmThread>('/social/dm', {
         method: 'POST',
         token: accessToken,
         body: JSON.stringify({ target_user_id: targetUserId }),
       });
       await loadThreads();
-      await openThread(t);
+      await openThread(th);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Cannot start direct message.');
     }
@@ -123,95 +187,145 @@ export default function MessagesScreen() {
   };
 
   return (
-    <Screen>
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+    <DestinationScreen
+      theme="messages"
+      kicker="Campus Post Office · Air Mail"
+      title="Postcards & Messages"
+      subtitle="Send direct notes and correspondence across your verified campus."
+      onRefresh={() => void loadThreads()}
+    >
+      {error ? <DestBanner theme="messages" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="messages" tone="success" text={feedback} /> : null}
 
-      <Card>
-        <Text style={[styles.title, { color: palette.text }]}>Start Direct Message</Text>
+      <DestPanel theme="messages">
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, { color: t.text }]}>Write a New Postcard</Text>
+          <DestBadge theme="messages" label="Air Mail" tone="accent" />
+        </View>
         <TextInput
           value={search}
           onChangeText={setSearch}
           placeholder="Search student or faculty by name/email"
-          placeholderTextColor={palette.textMuted}
-          style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+          placeholderTextColor={t.textMuted}
+          style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
         />
-        <PrimaryButton title="Search College Users" variant="secondary" onPress={() => void searchUsers()} />
+        <DestButton theme="messages" title="Search College Users" variant="secondary" onPress={() => void searchUsers()} />
         {matches.map((m) => (
-          <View key={m.id} style={[styles.row, { borderColor: palette.border }]}>
+          <View key={m.id} style={[styles.row, { borderColor: t.border }]}>
             <View style={{ flex: 1 }}>
-              <Text style={{ color: palette.text, fontWeight: '700' }}>{m.name}</Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12 }}>{m.email}</Text>
+              <Text style={{ color: t.text, fontWeight: '800' }}>{m.name}</Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>{m.email}</Text>
             </View>
-            <PrimaryButton title="Message" onPress={() => void startDm(m.id)} />
+            <DestButton theme="messages" title="Message" onPress={() => void startDm(m.id)} />
           </View>
         ))}
-      </Card>
+      </DestPanel>
 
-      <Card>
-        <Text style={[styles.title, { color: palette.text }]}>Conversations ({threads.length})</Text>
+      <DestPanel theme="messages">
+        <Text style={[styles.title, { color: t.text }]}>Inbox Pigeonholes ({threads.length})</Text>
         {threads.length === 0 ? (
-          <Text style={{ color: palette.textMuted }}>No DM threads yet.</Text>
+          <Text style={{ color: t.textMuted }}>No postcard conversations yet.</Text>
         ) : (
-          threads.map((t) => (
+          threads.map((th) => (
             <Pressable
-              key={t.id}
-              onPress={() => void openThread(t)}
+              key={th.id}
+              onPress={() => void openThread(th)}
               style={[
                 styles.thread,
                 {
-                  borderColor: selected?.id === t.id ? palette.primary : palette.border,
-                  backgroundColor: palette.surfaceAlt,
+                  borderColor: selected?.id === th.id ? t.accent : t.border,
+                  backgroundColor: t.surfaceAlt,
                 },
               ]}
             >
-              <Text style={{ color: palette.text, fontWeight: '700' }}>{t.peer_name}</Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12 }}>Tap to open messages</Text>
+              <View style={styles.titleRow}>
+                <Text style={{ color: t.text, fontWeight: '800', fontSize: 14.5 }}>{th.peer_name}</Text>
+                <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                  {(th.unread_count ?? 0) > 0 ? (
+                    <DestBadge theme="messages" label={`${th.unread_count} new`} tone="accent" />
+                  ) : null}
+                  <DestBadge theme="messages" label={selected?.id === th.id ? 'Open' : 'Letter'} tone="secondary" />
+                </View>
+              </View>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>Tap to read correspondence</Text>
             </Pressable>
           ))
         )}
-      </Card>
+      </DestPanel>
 
       {selected ? (
-        <Card>
-          <View style={styles.row}>
-            <Text style={[styles.title, { color: palette.text, flex: 1 }]}>Chat with {selected.peer_name}</Text>
-            <PrimaryButton title="Block" variant="danger" onPress={() => void blockPeer()} />
+        <DestPanel theme="messages">
+          <View style={styles.titleRow}>
+            <Text style={[styles.title, { color: t.text, flex: 1 }]}>To: {selected.peer_name}</Text>
+            <DestButton theme="messages" title="Block" variant="danger" onPress={() => void blockPeer()} />
           </View>
-          {messages.map((m) => {
-            const mine = m.sender_user_id === user?.id;
-            return (
-              <View
-                key={m.id}
-                style={[
-                  styles.bubble,
-                  mine
-                    ? { alignSelf: 'flex-end', backgroundColor: palette.primary }
-                    : { alignSelf: 'flex-start', backgroundColor: palette.surfaceAlt, borderColor: palette.border, borderWidth: 1 },
-                ]}
-              >
-                <Text style={{ color: mine ? palette.primaryText : palette.text }}>{m.body}</Text>
-              </View>
-            );
-          })}
+          <View style={{ gap: 8 }}>
+            {messages.map((m) => {
+              const mine = m.sender_user_id === user?.id;
+              return (
+                <View
+                  key={m.id}
+                  style={[
+                    styles.bubble,
+                    mine
+                      ? { alignSelf: 'flex-end', backgroundColor: t.accent }
+                      : { alignSelf: 'flex-start', backgroundColor: t.surfaceAlt, borderColor: t.border, borderWidth: 1 },
+                  ]}
+                >
+                  <Text style={{ color: mine ? t.onAccent : t.text, fontSize: 14 }}>{m.body}</Text>
+                  {!mine ? (
+                    <Pressable onPress={() => void reportDmMessage(m.id, m.sender_name)} style={{ marginTop: 4 }}>
+                      <Text style={{ color: t.danger, fontSize: 10.5, fontWeight: '800' }}>Report</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder="Write a direct message..."
-            placeholderTextColor={palette.textMuted}
-            style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+            placeholder="Write your postcard note..."
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
           />
-          <PrimaryButton title="Send ✈" onPress={() => void sendDm()} />
-        </Card>
+          <DestButton theme="messages" title="Send Postcard ✈" onPress={() => void sendDm()} />
+        </DestPanel>
       ) : null}
-    </Screen>
+
+      {blocked.length > 0 ? (
+        <DestPanel theme="messages">
+          <Text style={[styles.title, { color: t.text }]}>Blocked Users ({blocked.length})</Text>
+          {blocked.map((b) => (
+            <View key={b.blocked_user_id} style={[styles.row, { borderColor: t.border }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: t.text, fontWeight: '700' }}>{b.name}</Text>
+                <Text style={{ color: t.textMuted, fontSize: 12 }}>{b.email}</Text>
+              </View>
+              <DestButton
+                theme="messages"
+                title="Unblock"
+                variant="secondary"
+                onPress={async () => {
+                  if (!accessToken) return;
+                  await apiRequest(`/social/blocks/${b.blocked_user_id}`, { method: 'DELETE', token: accessToken });
+                  setFeedback(`Unblocked ${b.name}.`);
+                  await loadThreads();
+                }}
+              />
+            </View>
+          ))}
+        </DestPanel>
+      ) : null}
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  title: { fontSize: 15, fontWeight: '800' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  title: { fontSize: 16, fontWeight: '800' },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 8, borderTopWidth: 1 },
-  thread: { borderWidth: 1.5, borderRadius: 12, padding: 12, gap: 2 },
-  bubble: { maxWidth: '85%', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  thread: { borderWidth: 1.5, borderRadius: 12, padding: 12, gap: 3 },
+  bubble: { maxWidth: '85%', borderRadius: 12, paddingHorizontal: 13, paddingVertical: 9 },
 });

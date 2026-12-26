@@ -2,10 +2,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, ChipRow, Screen } from '@/components/UI';
+import {
+  DestBadge,
+  DestBanner,
+  DestChipRow,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 
 interface CalendarEvent {
   id: string;
@@ -17,10 +24,11 @@ interface CalendarEvent {
   od_eligible: boolean;
 }
 
+/** Clock Tower — lavender, soft lilac & midnight blue schedules and bells. */
 export default function CalendarScreen() {
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
-  const [scope, setScope] = useState<'personal' | 'college'>('personal');
+  const t = useDestination('calendar');
+  const [scope, setScope] = useState<'personal' | 'bookmarked' | 'college'>('personal');
   const [items, setItems] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -49,57 +57,83 @@ export default function CalendarScreen() {
   }, {});
 
   return (
-    <Screen>
-      <Text style={[styles.heading, { color: palette.text }]}>Event Calendar</Text>
-      <ChipRow
-        options={['personal', 'college']}
-        value={scope}
-        onSelect={(v) => setScope(v as 'personal' | 'college')}
-      />
-      {error ? <Banner tone="error" text={error} /> : null}
+    <DestinationScreen
+      theme="calendar"
+      kicker="Clock Tower"
+      title="Event Calendar"
+      subtitle="Personal schedule and college-wide bells at a glance."
+      refreshing={loading}
+      onRefresh={() => void load()}
+    >
+      <DestPanel theme="calendar">
+        <DestChipRow
+          theme="calendar"
+          options={['personal', 'bookmarked', 'college']}
+          value={scope}
+          onSelect={(v) => setScope(v as 'personal' | 'bookmarked' | 'college')}
+        />
+      </DestPanel>
+      {error ? <DestBanner theme="calendar" tone="error" text={error} /> : null}
       {loading ? (
-        <ActivityIndicator color={palette.primary} style={{ marginTop: 24 }} />
+        <ActivityIndicator color={t.accent} style={{ marginTop: 24 }} />
       ) : Object.keys(grouped).length === 0 ? (
-        <Card>
-          <Text style={{ color: palette.textMuted }}>
+        <DestPanel theme="calendar">
+          <Text style={{ color: t.textMuted, lineHeight: 20 }}>
             {scope === 'personal'
-              ? 'No registered events yet. Switch to College view or explore the Events Ferris Wheel.'
+              ? 'No registered events yet. Switch to Bookmarked or College view.'
+              : scope === 'bookmarked'
+              ? 'No bookmarked events yet. Bookmark events from the Ferris Wheel.'
               : 'No upcoming college events scheduled yet.'}
           </Text>
-        </Card>
+        </DestPanel>
       ) : (
         Object.entries(grouped).map(([day, events]) => (
           <View key={day} style={{ gap: 8 }}>
-            <Text style={[styles.dayHeader, { color: palette.primary }]}>{day}</Text>
+            <Text style={[styles.dayHeader, { color: t.accent, fontFamily: SERIF_FONT }]}>
+              {day}
+            </Text>
             {events.map((ev) => (
               <Pressable
                 key={ev.id}
                 onPress={() => router.push({ pathname: '/(student)/event/[eventId]', params: { eventId: ev.id } })}
-                style={[styles.eventCard, { backgroundColor: palette.surface, borderColor: palette.border }]}
               >
-                <View style={[styles.accentBar, { backgroundColor: ev.od_eligible ? palette.success : palette.primary }]} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ color: palette.text, fontWeight: '800', fontSize: 15 }}>{ev.title}</Text>
-                  <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
-                    {ev.club_name} · {ev.venue}
-                  </Text>
-                  <Text style={{ color: palette.textMuted, fontSize: 12 }}>
-                    {formatTimestampInCollegeTz(ev.start_at, user?.college?.timezone)}
-                    {ev.od_eligible ? ' · OD Eligible' : ''}
-                  </Text>
-                </View>
+                <DestPanel theme="calendar" style={styles.eventCard}>
+                  <View style={[styles.accentBar, { backgroundColor: ev.od_eligible ? t.success : t.accentSecondary }]} />
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <View style={styles.titleRow}>
+                      <Text style={{ color: t.text, fontWeight: '800', fontSize: 15.5, flex: 1 }}>
+                        {ev.title}
+                      </Text>
+                      {ev.od_eligible ? <DestBadge theme="calendar" label="OD" tone="success" /> : null}
+                    </View>
+                    <Text style={{ color: t.accentSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                      {ev.club_name} · {ev.venue}
+                    </Text>
+                    <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                      {formatTimestampInCollegeTz(ev.start_at, user?.college?.timezone)}
+                    </Text>
+                  </View>
+                </DestPanel>
               </Pressable>
             ))}
           </View>
         ))
       )}
-    </Screen>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  heading: { fontSize: 22, fontWeight: '900' },
-  dayHeader: { fontSize: 13, fontWeight: '900', letterSpacing: 0.8, marginTop: 6 },
-  eventCard: { flexDirection: 'row', borderRadius: 14, borderWidth: 1, padding: 12, gap: 10 },
+  dayHeader: {
+    fontSize: 15,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+    marginTop: 6,
+    textShadowColor: 'rgba(10,12,28,0.75)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  eventCard: { flexDirection: 'row', padding: 13, gap: 11 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   accentBar: { width: 5, borderRadius: 4 },
 });

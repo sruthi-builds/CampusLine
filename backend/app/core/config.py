@@ -81,6 +81,15 @@ class Settings(BaseSettings):
     payment_hold_minutes: int = 10
     waitlist_offer_minutes: int = 30
 
+    # Stage 5: Optional production infrastructure
+    storage_backend: str = "local"  # local | s3
+    s3_bucket: str = ""
+    s3_region: str = ""
+    s3_endpoint_url: str = ""
+    redis_url: str = ""
+    expo_push_access_token: str = ""
+    auth_rate_limit_per_min: int = 20
+
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
         if self.app_env.strip().lower() == "production":
@@ -95,6 +104,13 @@ class Settings(BaseSettings):
                     "JWT_SECRET must be explicitly set to a strong secret (at least 32 characters) "
                     "and cannot use the development fallback when APP_ENV=production."
                 )
+            for key_name, val in (
+                ("FILE_ENCRYPTION_KEY", self.file_encryption_key),
+                ("EMAIL_PAYLOAD_ENCRYPTION_KEY", self.email_payload_encryption_key),
+                ("QR_SIGNING_SECRET", self.qr_signing_secret),
+            ):
+                if not val.strip() or val.strip().startswith("CHANGE_ME"):
+                    raise ValueError(f"{key_name} must be explicitly configured when APP_ENV=production.")
         return self
 
     @property

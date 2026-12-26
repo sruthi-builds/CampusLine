@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import { pickAndUploadImage } from '@/utils/mediaUpload';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { ApplicationFormEditor } from '@/components/clubs/ApplicationFormEditor';
 import {
   formatRoleLabel,
@@ -17,7 +18,7 @@ import {
   formatTimestampInCollegeTz,
 } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
+import { SERIF_FONT } from '@/theme/destinations';
 import type {
   AppointableClubRole,
   ClubApplication,
@@ -31,7 +32,7 @@ import type {
 export default function ManageClubDetailScreen() {
   const { clubId } = useLocalSearchParams<{ clubId: string }>();
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('clubs');
 
   const [club, setClub] = useState<ClubDetail | null>(null);
   const [members, setMembers] = useState<ClubRole[]>([]);
@@ -51,10 +52,25 @@ export default function ManageClubDetailScreen() {
   const [appointUserId, setAppointUserId] = useState('');
   const [appointRole, setAppointRole] = useState<AppointableClubRole>('student_coordinator');
   const [appointTitle, setAppointTitle] = useState('');
+  const [dirQuery, setDirQuery] = useState('');
+  const [dirMatches, setDirMatches] = useState<{ id: string; name: string; email: string; role: string }[]>([]);
 
   // Handover draft
   const [handoverToUserId, setHandoverToUserId] = useState('');
   const [handoverNote, setHandoverNote] = useState('');
+
+  const searchDirectory = async () => {
+    if (!accessToken || !dirQuery.trim()) return;
+    try {
+      const rows = await apiRequest<{ id: string; name: string; email: string; role: string }[]>(
+        `/directory?q=${encodeURIComponent(dirQuery.trim())}`,
+        { token: accessToken }
+      );
+      setDirMatches(rows);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Directory search failed.');
+    }
+  };
 
   const load = useCallback(async () => {
     if (!accessToken || !clubId) return;
@@ -113,54 +129,62 @@ export default function ManageClubDetailScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
+      <DestinationScreen theme="clubs" scroll={false}>
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={palette.primary} />
+          <ActivityIndicator size="large" color={t.accent} />
         </View>
-      </Screen>
+      </DestinationScreen>
     );
   }
 
   if (!club) {
     return (
-      <Screen>
-        <Card>
-          <Banner tone="error" text={error || 'Club not found.'} />
-          <PrimaryButton title="Back" variant="secondary" onPress={goBack} />
-        </Card>
-      </Screen>
+      <DestinationScreen theme="clubs" kicker="Stationmaster's Office" title="Club Governance">
+        <DestPanel theme="clubs">
+          <DestBanner theme="clubs" tone="error" text={error || 'Club not found.'} />
+          <DestButton theme="clubs" title="Back" variant="secondary" onPress={goBack} />
+        </DestPanel>
+      </DestinationScreen>
     );
   }
 
   return (
-    <Screen>
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+    <DestinationScreen
+      theme="clubs"
+      kicker="Stationmaster's Office"
+      title={club.name}
+      subtitle={`${club.category} · ${club.is_active ? 'Active' : 'Inactive'} · ${club.joining_mode === 'open' ? 'Open Joining' : 'Application Required'} · Payments ${club.payments_disabled ? 'Disabled' : 'Enabled'}`}
+      refreshing={loading}
+      onRefresh={() => void load()}
+    >
+      {error ? <DestBanner theme="clubs" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
       {!isFacultyCoord ? (
-        <Banner tone="info" text="Advisor mode: you have read-only access to members, applications, and handovers." />
+        <DestBanner theme="clubs" tone="info" text="Advisor mode: you have read-only access to members, applications, and handovers." />
       ) : null}
 
-      <Card>
-        <Text style={[styles.title, { color: palette.text }]}>{club.name}</Text>
-        <Text style={{ color: palette.textMuted, fontSize: 13 }}>
-          {club.category} · {club.is_active ? 'Active' : 'Inactive'} · {club.joining_mode === 'open' ? 'Open Joining' : 'Application Required'} · Payments {club.payments_disabled ? 'Disabled' : 'Enabled'}
-        </Text>
+      <DestPanel theme="clubs">
+        <View style={styles.rowWrap}>
+          <DestBadge theme="clubs" label={club.is_active ? 'Active' : 'Inactive'} tone={club.is_active ? 'success' : 'danger'} />
+          <DestBadge theme="clubs" label={club.joining_mode === 'open' ? 'Open Join' : 'Apply'} tone="accent" />
+          <DestBadge theme="clubs" label={club.payments_disabled ? 'Payments Off' : 'Payments On'} tone="secondary" />
+        </View>
 
         {isFacultyCoord ? (
-          <View style={{ gap: 10, marginTop: 8 }}>
+          <View style={{ gap: 10, marginTop: 4 }}>
             <TextInput
               value={nameDraft}
               onChangeText={setNameDraft}
               placeholder="Club name"
-              placeholderTextColor={palette.textMuted}
-              style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+              placeholderTextColor={t.textMuted}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
             <TextInput
               value={taglineDraft}
               onChangeText={setTaglineDraft}
               placeholder="Short tagline"
-              placeholderTextColor={palette.textMuted}
-              style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+              placeholderTextColor={t.textMuted}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
             <View style={styles.rowWrap}>
               {(['application', 'open'] as const).map((m) => (
@@ -170,18 +194,19 @@ export default function ManageClubDetailScreen() {
                   style={[
                     styles.chip,
                     {
-                      backgroundColor: modeDraft === m ? palette.primary : palette.surfaceAlt,
-                      borderColor: modeDraft === m ? palette.primary : palette.border,
+                      backgroundColor: modeDraft === m ? t.accent : t.surfaceAlt,
+                      borderColor: modeDraft === m ? t.accent : t.border,
                     },
                   ]}
                 >
-                  <Text style={{ color: modeDraft === m ? palette.primaryText : palette.text, fontWeight: '700', fontSize: 12 }}>
+                  <Text style={{ color: modeDraft === m ? t.onAccent : t.text, fontWeight: '700', fontSize: 12 }}>
                     {m === 'open' ? 'Open Joining' : 'Application'}
                   </Text>
                 </Pressable>
               ))}
             </View>
-            <PrimaryButton
+            <DestButton
+              theme="clubs"
               title="Save Club Settings"
               loading={busy}
               onPress={() =>
@@ -199,7 +224,8 @@ export default function ManageClubDetailScreen() {
               }
             />
             <View style={styles.rowWrap}>
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title={club.payments_disabled ? 'Enable Payments' : 'Disable Payments'}
                 variant="secondary"
                 loading={busy}
@@ -213,7 +239,30 @@ export default function ManageClubDetailScreen() {
                   }, 'Payment setting updated.')
                 }
               />
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
+                title="Upload Club Logo"
+                variant="secondary"
+                loading={busy}
+                onPress={async () => {
+                  if (!accessToken) return;
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    const up = await pickAndUploadImage(`/clubs/${club.id}/logo`, accessToken, [1, 1]);
+                    if (up) {
+                      setFeedback('Club logo updated.');
+                      await load();
+                    }
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Logo upload failed.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
+              <DestButton
+                theme="clubs"
                 title={club.is_active ? 'Deactivate Club' : 'Reactivate Club'}
                 variant={club.is_active ? 'danger' : 'secondary'}
                 loading={busy}
@@ -230,7 +279,7 @@ export default function ManageClubDetailScreen() {
             </View>
           </View>
         ) : null}
-      </Card>
+      </DestPanel>
 
       {/* Application Form Builder (faculty coordinator only; advisors stay read-only) */}
       {isFacultyCoord ? (
@@ -250,22 +299,25 @@ export default function ManageClubDetailScreen() {
       ) : null}
 
       {/* Applications */}
-      <Card>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>Applications ({applications.length})</Text>
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+          Applications ({applications.length})
+        </Text>
         {applications.length === 0 ? (
-          <Text style={{ color: palette.textMuted, fontSize: 13 }}>No applications yet.</Text>
+          <Text style={{ color: t.textMuted, fontSize: 13 }}>No applications yet.</Text>
         ) : (
           applications.map((a) => (
-            <View key={a.id} style={[styles.itemBox, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
-              <Text style={{ color: palette.text, fontWeight: '700' }}>
+            <View key={a.id} style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+              <Text style={{ color: t.text, fontWeight: '700' }}>
                 {a.applicant_name || a.applicant_email || a.user_id} · {formatStatusLabel(a.status)}
               </Text>
-              <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
                 {formatTimestampInCollegeTz(a.created_at, user?.college?.timezone)}
               </Text>
               {isFacultyCoord && a.status === 'pending' ? (
                 <View style={styles.rowWrap}>
-                  <PrimaryButton
+                  <DestButton
+                    theme="clubs"
                     title="Approve"
                     loading={busy}
                     onPress={() =>
@@ -278,7 +330,8 @@ export default function ManageClubDetailScreen() {
                       }, 'Application approved.')
                     }
                   />
-                  <PrimaryButton
+                  <DestButton
+                    theme="clubs"
                     title="Reject"
                     variant="danger"
                     loading={busy}
@@ -297,21 +350,24 @@ export default function ManageClubDetailScreen() {
             </View>
           ))
         )}
-      </Card>
+      </DestPanel>
 
       {/* Members & Roles */}
-      <Card>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>Members & Roles ({members.length})</Text>
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+          Members & Roles ({members.length})
+        </Text>
         {members.map((m) => (
-          <View key={m.id} style={[styles.itemBox, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
-            <Text style={{ color: palette.text, fontWeight: '700' }}>
+          <View key={m.id} style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+            <Text style={{ color: t.text, fontWeight: '700' }}>
               {m.user_name || m.user_email || m.user_id} — {formatRoleLabel(m.role)}
             </Text>
             {m.custom_title ? (
-              <Text style={{ color: palette.textMuted, fontSize: 12 }}>Title (display only): {m.custom_title}</Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>Title (display only): {m.custom_title}</Text>
             ) : null}
             {isFacultyCoord ? (
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title="Remove Role"
                 variant="danger"
                 loading={busy}
@@ -331,14 +387,39 @@ export default function ManageClubDetailScreen() {
 
         {isFacultyCoord ? (
           <View style={{ gap: 8, marginTop: 8 }}>
-            <Text style={[styles.subTitle, { color: palette.text }]}>Appoint Role</Text>
+            <Text style={[styles.subTitle, { color: t.accentSecondary }]}>Appoint Role (Search Directory or Paste UUID)</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput
+                value={dirQuery}
+                onChangeText={setDirQuery}
+                placeholder="Search name or email..."
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { flex: 1, backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+              <DestButton theme="clubs" title="Find" variant="secondary" onPress={() => void searchDirectory()} />
+            </View>
+            {dirMatches.slice(0, 5).map((u) => (
+              <Pressable
+                key={u.id}
+                onPress={() => {
+                  setAppointUserId(u.id);
+                  if (u.role === 'faculty_mgmt') setHandoverToUserId(u.id);
+                }}
+                style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}
+              >
+                <Text style={{ color: t.text, fontWeight: '700', fontSize: 12.5 }}>
+                  {u.name} ({u.role}) — tap to select
+                </Text>
+                <Text style={{ color: t.textMuted, fontSize: 11.5 }}>{u.email}</Text>
+              </Pressable>
+            ))}
             <TextInput
               value={appointUserId}
               onChangeText={setAppointUserId}
               placeholder="Target user UUID"
-              placeholderTextColor={palette.textMuted}
+              placeholderTextColor={t.textMuted}
               autoCapitalize="none"
-              style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
             <View style={styles.rowWrap}>
               {(['student_coordinator', 'advisor', 'faculty_coordinator'] as const).map((r) => (
@@ -348,12 +429,12 @@ export default function ManageClubDetailScreen() {
                   style={[
                     styles.chip,
                     {
-                      backgroundColor: appointRole === r ? palette.primary : palette.surfaceAlt,
-                      borderColor: appointRole === r ? palette.primary : palette.border,
+                      backgroundColor: appointRole === r ? t.accent : t.surfaceAlt,
+                      borderColor: appointRole === r ? t.accent : t.border,
                     },
                   ]}
                 >
-                  <Text style={{ color: appointRole === r ? palette.primaryText : palette.text, fontSize: 11.5, fontWeight: '700' }}>
+                  <Text style={{ color: appointRole === r ? t.onAccent : t.text, fontSize: 11.5, fontWeight: '700' }}>
                     {formatRoleLabel(r)}
                   </Text>
                 </Pressable>
@@ -363,10 +444,11 @@ export default function ManageClubDetailScreen() {
               value={appointTitle}
               onChangeText={setAppointTitle}
               placeholder="Custom title (display only, optional)"
-              placeholderTextColor={palette.textMuted}
-              style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+              placeholderTextColor={t.textMuted}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
-            <PrimaryButton
+            <DestButton
+              theme="clubs"
               title="Appoint Role"
               loading={busy}
               onPress={() =>
@@ -388,19 +470,22 @@ export default function ManageClubDetailScreen() {
             />
           </View>
         ) : null}
-      </Card>
+      </DestPanel>
 
       {/* Handovers */}
-      <Card>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>Coordinator Handovers ({handovers.length})</Text>
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+          Coordinator Handovers ({handovers.length})
+        </Text>
         {handovers.map((h) => (
-          <View key={h.id} style={[styles.itemBox, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
-            <Text style={{ color: palette.text, fontWeight: '700' }}>
+          <View key={h.id} style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+            <Text style={{ color: t.text, fontWeight: '700' }}>
               Status: {h.status} · {formatTimestampInCollegeTz(h.created_at, user?.college?.timezone)}
             </Text>
-            {h.note ? <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>{h.note}</Text> : null}
+            {h.note ? <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{h.note}</Text> : null}
             {h.status === 'pending' && h.from_user_id === user?.id ? (
-              <PrimaryButton
+              <DestButton
+                theme="clubs"
                 title="Cancel Handover"
                 variant="secondary"
                 loading={busy}
@@ -417,7 +502,8 @@ export default function ManageClubDetailScreen() {
             ) : null}
             {h.status === 'pending' && h.to_user_id === user?.id ? (
               <View style={styles.rowWrap}>
-                <PrimaryButton
+                <DestButton
+                  theme="clubs"
                   title="Accept Handover"
                   loading={busy}
                   onPress={() =>
@@ -430,7 +516,8 @@ export default function ManageClubDetailScreen() {
                     }, 'Handover accepted — you are now a faculty coordinator.')
                   }
                 />
-                <PrimaryButton
+                <DestButton
+                  theme="clubs"
                   title="Decline"
                   variant="danger"
                   loading={busy}
@@ -455,18 +542,19 @@ export default function ManageClubDetailScreen() {
               value={handoverToUserId}
               onChangeText={setHandoverToUserId}
               placeholder="Target faculty user UUID"
-              placeholderTextColor={palette.textMuted}
+              placeholderTextColor={t.textMuted}
               autoCapitalize="none"
-              style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
             <TextInput
               value={handoverNote}
               onChangeText={setHandoverNote}
               placeholder="Note (optional)"
-              placeholderTextColor={palette.textMuted}
-              style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+              placeholderTextColor={t.textMuted}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
-            <PrimaryButton
+            <DestButton
+              theme="clubs"
               title="Initiate Handover"
               variant="secondary"
               loading={busy}
@@ -487,20 +575,19 @@ export default function ManageClubDetailScreen() {
             />
           </View>
         ) : null}
-      </Card>
+      </DestPanel>
 
-      <PrimaryButton title="Back to Manage Clubs" variant="secondary" onPress={goBack} />
-    </Screen>
+      <DestButton theme="clubs" title="Back to Manage Clubs" variant="secondary" onPress={goBack} />
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  title: { fontSize: 20, fontWeight: '800' },
-  sectionTitle: { fontSize: 16, fontWeight: '800' },
-  subTitle: { fontSize: 14, fontWeight: '700' },
+  sectionTitle: { fontSize: 16.5, fontWeight: '800' },
+  subTitle: { fontSize: 14, fontWeight: '800' },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  chip: { borderWidth: 1.2, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
   itemBox: { borderWidth: 1, borderRadius: 12, padding: 11, gap: 6 },
 });

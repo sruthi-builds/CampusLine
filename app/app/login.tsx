@@ -2,9 +2,15 @@ import React, { useState } from 'react';
 import { Platform, Pressable, Text } from 'react-native';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
-import { Banner, Card, Field, PrimaryButton, Screen } from '@/components/UI';
+import {
+  DestBanner,
+  DestButton,
+  DestInput,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { useAuth, UserProfile } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
 
 interface TokenResp {
   access_token: string;
@@ -14,7 +20,7 @@ interface TokenResp {
 
 export default function LoginScreen() {
   const { setSession } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('campus');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -44,10 +50,16 @@ export default function LoginScreen() {
   };
 
   return (
-    <Screen>
-      <Card>
-        {error ? <Banner text={error} tone="error" /> : null}
-        <Field
+    <DestinationScreen
+      theme="campus"
+      kicker="CampusLine Gate"
+      title="Welcome Back"
+      subtitle="Sign in with your verified college or founder account to enter the campus."
+    >
+      <DestPanel theme="campus">
+        {error ? <DestBanner theme="campus" text={error} tone="error" /> : null}
+        <DestInput
+          theme="campus"
           label="College or Founder Email"
           value={email}
           onChangeText={setEmail}
@@ -57,7 +69,8 @@ export default function LoginScreen() {
           keyboardType="email-address"
           placeholder="you@snuchennai.edu.in"
         />
-        <Field
+        <DestInput
+          theme="campus"
           label="Password"
           value={password}
           onChangeText={setPassword}
@@ -65,13 +78,13 @@ export default function LoginScreen() {
           textContentType="password"
           placeholder="Enter your password"
         />
-        <PrimaryButton title="Log In" onPress={onSubmit} loading={loading} />
+        <DestButton theme="campus" title="Log In" onPress={onSubmit} loading={loading} />
         <Pressable onPress={() => router.push('/forgot-password')} style={{ alignItems: 'center', paddingTop: 4 }}>
-          <Text style={{ color: palette.primary, fontWeight: '600', fontSize: 13 }}>
+          <Text style={{ color: t.accent, fontWeight: '700', fontSize: 13 }}>
             Forgot your password?
           </Text>
         </Pressable>
-      </Card>
-    </Screen>
+      </DestPanel>
+    </DestinationScreen>
   );
 }

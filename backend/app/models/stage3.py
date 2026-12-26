@@ -93,6 +93,11 @@ class Event(Base):
     is_cancelled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     accent_color: Mapped[str | None] = mapped_column(String(16))
     form_schema_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    poster_file_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("encrypted_files.id", ondelete="SET NULL"))
+    tags_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    external_reg_url: Mapped[str | None] = mapped_column(String(500))
+    reg_open_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reg_close_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
@@ -460,3 +465,15 @@ class AttendanceRecord(Base):
     scanned_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     method: Mapped[str] = mapped_column(String(16), nullable=False, default="qr")
     scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AttendanceRejection(Base):
+    __tablename__ = "attendance_rejections"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attendance_sessions.id", ondelete="CASCADE"))
+    scanned_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

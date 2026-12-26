@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { apiRequest } from '@/api/client';
-import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { API_BASE_URL, apiRequest } from '@/api/client';
+import { RazorpayCheckout, type CheckoutOrder } from '@/components/payments/RazorpayCheckout';
+import {
+  DestBadge,
+  DestBanner,
+  DestButton,
+  DestPanel,
+  DestinationScreen,
+  useDestination,
+} from '@/components/world/DestinationScreen';
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
 import { formatPrice } from '@/types/events';
 
 interface FestPass {
@@ -15,6 +22,8 @@ interface FestPass {
   max_choices: number | null;
   price_paise: number;
   capacity: number;
+  sold_count?: number;
+  seats_remaining?: number;
 }
 
 interface FestItem {
@@ -33,16 +42,20 @@ interface MyPass {
   pass_name: string;
   pass_type: string;
   fest_name: string;
+  status?: string;
+  amount_paise?: number;
+  refund_id?: string | null;
 }
 
 export default function FestsScreen() {
   const { user, accessToken } = useAuth();
-  const { palette } = useTheme();
+  const t = useDestination('fests');
 
   const [fests, setFests] = useState<FestItem[]>([]);
   const [myPasses, setMyPasses] = useState<MyPass[]>([]);
   const [selectedEvents, setSelectedEvents] = useState<Record<string, string[]>>({});
   const [clashes, setClashes] = useState<string[]>([]);
+  const [pendingFestOrder, setPendingFestOrder] = useState<{ title: string; order: CheckoutOrder } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,13 +110,23 @@ export default function FestsScreen() {
     setFeedback(null);
     setClashes([]);
     try {
-      const res = await apiRequest<{ id: string; time_clashes: string[] }>(`/fests/passes/${pass.id}/purchase`, {
+      const res = await apiRequest<{
+        id: string;
+        status: string;
+        time_clashes: string[];
+        payment_order?: CheckoutOrder | null;
+      }>(`/fests/passes/${pass.id}/purchase`, {
         method: 'POST',
         token: accessToken,
         body: JSON.stringify({ selected_event_ids: selectedEvents[pass.id] || [] }),
       });
       setClashes(res.time_clashes || []);
-      setFeedback(`Pass "${pass.name}" confirmed!`);
+      if (res.status === 'pending_payment' && res.payment_order) {
+        setPendingFestOrder({ title: pass.name, order: res.payment_order });
+        setFeedback(`Pass "${pass.name}" reserved. Complete payment below to activate it.`);
+      } else {
+        setFeedback(`Pass "${pass.name}" confirmed!`);
+      }
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not purchase fest pass.');
@@ -189,63 +212,154 @@ export default function FestsScreen() {
 
   if (loading) {
     return (
-      <Screen scroll={false}>
-        <View style={styles.center}><ActivityIndicator size="large" color={palette.primary} /></View>
-      </Screen>
+      <DestinationScreen theme="fests" scroll={false}>
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={t.accent} />
+        </View>
+      </DestinationScreen>
     );
   }
 
   return (
-    <Screen>
-      {error ? <Banner tone="error" text={error} /> : null}
-      {feedback ? <Banner tone="success" text={feedback} /> : null}
+    <DestinationScreen
+      theme="fests"
+      kicker="Festival Pavilion"
+      title="College Fests & Passes"
+      subtitle="Marquee celebrations, tiered passes, and curated sub-events."
+      refreshing={loading}
+      onRefresh={() => void load()}
+    >
+      {error ? <DestBanner theme="fests" tone="error" text={error} /> : null}
+      {feedback ? <DestBanner theme="fests" tone="success" text={feedback} /> : null}
       {clashes.length > 0 ? (
-        <Banner tone="warning" text={`Time-clash warning: ${clashes.join('; ')}`} />
+        <DestBanner theme="fests" tone="warning" text={`Time-clash warning: ${clashes.join('; ')}`} />
+      ) : null}
+
+      {pendingFestOrder && accessToken ? (
+        <DestPanel theme="fests">
+          <Text style={[styles.heading, { color: t.accent }]}>Complete Payment: {pendingFestOrder.title}</Text>
+          <RazorpayCheckout
+            theme="fests"
+            kind="fest"
+            order={pendingFestOrder.order}
+            title={pendingFestOrder.title}
+            userName={user?.name}
+            userEmail={user?.email}
+            accessToken={accessToken}
+            onConfirmed={async () => {
+              setPendingFestOrder(null);
+              setFeedback('Fest pass payment confirmed!');
+              await load();
+            }}
+            onFailed={async () => {
+              setPendingFestOrder(null);
+              setFeedback('Fest pass payment cancelled and seat released.');
+              await load();
+            }}
+            onRefreshStatus={() => load()}
+          />
+        </DestPanel>
       ) : null}
 
       {myPasses.length > 0 ? (
-        <Card>
-          <Text style={[styles.heading, { color: palette.text }]}>My Fest Passes ({myPasses.length})</Text>
+        <DestPanel theme="fests">
+          <Text style={[styles.heading, { color: t.accent }]}>My Fest Passes ({myPasses.length})</Text>
           {myPasses.map((mp) => (
-            <Text key={mp.id} style={{ color: palette.success, fontWeight: '700', fontSize: 13 }}>
-              ✓ {mp.fest_name} — {mp.pass_name} ({mp.pass_type})
-            </Text>
+            <View key={mp.id} style={[styles.box, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+              <View style={styles.rowBetween}>
+                <Text style={{ color: t.text, fontWeight: '700', fontSize: 13, flex: 1 }}>
+                  {mp.fest_name} — {mp.pass_name} ({mp.pass_type})
+                </Text>
+                <DestBadge
+                  theme="fests"
+                  label={(mp.status || 'confirmed').toUpperCase()}
+                  tone={mp.status === 'confirmed' ? 'success' : mp.status === 'pending_payment' ? 'accent' : 'danger'}
+                />
+              </View>
+              {mp.refund_id ? (
+                <Text style={{ color: t.textMuted, fontSize: 11.5 }}>Refund: {mp.refund_id}</Text>
+              ) : null}
+              {isStudent && (mp.status === 'confirmed' || mp.status === 'pending_payment') ? (
+                <DestButton
+                  theme="fests"
+                  title="Cancel Pass"
+                  variant="danger"
+                  loading={busy}
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      const out = await apiRequest<{ status: string }>(`/fests/passes/purchases/${mp.id}/cancel`, {
+                        method: 'POST',
+                        token: accessToken,
+                      });
+                      setFeedback(`Fest pass ${out.status}.`);
+                      await load();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not cancel fest pass.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
+              ) : null}
+            </View>
           ))}
-        </Card>
+        </DestPanel>
       ) : null}
 
       {isFaculty ? (
-        <Card>
-          <Text style={[styles.heading, { color: palette.text }]}>Create College Fest (Faculty)</Text>
-          <TextInput value={festName} onChangeText={setFestName} placeholder="Annual Fest Name" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
-          <TextInput value={festDesc} onChangeText={setFestDesc} placeholder="Description" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
-          <PrimaryButton title="Publish Fest" loading={busy} onPress={() => void createFest()} />
-        </Card>
+        <DestPanel theme="fests">
+          <Text style={[styles.heading, { color: t.accent }]}>Create College Fest (Faculty)</Text>
+          <TextInput
+            value={festName}
+            onChangeText={setFestName}
+            placeholder="Annual Fest Name"
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+          />
+          <TextInput
+            value={festDesc}
+            onChangeText={setFestDesc}
+            placeholder="Description"
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+          />
+          <DestButton theme="fests" title="Publish Fest" loading={busy} onPress={() => void createFest()} />
+        </DestPanel>
       ) : null}
 
       {fests.length === 0 ? (
-        <Card>
-          <Text style={{ color: palette.textMuted }}>No college fests announced yet.</Text>
-        </Card>
+        <DestPanel theme="fests">
+          <Text style={{ color: t.textMuted }}>No college fests announced yet.</Text>
+        </DestPanel>
       ) : (
         fests.map((f) => (
-          <Card key={f.id}>
-            <Text style={[styles.festTitle, { color: palette.text }]}>{f.name}</Text>
-            <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
-              {formatTimestampInCollegeTz(f.start_at, user?.college?.timezone)} · {f.od_per_day ? 'OD per day' : 'OD per sub-event'}
+          <DestPanel key={f.id} theme="fests">
+            <View style={styles.rowBetween}>
+              <Text style={[styles.festTitle, { color: t.text }]}>{f.name}</Text>
+              <DestBadge theme="fests" label={f.od_per_day ? 'OD / Day' : 'OD / Event'} tone="secondary" />
+            </View>
+            <Text style={{ color: t.accent, fontSize: 12.5, fontWeight: '700' }}>
+              {formatTimestampInCollegeTz(f.start_at, user?.college?.timezone)}
             </Text>
-            {f.description ? <Text style={{ color: palette.textMuted, fontSize: 13.5 }}>{f.description}</Text> : null}
+            {f.description ? <Text style={{ color: t.textMuted, fontSize: 13.5 }}>{f.description}</Text> : null}
 
             {f.passes.map((p) => {
               const picks = selectedEvents[p.id] || [];
               return (
-                <View key={p.id} style={[styles.box, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
-                  <Text style={{ color: palette.text, fontWeight: '800' }}>
-                    {p.name} · {formatPrice(p.price_paise)} ({p.pass_type})
-                  </Text>
+                <View key={p.id} style={[styles.box, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                      {p.name} · {formatPrice(p.price_paise)}
+                      {typeof p.seats_remaining === 'number' ? ` · ${p.seats_remaining}/${p.capacity} left` : ''}
+                    </Text>
+                    <DestBadge theme="fests" label={p.pass_type} tone="accent" />
+                  </View>
                   {p.pass_type === 'choose_n' && f.sub_events.length > 0 ? (
                     <View style={{ gap: 4 }}>
-                      <Text style={{ color: palette.textMuted, fontSize: 11.5 }}>
+                      <Text style={{ color: t.textMuted, fontSize: 11.5 }}>
                         Pick up to {p.max_choices || 'any'} sub-events:
                       </Text>
                       {f.sub_events.map((se) => {
@@ -256,11 +370,15 @@ export default function FestsScreen() {
                             onPress={() => toggleSubEvent(p.id, se.id)}
                             style={[
                               styles.subPick,
-                              { borderColor: on ? palette.primary : palette.border, backgroundColor: on ? `${palette.primary}18` : palette.surface },
+                              {
+                                borderColor: on ? t.accent : t.border,
+                                backgroundColor: on ? 'rgba(246,196,83,0.18)' : 'rgba(255,255,255,0.04)',
+                              },
                             ]}
                           >
-                            <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: on ? '800' : '500' }}>
-                              {on ? '✓ ' : ''}{se.title} ({se.tier})
+                            <Text style={{ color: t.text, fontSize: 12.5, fontWeight: on ? '800' : '500' }}>
+                              {on ? '✓ ' : ''}
+                              {se.title} ({se.tier})
                             </Text>
                           </Pressable>
                         );
@@ -268,40 +386,110 @@ export default function FestsScreen() {
                     </View>
                   ) : null}
                   {isStudent ? (
-                    <PrimaryButton title={`Get ${p.name}`} loading={busy} onPress={() => void buyPass(p)} />
+                    <DestButton theme="fests" title={`Get ${p.name}`} loading={busy} onPress={() => void buyPass(p)} />
                   ) : null}
                 </View>
               );
             })}
             {isFaculty ? (
-              <View style={[styles.box, { borderColor: palette.primary }]}>
-                <Text style={{ color: palette.text, fontWeight: '700', fontSize: 13 }}>Manage Fest Passes & Sub-Events</Text>
-                <TextInput value={passName} onChangeText={setPassName} placeholder="Pass name (e.g., Gold Pass)" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
-                <TextInput value={passPrice} onChangeText={setPassPrice} placeholder="Price (INR)" keyboardType="decimal-pad" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
+              <View style={[styles.box, { borderColor: t.accentSecondary }]}>
+                <Text style={{ color: t.accentSecondary, fontWeight: '800', fontSize: 13 }}>
+                  Manage Fest Passes & Sub-Events
+                </Text>
+                <TextInput
+                  value={passName}
+                  onChangeText={setPassName}
+                  placeholder="Pass name (e.g., Gold Pass)"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
+                <TextInput
+                  value={passPrice}
+                  onChangeText={setPassPrice}
+                  placeholder="Price (INR)"
+                  keyboardType="decimal-pad"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
                 <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
                   {(['common', 'tier', 'choose_n'] as const).map((pt) => (
-                    <Pressable key={pt} onPress={() => setPassType(pt)} style={[styles.subPick, { borderColor: passType === pt ? palette.primary : palette.border }]}>
-                      <Text style={{ color: palette.text, fontSize: 11.5, fontWeight: passType === pt ? '800' : '500' }}>{pt}</Text>
+                    <Pressable
+                      key={pt}
+                      onPress={() => setPassType(pt)}
+                      style={[
+                        styles.subPick,
+                        {
+                          borderColor: passType === pt ? t.accent : t.border,
+                          backgroundColor: passType === pt ? t.accent : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: passType === pt ? t.onAccent : t.text,
+                          fontSize: 11.5,
+                          fontWeight: '700',
+                        }}
+                      >
+                        {pt}
+                      </Text>
                     </Pressable>
                   ))}
                 </View>
-                <PrimaryButton title="Add Fest Pass" variant="secondary" loading={busy} onPress={() => void createPass(f.id)} />
-                <TextInput value={linkEventId} onChangeText={setLinkEventId} placeholder="Event UUID to link as sub-event" autoCapitalize="none" placeholderTextColor={palette.textMuted} style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]} />
-                <PrimaryButton title="Link Sub-Event" variant="secondary" loading={busy} onPress={() => void linkSubEvent(f.id)} />
+                <DestButton theme="fests" title="Add Fest Pass" variant="secondary" loading={busy} onPress={() => void createPass(f.id)} />
+                <TextInput
+                  value={linkEventId}
+                  onChangeText={setLinkEventId}
+                  placeholder="Event UUID to link as sub-event"
+                  autoCapitalize="none"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
+                <DestButton theme="fests" title="Link Sub-Event" variant="secondary" loading={busy} onPress={() => void linkSubEvent(f.id)} />
+                <DestButton
+                  theme="fests"
+                  title="Export Fest OD CSV"
+                  variant="secondary"
+                  loading={busy}
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    try {
+                      const res = await fetch(`${API_BASE_URL}/fests/${f.id}/od/export`, {
+                        headers: { Authorization: `Bearer ${accessToken}` },
+                      });
+                      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+                      const csv = await res.text();
+                      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+                        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `fest-${f.id}-od.csv`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setFeedback('Downloaded fest OD CSV.');
+                      } else {
+                        setFeedback(`Fest OD export ready (${Math.max(0, csv.trim().split('\n').length - 1)} rows).`);
+                      }
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'OD export failed.');
+                    }
+                  }}
+                />
               </View>
             ) : null}
-          </Card>
+          </DestPanel>
         ))
       )}
-    </Screen>
+    </DestinationScreen>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  heading: { fontSize: 15.5, fontWeight: '800' },
-  festTitle: { fontSize: 19, fontWeight: '900' },
+  heading: { fontSize: 16, fontWeight: '800' },
+  festTitle: { fontSize: 20, fontWeight: '900', flex: 1 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },
-  box: { borderWidth: 1, borderRadius: 12, padding: 11, gap: 6 },
+  box: { borderWidth: 1, borderRadius: 12, padding: 11, gap: 7 },
   subPick: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7 },
 });
