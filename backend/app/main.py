@@ -5,7 +5,16 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, founder, health, safety, verification
+from app.api import (
+    auth,
+    founder,
+    founder_clubs,
+    health,
+    manage_clubs,
+    safety,
+    student_clubs,
+    verification,
+)
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -40,3 +49,6 @@ app.include_router(auth.router, prefix=prefix)
 app.include_router(verification.router, prefix=prefix)
 app.include_router(safety.router, prefix=prefix)
 app.include_router(founder.router, prefix=prefix)
+app.include_router(student_clubs.router, prefix=prefix)
+app.include_router(manage_clubs.router, prefix=prefix)
+app.include_router(founder_clubs.router, prefix=prefix)
