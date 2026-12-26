@@ -112,3 +112,33 @@ def require_founder(user: User = Depends(get_current_user)) -> User:
             detail="Founder access required",
         )
     return user
+
+
+def require_college_member(user: User = Depends(require_active_user)) -> User:
+    """Allow active student or faculty/management accounts belonging to a college."""
+    if user.role not in ("student", "faculty_mgmt") or user.college_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Active college member account required",
+        )
+    return user
+
+
+def require_student(user: User = Depends(require_active_user)) -> User:
+    """Allow only active student accounts belonging to a college."""
+    if user.role != "student" or user.college_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student account required",
+        )
+    return user
+
+
+def require_faculty_mgmt(user: User = Depends(require_active_user)) -> User:
+    """Allow only active faculty or management accounts belonging to a college."""
+    if user.role != "faculty_mgmt" or user.college_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Faculty or management account required",
+        )
+    return user

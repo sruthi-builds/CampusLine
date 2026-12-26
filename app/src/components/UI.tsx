@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,26 +11,37 @@ import {
   TextInputProps,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Edge, SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/context/ThemeContext';
 
 export function Screen({
   children,
   scroll = true,
+  edges = ['left', 'right', 'bottom'],
 }: {
   children: React.ReactNode;
   scroll?: boolean;
+  edges?: readonly Edge[];
 }) {
   const { palette } = useTheme();
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: palette.background }]}>
-      {scroll ? (
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          <View style={styles.inner}>{children}</View>
-        </ScrollView>
-      ) : (
-        <View style={[styles.inner, styles.flex]}>{children}</View>
-      )}
+    <SafeAreaView edges={edges} style={[styles.safe, { backgroundColor: palette.background }]}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        {scroll ? (
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          >
+            <View style={styles.inner}>{children}</View>
+          </ScrollView>
+        ) : (
+          <View style={[styles.inner, styles.flex]}>{children}</View>
+        )}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

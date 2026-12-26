@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, Text } from 'react-native';
+import { Platform, Pressable, Text } from 'react-native';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import { Banner, Card, Field, PrimaryButton, Screen } from '@/components/UI';
@@ -26,7 +26,7 @@ export default function LoginScreen() {
     try {
       const data = await apiRequest<TokenResp>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password, device_label: 'expo-app' }),
+        body: JSON.stringify({ email: email.trim(), password, device_label: `expo-${Platform.OS}` }),
       });
       await setSession(data);
       if (data.user.role === 'founder' || data.user.status === 'active') {
@@ -52,6 +52,8 @@ export default function LoginScreen() {
           value={email}
           onChangeText={setEmail}
           autoCapitalize="none"
+          autoCorrect={false}
+          textContentType="emailAddress"
           keyboardType="email-address"
           placeholder="you@snuchennai.edu.in"
         />
@@ -60,6 +62,7 @@ export default function LoginScreen() {
           value={password}
           onChangeText={setPassword}
           secureTextEntry
+          textContentType="password"
           placeholder="Enter your password"
         />
         <PrimaryButton title="Log In" onPress={onSubmit} loading={loading} />

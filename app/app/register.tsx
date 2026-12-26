@@ -113,6 +113,8 @@ export default function RegisterScreen() {
           value={email}
           onChangeText={setEmail}
           autoCapitalize="none"
+          autoCorrect={false}
+          textContentType="emailAddress"
           keyboardType="email-address"
           placeholder="name@snuchennai.edu.in"
         />
@@ -121,6 +123,7 @@ export default function RegisterScreen() {
           value={password}
           onChangeText={setPassword}
           secureTextEntry
+          textContentType="newPassword"
           placeholder="Choose a strong password"
         />
 

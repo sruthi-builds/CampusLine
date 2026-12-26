@@ -54,6 +54,8 @@ export default function VerifyEmailScreen() {
           value={token}
           onChangeText={setToken}
           autoCapitalize="none"
+          autoCorrect={false}
+          textContentType="oneTimeCode"
           placeholder="Paste token from email link"
         />
         <PrimaryButton

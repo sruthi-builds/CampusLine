@@ -1,0 +1,44 @@
+import React, { useEffect } from 'react';
+import { Stack, router } from 'expo-router';
+import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
+
+/**
+ * Workstream A (`feature/student-work`) route group.
+ * Allows active college members (students and faculty browsing public clubs).
+ * Founders are redirected back to `/home`. Server-side RBAC remains authoritative.
+ */
+export default function StudentLayout() {
+  const { user, loading } = useAuth();
+  const { palette } = useTheme();
+
+  useEffect(() => {
+    if (loading) return;
+    if (!user) {
+      router.replace('/');
+    } else if (user.role === 'founder') {
+      router.replace('/home');
+    } else if (user.status === 'pending_id' || user.status === 'retake') {
+      router.replace('/id-check');
+    } else if (user.status !== 'active') {
+      router.replace('/status');
+    }
+  }, [loading, user]);
+
+  if (loading || !user || user.role === 'founder' || user.status !== 'active') {
+    return null;
+  }
+
+  return (
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: palette.surface },
+        headerTintColor: palette.text,
+        headerShadowVisible: false,
+        contentStyle: { backgroundColor: palette.background },
+      }}
+    >
+      <Stack.Screen name="clubs" options={{ title: 'Clubs' }} />
+    </Stack>
+  );
+}

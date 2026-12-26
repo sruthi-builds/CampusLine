@@ -106,6 +106,23 @@ export default function HomeScreen() {
 
       {user.role !== 'founder' && user.status === 'active' ? (
         <Card>
+          <Text style={[styles.subTitle, { color: palette.text }]}>Clubs Workspace</Text>
+          <PrimaryButton
+            title="Explore Clubs"
+            onPress={() => router.push('/(student)/clubs')}
+          />
+          {user.role === 'faculty_mgmt' ? (
+            <PrimaryButton
+              title="Manage Clubs & Handovers"
+              variant="secondary"
+              onPress={() => router.push('/(manage)/manage-clubs')}
+            />
+          ) : null}
+        </Card>
+      ) : null}
+
+      {user.role !== 'founder' && user.status === 'active' ? (
+        <Card>
           <Text style={[styles.subTitle, { color: palette.text }]}>
             College Directory & Safety Reporting
           </Text>
