@@ -291,7 +291,7 @@ export default function ManageClubsScreen() {
             managedClubs.map((club) => (
               <Pressable
                 key={club.id}
-                onPress={() => router.push({ pathname: '/(manage)/club/[clubId]', params: { clubId: club.id } })}
+                onPress={() => router.push({ pathname: '/(manage)/manage-club/[clubId]', params: { clubId: club.id } })}
               >
                 <Card>
                   <View style={styles.rowBetween}>
