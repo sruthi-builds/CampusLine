@@ -367,7 +367,10 @@ class ClubRoleInvitation(Base):
 
 class ClubTeam(Base):
     __tablename__ = "club_teams"
-    __table_args__ = (UniqueConstraint("club_id", "name", name="uq_club_teams_club_name"),)
+    __table_args__ = (
+        UniqueConstraint("club_id", "name", name="uq_club_teams_club_name"),
+        UniqueConstraint("college_id", "id", name="uq_club_teams_college_id_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)

@@ -607,6 +607,26 @@ export default function FounderDashboardScreen() {
                         }}
                       />
                     </>
+                  ) : req.status === 'approved' ? (
+                    <DestButton
+                      theme="observatory"
+                      title="Revoke Admin"
+                      variant="danger"
+                      onPress={async () => {
+                        if (!accessToken) return;
+                        try {
+                          await apiRequest(`/founder/college-admins/${req.user_id}/revoke`, {
+                            method: 'POST',
+                            token: accessToken,
+                            body: JSON.stringify({ suspended: false, reason: 'Revoked by founder' }),
+                          });
+                          setMsg(`Revoked college admin access for ${req.user_name}.`);
+                          await loadTab();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Revocation failed');
+                        }
+                      }}
+                    />
                   ) : null}
                   <DestButton
                     theme="observatory"

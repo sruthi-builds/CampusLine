@@ -35,24 +35,33 @@ router = APIRouter(tags=["forums-chat"])
 
 class _RoomHub:
     def __init__(self) -> None:
-        self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
+        self.rooms: dict[str, dict[WebSocket, UUID | None]] = defaultdict(dict)
 
-    async def connect(self, room: str, ws: WebSocket) -> None:
+    async def connect(self, room: str, ws: WebSocket, user_id: UUID | None = None) -> None:
         await ws.accept()
-        self.rooms[room].add(ws)
+        self.rooms[room][ws] = user_id
 
     def disconnect(self, room: str, ws: WebSocket) -> None:
-        self.rooms[room].discard(ws)
+        self.rooms[room].pop(ws, None)
+
+    async def disconnect_user(self, room: str, user_id: UUID) -> None:
+        targets = [ws for ws, uid in list(self.rooms.get(room, {}).items()) if uid == user_id]
+        for ws in targets:
+            self.rooms[room].pop(ws, None)
+            try:
+                await ws.close(code=4403)
+            except (OSError, RuntimeError, WebSocketDisconnect):
+                pass
 
     async def broadcast(self, room: str, data: dict) -> None:
         dead: list[WebSocket] = []
-        for ws in list(self.rooms.get(room, set())):
+        for ws in list(self.rooms.get(room, {}).keys()):
             try:
                 await ws.send_json(data)
             except (OSError, RuntimeError, WebSocketDisconnect):
                 dead.append(ws)
         for ws in dead:
-            self.rooms[room].discard(ws)
+            self.rooms[room].pop(ws, None)
 
 
 hub = _RoomHub()
@@ -201,7 +210,7 @@ def join_public_forum(forum_id: UUID, user: User = Depends(require_college_membe
 @router.post("/forums/{forum_id}/invites", status_code=status.HTTP_201_CREATED)
 def create_invite(forum_id: UUID, body: InviteCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     if not _is_club_admin(db, f, user):
         raise HTTPException(status_code=403, detail="Forum admin access required.")
@@ -225,6 +234,8 @@ def revoke_invite(invite_id: UUID, user: User = Depends(require_college_member),
     if inv is None:
         raise HTTPException(status_code=404, detail="Invite not found")
     f = db.query(Forum).filter(Forum.id == inv.forum_id).one()
+    if not _can_access_forum_type(f, user):
+        raise HTTPException(status_code=404, detail="Forum not found")
     if not _is_club_admin(db, f, user):
         raise HTTPException(status_code=403, detail="Forum admin access required.")
     inv.is_revoked = True
@@ -250,14 +261,15 @@ def join_by_invite(code: str = Query(..., min_length=4), user: User = Depends(re
 
 
 @router.delete("/forums/{forum_id}/members/{member_user_id}")
-def remove_forum_member(forum_id: UUID, member_user_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+async def remove_forum_member(forum_id: UUID, member_user_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     if not _is_club_admin(db, f, user):
         raise HTTPException(status_code=403, detail="Forum admin access required.")
     db.query(ForumMember).filter(ForumMember.forum_id == f.id, ForumMember.user_id == member_user_id).delete()
     db.commit()
+    await hub.disconnect_user(f"forum:{f.id}", member_user_id)
     return {"removed": True}
 
 
@@ -265,7 +277,7 @@ def remove_forum_member(forum_id: UUID, member_user_id: UUID, user: User = Depen
 def mark_forum_read(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     assert user.college_id is not None
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     mem = _is_forum_member(db, f, user)
     admin = _is_club_admin(db, f, user)
@@ -308,7 +320,7 @@ def list_forum_members(forum_id: UUID, user: User = Depends(require_college_memb
 @router.get("/forums/{forum_id}/invites")
 def list_forum_invites(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
-    if f is None:
+    if f is None or not _can_access_forum_type(f, user):
         raise HTTPException(status_code=404, detail="Forum not found")
     if not _is_club_admin(db, f, user):
         raise HTTPException(status_code=403, detail="Forum admin access required.")
@@ -404,20 +416,20 @@ async def forum_websocket(ws: WebSocket, forum_id: UUID, token: str = Query(...)
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         await ws.close(code=4401)
         return
-    if role != "student":
+    if role not in ("student", "faculty_mgmt"):
         await ws.close(code=4403)
         return
     set_rls_context(db, college_id=cid, current_user_id=uid)
     user = db.query(User).filter(User.id == uid, User.college_id == cid, User.status == "active").first()
     f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == cid).first()
-    if user is None or f is None:
+    if user is None or f is None or not _can_access_forum_type(f, user):
         await ws.close(code=4404)
         return
     if f.visibility != "public" and _is_forum_member(db, f, user) is None and not _is_club_admin(db, f, user):
         await ws.close(code=4403)
         return
     room = f"forum:{forum_id}"
-    await hub.connect(room, ws)
+    await hub.connect(room, ws, user_id=uid)
     try:
         while True:
             await ws.receive_text()

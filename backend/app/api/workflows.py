@@ -18,7 +18,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_college_member, require_faculty_mgmt, require_founder
-from app.core.database import get_db, set_rls_context
+from app.api.forums import hub
+from app.core.database import get_db, temporary_system_rls_context
 from app.models.stage1 import (
     College,
     CollegeAdminRequest,
@@ -39,6 +40,7 @@ from app.services.audit import notify_all_founders, notify_user, write_audit
 from app.services.club_authz import (
     ClubCapability,
     get_active_roles,
+    get_capabilities_for_roles,
     require_club_capability,
 )
 
@@ -273,6 +275,8 @@ def founder_decide_college_admin_request(
     target = db.query(User).filter(User.id == req.user_id).with_for_update().first()
     if target is None or target.role != "faculty_mgmt":
         raise HTTPException(status_code=409, detail="Target must be a faculty/management account.")
+    if body.decision == "approved" and target.status != "active":
+        raise HTTPException(status_code=409, detail="Target account must be active before granting college admin access.")
 
     now = datetime.now(UTC)
     req.status = body.decision
@@ -336,6 +340,42 @@ def founder_toggle_college_verification_suspended(
     return {"college_id": str(college.id), "verification_suspended": college.verification_suspended}
 
 
+@router.post("/founder/college-admins/{target_user_id}/revoke")
+def founder_revoke_college_admin(
+    target_user_id: UUID,
+    body: VerificationSuspendToggle,
+    founder: User = Depends(require_founder),
+    db: Session = Depends(get_db),
+):
+    """Individually revoke college verification admin permission from a user."""
+    target = db.query(User).filter(User.id == target_user_id).with_for_update().first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not target.is_college_admin:
+        return {"user_id": str(target.id), "is_college_admin": False}
+    target.is_college_admin = False
+    if target.college_id is not None:
+        notify_user(
+            db,
+            user_id=target.id,
+            college_id=target.college_id,
+            category="college_admin_decision",
+            title="College Admin Access Revoked",
+            body=body.reason.strip() or "A platform founder has revoked your college administrator permissions.",
+        )
+        write_audit(
+            db,
+            action="founder.college_admin_revoked",
+            entity_type="user",
+            entity_id=target.id,
+            actor_user_id=founder.id,
+            college_id=target.college_id,
+            metadata={"reason": body.reason.strip()},
+        )
+    db.commit()
+    return {"user_id": str(target.id), "is_college_admin": False}
+
+
 @router.get("/college-admin/policy")
 def get_college_policy(user: User = Depends(_require_college_admin), db: Session = Depends(get_db)):
     pol = db.query(CollegeVerificationPolicy).filter(CollegeVerificationPolicy.college_id == user.college_id).first()
@@ -377,6 +417,11 @@ def update_college_policy(
         and body.eligible_grad_year_max < body.eligible_grad_year_min
     ):
         raise HTTPException(status_code=422, detail="eligible_grad_year_max must be >= eligible_grad_year_min.")
+    if body.auto_approve_enabled:
+        raise HTTPException(
+            status_code=422,
+            detail="Automatic ID approval is disabled until an automated ML verification provider is connected.",
+        )
     pol = db.query(CollegeVerificationPolicy).filter(CollegeVerificationPolicy.college_id == user.college_id).first()
     if pol is None:
         pol = CollegeVerificationPolicy(college_id=user.college_id)
@@ -387,7 +432,7 @@ def update_college_policy(
     pol.faculty_id_prefix = body.faculty_id_prefix.strip() if body.faculty_id_prefix else None
     pol.eligible_grad_year_min = body.eligible_grad_year_min
     pol.eligible_grad_year_max = body.eligible_grad_year_max
-    pol.auto_approve_enabled = body.auto_approve_enabled
+    pol.auto_approve_enabled = False
     pol.updated_by_user_id = user.id
     write_audit(
         db,
@@ -505,8 +550,9 @@ def college_admin_add_domain(
     dom_clean = body.domain.strip().lower().lstrip("@")
     if "." not in dom_clean or " " in dom_clean:
         raise HTTPException(status_code=400, detail="Enter a valid domain like college.edu.in.")
-    set_rls_context(db, is_system=True)
-    if db.query(CollegeDomain).filter(CollegeDomain.domain == dom_clean).first() is not None:
+    with temporary_system_rls_context(db):
+        exists = db.query(CollegeDomain.id).filter(CollegeDomain.domain == dom_clean).first() is not None
+    if exists:
         raise HTTPException(status_code=409, detail=f"Domain '{dom_clean}' is already registered.")
     dom = CollegeDomain(college_id=user.college_id, domain=dom_clean, is_active=True)
     db.add(dom)
@@ -636,7 +682,16 @@ def send_club_role_invitation(
         if body.role in ("faculty_coordinator", "advisor")
         else ClubCapability.MANAGE_STUDENT_COORDS
     )
-    club, _ = require_club_capability(db, club_id, user, cap)
+    # Lock `clubs` first (canonical lock order) before checking limits or inserting invitation.
+    club = (
+        db.query(Club)
+        .filter(Club.id == club_id, Club.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if club is None:
+        raise HTTPException(status_code=404, detail="Club not found.")
+    require_club_capability(db, club_id, user, cap)
     target = (
         db.query(User)
         .filter(User.id == body.to_user_id, User.college_id == club.college_id, User.status == "active")
@@ -734,6 +789,66 @@ def list_my_club_invitations(user: User = Depends(require_college_member), db: S
     ]
 
 
+@router.post("/manage/clubs/{club_id}/invitations/{invite_id}/cancel")
+def cancel_club_role_invitation(
+    club_id: UUID,
+    invite_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Cancel a pending coordinator/advisor invitation before it is accepted."""
+    club = (
+        db.query(Club)
+        .filter(Club.id == club_id, Club.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if club is None:
+        raise HTTPException(status_code=404, detail="Club not found.")
+    inv = (
+        db.query(ClubRoleInvitation)
+        .filter(
+            ClubRoleInvitation.id == invite_id,
+            ClubRoleInvitation.club_id == club.id,
+            ClubRoleInvitation.college_id == user.college_id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Invitation not found.")
+    cap = (
+        ClubCapability.MANAGE_FACULTY_ROLES
+        if inv.role in ("faculty_coordinator", "advisor")
+        else ClubCapability.MANAGE_STUDENT_COORDS
+    )
+    require_club_capability(db, club.id, user, cap)
+    if inv.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}.")
+    inv.status = "cancelled"
+    inv.responded_at = datetime.now(UTC)
+    notify_user(
+        db,
+        user_id=inv.to_user_id,
+        college_id=club.college_id,
+        category="club_role_invite",
+        title=f"Invitation Cancelled: {club.name}",
+        body=f"The {inv.role.replace('_', ' ')} invitation for {club.name} was cancelled.",
+    )
+    write_audit(
+        db,
+        action="club.role_invitation_cancelled",
+        entity_type="club_role_invitation",
+        entity_id=inv.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"to_user_id": str(inv.to_user_id), "role": inv.role},
+    )
+    out = {"id": str(inv.id), "status": inv.status}
+    db.commit()
+    return out
+
+
 @router.post("/clubs/invitations/{invite_id}/respond")
 def respond_club_role_invitation(
     invite_id: UUID,
@@ -741,6 +856,24 @@ def respond_club_role_invitation(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
+    # Canonical lock order: lock `clubs` FIRST, then `club_role_invitations`.
+    meta = (
+        db.query(ClubRoleInvitation.club_id)
+        .filter(
+            ClubRoleInvitation.id == invite_id,
+            ClubRoleInvitation.college_id == user.college_id,
+            ClubRoleInvitation.to_user_id == user.id,
+        )
+        .first()
+    )
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Invitation not found.")
+    club = (
+        db.query(Club)
+        .filter(Club.id == meta[0], Club.college_id == user.college_id)
+        .with_for_update()
+        .one()
+    )
     inv = (
         db.query(ClubRoleInvitation)
         .filter(
@@ -757,11 +890,16 @@ def respond_club_role_invitation(
         raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}.")
 
     now = datetime.now(UTC)
-    inv.status = body.decision
-    inv.responded_at = now
     if body.decision == "accepted":
-        club = db.query(Club).filter(Club.id == inv.club_id, Club.college_id == user.college_id).with_for_update().one()
+        expected_user_role = "faculty_mgmt" if inv.role in ("faculty_coordinator", "advisor") else "student"
+        if user.role != expected_user_role:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Your account role is no longer eligible for '{inv.role}'.",
+            )
         _check_coordinator_limit(db, club, inv.role)
+        inv.status = body.decision
+        inv.responded_at = now
         existing = (
             db.query(ClubRole.id)
             .filter(
@@ -805,6 +943,9 @@ def respond_club_role_invitation(
             )
             _ensure_forum_member(db, f_stu, user.id, role="admin")
             _ensure_forum_member(db, f_org, user.id, role="admin")
+    else:
+        inv.status = body.decision
+        inv.responded_at = now
 
     notify_user(
         db,
@@ -851,7 +992,15 @@ def create_club_team(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    club, _ = require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
+    club = (
+        db.query(Club)
+        .filter(Club.id == club_id, Club.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if club is None:
+        raise HTTPException(status_code=404, detail="Club not found.")
+    require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
     team = ClubTeam(
         college_id=club.college_id,
         club_id=club.id,
@@ -880,6 +1029,15 @@ def create_club_team(
     team.forum_id = team_forum.id
     _ensure_forum_member(db, team_forum, user.id, role="admin")
     _ensure_forum_member(db, org_forum, user.id, role="admin")
+    write_audit(
+        db,
+        action="club.team_created",
+        entity_type="club_team",
+        entity_id=team.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"club_id": str(club.id), "name": team.name, "forum_id": str(team_forum.id)},
+    )
     out = {"id": str(team.id), "name": team.name, "forum_id": str(team_forum.id)}
     db.commit()
     return out
@@ -890,27 +1048,58 @@ def list_club_teams(club_id: UUID, user: User = Depends(require_college_member),
     club = db.query(Club).filter(Club.id == club_id, Club.college_id == user.college_id).first()
     if club is None:
         raise HTTPException(status_code=404, detail="Club not found.")
-    teams = db.query(ClubTeam).filter(ClubTeam.club_id == club.id, ClubTeam.college_id == club.college_id).order_by(ClubTeam.name.asc()).all()
+    roles = get_active_roles(db, club.id, club.college_id, user.id, user_role=user.role)
+    caps = get_capabilities_for_roles(roles)
+    is_manager = ClubCapability.MANAGE_FORUMS in caps or ClubCapability.VIEW_PRIVATE in caps
+
+    teams = (
+        db.query(ClubTeam)
+        .filter(ClubTeam.club_id == club.id, ClubTeam.college_id == club.college_id)
+        .order_by(ClubTeam.name.asc())
+        .all()
+    )
     out = []
     for tm in teams:
-        mems = (
-            db.query(ClubTeamMember, User.name)
-            .join(User, User.id == ClubTeamMember.user_id)
-            .filter(ClubTeamMember.team_id == tm.id)
-            .all()
-        )
-        out.append(
-            {
-                "id": str(tm.id),
-                "name": tm.name,
-                "description": tm.description,
-                "forum_id": str(tm.forum_id) if tm.forum_id else None,
-                "members": [
-                    {"user_id": str(m.user_id), "name": n, "status": m.status}
-                    for m, n in mems
-                ],
-            }
-        )
+        if is_manager:
+            mems = (
+                db.query(ClubTeamMember, User.name)
+                .join(User, User.id == ClubTeamMember.user_id)
+                .filter(ClubTeamMember.team_id == tm.id)
+                .all()
+            )
+            out.append(
+                {
+                    "id": str(tm.id),
+                    "name": tm.name,
+                    "description": tm.description,
+                    "forum_id": str(tm.forum_id) if tm.forum_id else None,
+                    "members": [
+                        {"user_id": str(m.user_id), "name": n, "status": m.status}
+                        for m, n in mems
+                    ],
+                }
+            )
+        else:
+            own = (
+                db.query(ClubTeamMember)
+                .filter(
+                    ClubTeamMember.team_id == tm.id,
+                    ClubTeamMember.user_id == user.id,
+                    ClubTeamMember.status == "accepted",
+                )
+                .first()
+            )
+            if own is None:
+                continue
+            out.append(
+                {
+                    "id": str(tm.id),
+                    "name": tm.name,
+                    "description": tm.description,
+                    "forum_id": str(tm.forum_id) if tm.forum_id else None,
+                    "members": [{"user_id": str(user.id), "name": user.name, "status": own.status}],
+                }
+            )
     return out
 
 
@@ -921,10 +1110,14 @@ def invite_to_club_team(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    team = db.query(ClubTeam).filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id).first()
+    meta = db.query(ClubTeam.club_id).filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id).first()
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    club = db.query(Club).filter(Club.id == meta[0], Club.college_id == user.college_id).with_for_update().one()
+    require_club_capability(db, club.id, user, ClubCapability.MANAGE_FORUMS)
+    team = db.query(ClubTeam).filter(ClubTeam.id == team_id, ClubTeam.college_id == club.college_id).first()
     if team is None:
         raise HTTPException(status_code=404, detail="Team not found.")
-    club, _ = require_club_capability(db, team.club_id, user, ClubCapability.MANAGE_FORUMS)
     target = (
         db.query(User)
         .filter(User.id == body.user_id, User.college_id == club.college_id, User.role == "student", User.status == "active")
@@ -933,7 +1126,12 @@ def invite_to_club_team(
     if target is None:
         raise HTTPException(status_code=404, detail="Active student not found in your college.")
 
-    mem = db.query(ClubTeamMember).filter(ClubTeamMember.team_id == team.id, ClubTeamMember.user_id == target.id).first()
+    mem = (
+        db.query(ClubTeamMember)
+        .filter(ClubTeamMember.team_id == team.id, ClubTeamMember.user_id == target.id)
+        .with_for_update()
+        .first()
+    )
     if mem is None:
         mem = ClubTeamMember(
             team_id=team.id,
@@ -958,6 +1156,15 @@ def invite_to_club_team(
         title=f"Team Invitation: {team.name} ({club.name})",
         body=f"{user.name} invited you to join the {team.name} organizing team.",
         data={"team_id": str(team.id), "club_id": str(club.id)},
+    )
+    write_audit(
+        db,
+        action="club.team_member_invited",
+        entity_type="club_team",
+        entity_id=team.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"target_user_id": str(target.id), "club_id": str(club.id)},
     )
     db.commit()
     return {"team_id": str(team.id), "user_id": str(target.id), "status": "invited"}
@@ -993,6 +1200,10 @@ def respond_team_invitation(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
+    meta = db.query(ClubTeam.club_id).filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id).first()
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Team invitation not found.")
+    club = db.query(Club).filter(Club.id == meta[0], Club.college_id == user.college_id).with_for_update().one()
     mem = (
         db.query(ClubTeamMember)
         .filter(ClubTeamMember.team_id == team_id, ClubTeamMember.user_id == user.id, ClubTeamMember.college_id == user.college_id)
@@ -1008,7 +1219,6 @@ def respond_team_invitation(
     mem.responded_at = datetime.now(UTC)
     if body.decision == "accepted":
         team = db.query(ClubTeam).filter(ClubTeam.id == team_id).one()
-        club = db.query(Club).filter(Club.id == team.club_id).one()
         if team.forum_id:
             tf = db.query(Forum).filter(Forum.id == team.forum_id).first()
             if tf is not None:
@@ -1019,31 +1229,51 @@ def respond_team_invitation(
             visibility="private_hidden", creator_id=team.created_by_user_id,
         )
         _ensure_forum_member(db, org_forum, user.id, role="member")
+    write_audit(
+        db,
+        action=f"club.team_invitation_{body.decision}",
+        entity_type="club_team",
+        entity_id=team_id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"club_id": str(club.id)},
+    )
     db.commit()
     return {"team_id": str(team_id), "status": mem.status}
 
 
 @router.delete("/clubs/teams/{team_id}/members/{member_user_id}")
-def remove_team_member(
+async def remove_team_member(
     team_id: UUID,
     member_user_id: UUID,
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    team = db.query(ClubTeam).filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id).first()
+    meta = db.query(ClubTeam.club_id).filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id).first()
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    club = db.query(Club).filter(Club.id == meta[0], Club.college_id == user.college_id).with_for_update().one()
+    require_club_capability(db, club.id, user, ClubCapability.MANAGE_FORUMS)
+    team = db.query(ClubTeam).filter(ClubTeam.id == team_id, ClubTeam.college_id == club.college_id).first()
     if team is None:
         raise HTTPException(status_code=404, detail="Team not found.")
-    require_club_capability(db, team.club_id, user, ClubCapability.MANAGE_FORUMS)
 
-    mem = db.query(ClubTeamMember).filter(ClubTeamMember.team_id == team.id, ClubTeamMember.user_id == member_user_id).first()
+    mem = (
+        db.query(ClubTeamMember)
+        .filter(ClubTeamMember.team_id == team.id, ClubTeamMember.user_id == member_user_id)
+        .with_for_update()
+        .first()
+    )
     if mem is None:
         raise HTTPException(status_code=404, detail="Team member not found.")
     mem.status = "removed"
     mem.responded_at = datetime.now(UTC)
 
+    revoked_forum_ids: list[UUID] = []
     # Immediately revoke access from this team's forum
     if team.forum_id:
         db.query(ForumMember).filter(ForumMember.forum_id == team.forum_id, ForumMember.user_id == member_user_id).delete()
+        revoked_forum_ids.append(team.forum_id)
 
     # Revoke organizing forum access if not a coordinator or member of another accepted team in this club
     other_accepted = (
@@ -1066,7 +1296,20 @@ def remove_team_member(
         )
         if org is not None:
             db.query(ForumMember).filter(ForumMember.forum_id == org[0], ForumMember.user_id == member_user_id).delete()
+            revoked_forum_ids.append(org[0])
+
+    write_audit(
+        db,
+        action="club.team_member_removed",
+        entity_type="club_team",
+        entity_id=team.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"club_id": str(club.id), "removed_user_id": str(member_user_id)},
+    )
     db.commit()
+    for fid in revoked_forum_ids:
+        await hub.disconnect_user(f"forum:{fid}", member_user_id)
     return {"removed": True}
 
 

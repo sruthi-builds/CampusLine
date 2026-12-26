@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Switch, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import {
   DestBadge,
@@ -199,15 +199,10 @@ export default function CollegeAdminScreen() {
                 style={[styles.input, { flex: 1, backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
               />
             </View>
-            <View style={styles.rowBetween}>
-              <Text style={{ color: t.text, fontSize: 13, flex: 1 }}>
-                Auto-approve eligible users (audited)
-              </Text>
-              <Switch
-                value={policy.auto_approve_enabled}
-                onValueChange={(v) => setPolicy((p) => ({ ...p, auto_approve_enabled: v }))}
-              />
-            </View>
+            <Text style={{ color: t.textMuted, fontSize: 12, lineHeight: 17 }}>
+              Note: All new registrations currently require live camera ID verification and human
+              review. Automatic approval is disabled until an external ML verification provider is connected.
+            </Text>
             <DestButton
               theme="observatory"
               title="Save Verification Policy"
@@ -220,6 +215,7 @@ export default function CollegeAdminScreen() {
                     token: accessToken,
                     body: JSON.stringify({
                       ...policy,
+                      auto_approve_enabled: false,
                       eligible_grad_year_min: gradMin.trim() ? parseInt(gradMin, 10) : null,
                       eligible_grad_year_max: gradMax.trim() ? parseInt(gradMax, 10) : null,
                     }),
@@ -273,12 +269,18 @@ export default function CollegeAdminScreen() {
                   variant={d.is_active ? 'danger' : 'secondary'}
                   onPress={async () => {
                     if (!accessToken) return;
-                    await apiRequest(`/college-admin/domains/${d.id}`, {
-                      method: 'PATCH',
-                      token: accessToken,
-                      body: JSON.stringify({ is_active: !d.is_active }),
-                    });
-                    await load();
+                    setError(null);
+                    try {
+                      await apiRequest(`/college-admin/domains/${d.id}`, {
+                        method: 'PATCH',
+                        token: accessToken,
+                        body: JSON.stringify({ is_active: !d.is_active }),
+                      });
+                      setFeedback(`Domain @${d.domain} ${!d.is_active ? 'enabled' : 'disabled'}.`);
+                      await load();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not update domain.');
+                    }
                   }}
                 />
               </View>

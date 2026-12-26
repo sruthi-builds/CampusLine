@@ -146,10 +146,11 @@ def get_calendar_events(
     from app.models.stage2 import ClubRole
 
     if scope == "fests":
+        fq = db.query(Fest).filter(Fest.college_id == user.college_id)
+        if user.role != "faculty_mgmt":
+            fq = fq.filter(Fest.is_published.is_(True))
         fests = (
-            db.query(Fest)
-            .filter(Fest.college_id == user.college_id)
-            .order_by(Fest.start_at.asc())
+            fq.order_by(Fest.start_at.asc())
             .limit(100)
             .all()
         )
@@ -403,7 +404,10 @@ def close_teammate_post(post_id: UUID, user: User = Depends(require_student), db
 # --- Fests & Passes (with Time-Clash Warnings) ---
 @router.get("/fests")
 def list_fests(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
-    fests = db.query(Fest).filter(Fest.college_id == user.college_id).order_by(Fest.start_at.asc()).all()
+    fq = db.query(Fest).filter(Fest.college_id == user.college_id)
+    if user.role != "faculty_mgmt":
+        fq = fq.filter(Fest.is_published.is_(True))
+    fests = fq.order_by(Fest.start_at.asc()).all()
     out = []
     for f in fests:
         passes = db.query(FestPass).filter(FestPass.fest_id == f.id).all()
@@ -498,7 +502,12 @@ def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mg
 
 @router.get("/fests/{fest_id}/analytics")
 def get_fest_analytics(fest_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
     if not _can_manage_fest(db, f, user):
@@ -554,7 +563,12 @@ def _can_manage_fest(db: Session, fest: Fest, user: User) -> bool:
 
 @router.post("/fests/{fest_id}/coordinators", status_code=status.HTTP_201_CREATED)
 def assign_fest_coordinator(fest_id: UUID, body: FestCoordinatorAssignRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
     target = db.query(User).filter(User.id == body.user_id, User.college_id == user.college_id, User.status == "active").first()
@@ -576,7 +590,12 @@ def remove_fest_coordinator(fest_id: UUID, target_user_id: UUID, user: User = De
 
 @router.get("/fests/{fest_id}/od/export")
 def export_fest_od_csv(fest_id: UUID, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
     rows = (
@@ -627,7 +646,12 @@ def add_fest_sub_event(fest_id: UUID, event_id: UUID, tier: str = Query(default=
 
 @router.post("/fests/{fest_id}/passes", status_code=status.HTTP_201_CREATED)
 def create_fest_pass(fest_id: UUID, body: FestPassCreateRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
     existing_count = db.query(func.count(FestPass.id)).filter(FestPass.fest_id == f.id).scalar() or 0
@@ -686,6 +710,17 @@ def list_my_fest_passes(user: User = Depends(require_college_member), db: Sessio
 
 @router.post("/fests/passes/{pass_id}/purchase", status_code=status.HTTP_201_CREATED)
 def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User = Depends(require_student), db: Session = Depends(get_db)):
+    meta = db.query(FestPass.fest_id).filter(FestPass.id == pass_id, FestPass.college_id == user.college_id).first()
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Fest pass not found")
+    fest = (
+        db.query(Fest)
+        .filter(Fest.id == meta[0], Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if fest is None or not fest.is_published:
+        raise HTTPException(status_code=404, detail="Fest is not available for registration.")
     p = db.query(FestPass).filter(FestPass.id == pass_id, FestPass.college_id == user.college_id).with_for_update().first()
     if p is None:
         raise HTTPException(status_code=404, detail="Fest pass not found")

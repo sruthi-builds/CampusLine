@@ -53,7 +53,7 @@ class Forum(Base):
     visibility: Mapped[str] = mapped_column(String(24), nullable=False, default="public")
     posting_policy: Mapped[str] = mapped_column(String(20), nullable=False, default="everyone")
     forum_type: Mapped[str] = mapped_column(String(32), nullable=False, default="general")
-    team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 

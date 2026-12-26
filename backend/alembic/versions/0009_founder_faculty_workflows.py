@@ -30,12 +30,12 @@ def _enable_college_rls(table: str, *, allow_founder: bool = False) -> None:
         USING (
             current_setting('app.is_system', true) = 'true'
             {founder_clause}
-            OR college_id::text = NULLIF(current_setting('app.college_id', true), '')
+            OR college_id::text = NULLIF(current_setting('app.current_college_id', true), '')
         )
         WITH CHECK (
             current_setting('app.is_system', true) = 'true'
             {founder_clause}
-            OR college_id::text = NULLIF(current_setting('app.college_id', true), '')
+            OR college_id::text = NULLIF(current_setting('app.current_college_id', true), '')
         );
         """
     )
@@ -69,6 +69,7 @@ def upgrade() -> None:
         sa.Column("forum_type", sa.String(length=32), nullable=False, server_default="general"),
     )
     op.add_column("forums", sa.Column("team_id", sa.Uuid(), nullable=True))
+    op.create_index("ix_forums_team_id", "forums", ["team_id"])
     op.create_check_constraint(
         "ck_forums_forum_type",
         "forums",
@@ -80,7 +81,7 @@ def upgrade() -> None:
         "college_admin_requests",
         sa.Column("id", sa.Uuid(), primary_key=True, nullable=False),
         sa.Column("college_id", sa.Uuid(), sa.ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("reason", sa.Text(), nullable=False, server_default=""),
         sa.Column("status", sa.String(length=20), nullable=False, server_default="pending"),
         sa.Column("reviewed_by_founder_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
@@ -88,12 +89,18 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_college_admin_req_status"),
+        sa.ForeignKeyConstraint(
+            ["college_id", "user_id"],
+            ["users.college_id", "users.id"],
+            name="fk_college_admin_req_college_user",
+            ondelete="CASCADE",
+        ),
     )
     op.create_index("ix_college_admin_req_college", "college_admin_requests", ["college_id"])
     op.create_index("ix_college_admin_req_status", "college_admin_requests", ["status"])
     _enable_college_rls("college_admin_requests", allow_founder=True)
 
-    # 6. Per-college verification policies (regex patterns, grad year bounds, auto-approve flag)
+    # 6. Per-college verification policies (regex patterns, grad year bounds, reserved auto_approve flag)
     op.create_table(
         "college_verification_policies",
         sa.Column("college_id", sa.Uuid(), sa.ForeignKey("colleges.id", ondelete="CASCADE"), primary_key=True, nullable=False),
@@ -114,9 +121,9 @@ def upgrade() -> None:
         "club_role_invitations",
         sa.Column("id", sa.Uuid(), primary_key=True, nullable=False),
         sa.Column("college_id", sa.Uuid(), sa.ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("club_id", sa.Uuid(), sa.ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("from_user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("to_user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("club_id", sa.Uuid(), nullable=False),
+        sa.Column("from_user_id", sa.Uuid(), nullable=False),
+        sa.Column("to_user_id", sa.Uuid(), nullable=False),
         sa.Column("role", sa.String(length=24), nullable=False),
         sa.Column("custom_title", sa.String(length=80), nullable=True),
         sa.Column("note", sa.Text(), nullable=True),
@@ -125,8 +132,27 @@ def upgrade() -> None:
         sa.Column("responded_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint("role IN ('faculty_coordinator', 'advisor', 'student_coordinator')", name="ck_club_role_inv_role"),
         sa.CheckConstraint("status IN ('pending', 'accepted', 'declined', 'cancelled')", name="ck_club_role_inv_status"),
+        sa.ForeignKeyConstraint(
+            ["college_id", "club_id"],
+            ["clubs.college_id", "clubs.id"],
+            name="fk_club_role_inv_college_club",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["college_id", "from_user_id"],
+            ["users.college_id", "users.id"],
+            name="fk_club_role_inv_college_from_user",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["college_id", "to_user_id"],
+            ["users.college_id", "users.id"],
+            name="fk_club_role_inv_college_to_user",
+            ondelete="CASCADE",
+        ),
     )
     op.create_index("ix_club_role_inv_college", "club_role_invitations", ["college_id"])
+    op.create_index("ix_club_role_inv_club_status", "club_role_invitations", ["club_id", "status"])
     op.create_index("ix_club_role_inv_to_user", "club_role_invitations", ["to_user_id", "status"])
     op.execute(
         "CREATE UNIQUE INDEX uq_club_role_inv_pending ON club_role_invitations (club_id, to_user_id, role) WHERE status = 'pending';"
@@ -138,28 +164,68 @@ def upgrade() -> None:
         "club_teams",
         sa.Column("id", sa.Uuid(), primary_key=True, nullable=False),
         sa.Column("college_id", sa.Uuid(), sa.ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("club_id", sa.Uuid(), sa.ForeignKey("clubs.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("club_id", sa.Uuid(), nullable=False),
         sa.Column("name", sa.String(length=100), nullable=False),
         sa.Column("description", sa.Text(), nullable=False, server_default=""),
-        sa.Column("forum_id", sa.Uuid(), sa.ForeignKey("forums.id", ondelete="SET NULL"), nullable=True),
-        sa.Column("created_by_user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("forum_id", sa.Uuid(), nullable=True),
+        sa.Column("created_by_user_id", sa.Uuid(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.UniqueConstraint("club_id", "name", name="uq_club_teams_club_name"),
+        sa.UniqueConstraint("college_id", "id", name="uq_club_teams_college_id_id"),
+        sa.ForeignKeyConstraint(
+            ["college_id", "club_id"],
+            ["clubs.college_id", "clubs.id"],
+            name="fk_club_teams_college_club",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["college_id", "created_by_user_id"],
+            ["users.college_id", "users.id"],
+            name="fk_club_teams_college_creator",
+            ondelete="RESTRICT",
+        ),
+    )
+    op.execute(
+        "ALTER TABLE club_teams ADD CONSTRAINT fk_club_teams_college_forum "
+        "FOREIGN KEY (college_id, forum_id) REFERENCES forums (college_id, id) ON DELETE SET NULL (forum_id);"
+    )
+    op.execute(
+        "ALTER TABLE forums ADD CONSTRAINT fk_forums_college_team "
+        "FOREIGN KEY (college_id, team_id) REFERENCES club_teams (college_id, id) ON DELETE SET NULL (team_id);"
     )
     op.create_index("ix_club_teams_college", "club_teams", ["college_id"])
     op.create_index("ix_club_teams_club", "club_teams", ["club_id"])
+    op.create_index("ix_club_teams_forum_id", "club_teams", ["forum_id"])
     _enable_college_rls("club_teams")
 
     op.create_table(
         "club_team_members",
-        sa.Column("team_id", sa.Uuid(), sa.ForeignKey("club_teams.id", ondelete="CASCADE"), primary_key=True, nullable=False),
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, nullable=False),
+        sa.Column("team_id", sa.Uuid(), primary_key=True, nullable=False),
+        sa.Column("user_id", sa.Uuid(), primary_key=True, nullable=False),
         sa.Column("college_id", sa.Uuid(), sa.ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("status", sa.String(length=16), nullable=False, server_default="invited"),
-        sa.Column("invited_by_user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("invited_by_user_id", sa.Uuid(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("responded_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint("status IN ('invited', 'accepted', 'declined', 'removed')", name="ck_club_team_members_status"),
+        sa.ForeignKeyConstraint(
+            ["college_id", "team_id"],
+            ["club_teams.college_id", "club_teams.id"],
+            name="fk_club_team_members_college_team",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["college_id", "user_id"],
+            ["users.college_id", "users.id"],
+            name="fk_club_team_members_college_user",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["college_id", "invited_by_user_id"],
+            ["users.college_id", "users.id"],
+            name="fk_club_team_members_college_inviter",
+            ondelete="RESTRICT",
+        ),
     )
     op.create_index("ix_club_team_members_college", "club_team_members", ["college_id"])
     op.create_index("ix_club_team_members_user", "club_team_members", ["user_id", "status"])
@@ -167,6 +233,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Refuse destructive downgrade if college-wide faculty forums exist (never delete user data silently).
+    conn = op.get_bind()
+    orphan_count = conn.execute(sa.text("SELECT count(*) FROM forums WHERE club_id IS NULL;")).scalar() or 0
+    if orphan_count > 0:
+        raise RuntimeError(
+            f"Refusing downgrade 0009->0008: {orphan_count} college-wide faculty forum(s) exist with club_id IS NULL. "
+            "Export/archive or relocate them explicitly before downgrading."
+        )
+
+    op.execute("ALTER TABLE forums DROP CONSTRAINT IF EXISTS fk_forums_college_team;")
+    op.execute("ALTER TABLE club_teams DROP CONSTRAINT IF EXISTS fk_club_teams_college_forum;")
+
     for tbl in (
         "club_team_members",
         "club_teams",
@@ -180,9 +258,9 @@ def downgrade() -> None:
         op.drop_table(tbl)
 
     op.drop_constraint("ck_forums_forum_type", "forums", type_="check")
+    op.drop_index("ix_forums_team_id", table_name="forums")
     op.drop_column("forums", "team_id")
     op.drop_column("forums", "forum_type")
-    op.execute("DELETE FROM forums WHERE club_id IS NULL;")
     op.alter_column("forums", "club_id", existing_type=sa.Uuid(), nullable=False)
 
     for col in ("is_published", "pass_capacity", "pass_price_paise", "is_paid"):
