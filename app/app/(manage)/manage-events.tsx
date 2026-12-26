@@ -35,6 +35,19 @@ export default function ManageEventsScreen() {
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [attendeeSearch, setAttendeeSearch] = useState('');
   const [sheetVersions, setSheetVersions] = useState<{ id: string; version_number: number; created_at: string }[]>([]);
+  const [conflicts, setConflicts] = useState<{ event_id: string; title: string; venue: string; reasons: string[] }[]>([]);
+  const [analytics, setAnalytics] = useState<{
+    total_applications: number;
+    pending_applications: number;
+    confirmed_registrations: number;
+    cancelled_registrations: number;
+    waitlisted_registrations: number;
+    successful_payments: number;
+    amount_collected_paise: number;
+    refunded_count: number;
+    refunded_amount_paise: number;
+    currency: string;
+  } | null>(null);
 
   // Create form
   const [clubId, setClubId] = useState('');
@@ -78,15 +91,17 @@ export default function ManageEventsScreen() {
     setSelectedEventId(evId);
     setError(null);
     try {
-      const [rRows, sRows, vRows] = await Promise.all([
+      const [rRows, sRows, vRows, an] = await Promise.all([
         apiRequest<EventRegistration[]>(`/events/${evId}/registrations`, { token: accessToken }),
         apiRequest<{ id: string; name: string; is_open: boolean }[]>(`/events/${evId}/attendance/sessions`, { token: accessToken }),
         apiRequest<{ id: string; version_number: number; created_at: string }[]>(`/events/${evId}/sheet/versions`, { token: accessToken }),
+        apiRequest<NonNullable<typeof analytics>>(`/events/${evId}/analytics`, { token: accessToken }).catch(() => null),
       ]);
       setRegs(rRows);
       setSessionId(sRows[0]?.id || '');
       setSessionOpen(Boolean(sRows[0]?.is_open));
       setSheetVersions(vRows);
+      setAnalytics(an);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load registration sheet.');
     }
@@ -120,6 +135,7 @@ export default function ManageEventsScreen() {
       setTitle('');
       setTagsText('');
       setExternalRegUrl('');
+      setConflicts([]);
       setFeedback(`Published "${created.title}" onto the Events Ferris Wheel!`);
       await load();
     } catch (err) {
@@ -422,6 +438,34 @@ export default function ManageEventsScreen() {
           variant="secondary"
           onPress={() => setOdEligible((v) => !v)}
         />
+        <DestButton
+          theme="events"
+          title="Check Schedule & Venue Conflicts"
+          variant="secondary"
+          onPress={async () => {
+            if (!accessToken || !clubId) return;
+            setError(null);
+            try {
+              const start = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+              const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+              const res = await apiRequest<{ has_conflicts: boolean; conflicts: typeof conflicts }>(
+                `/events/check-conflicts?club_id=${encodeURIComponent(clubId)}&venue=${encodeURIComponent(venue.trim() || 'TBD')}&start_at=${encodeURIComponent(start.toISOString())}&end_at=${encodeURIComponent(end.toISOString())}`,
+                { token: accessToken }
+              );
+              setConflicts(res.conflicts || []);
+              setFeedback(res.has_conflicts ? `Warning: ${res.conflicts.length} overlapping event(s) found — you may still proceed.` : 'No venue or schedule conflicts detected.');
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Conflict check failed.');
+            }
+          }}
+        />
+        {conflicts.length > 0 ? (
+          <DestBanner
+            theme="events"
+            tone="warning"
+            text={`Conflicts: ${conflicts.map((c) => `${c.title} @ ${c.venue} (${c.reasons.join(', ')})`).join(' · ')}`}
+          />
+        ) : null}
         <DestButton theme="events" title="Publish Event" loading={busy} onPress={() => void createEvent()} />
       </DestPanel>
 
@@ -484,6 +528,17 @@ export default function ManageEventsScreen() {
 
       {selectedEventId ? (
         <DestPanel theme="events">
+          {analytics ? (
+            <View style={[styles.box, { borderColor: t.accent, backgroundColor: t.surfaceAlt }]}>
+              <Text style={{ color: t.accent, fontWeight: '800', fontSize: 13.5 }}>Event Payment & Registration Analytics</Text>
+              <Text style={{ color: t.text, fontSize: 12.5 }}>
+                Total: {analytics.total_applications} · Confirmed: {analytics.confirmed_registrations} · Pending: {analytics.pending_applications} · Cancelled: {analytics.cancelled_registrations} · Waitlist: {analytics.waitlisted_registrations}
+              </Text>
+              <Text style={{ color: t.success, fontSize: 12.5, fontWeight: '700' }}>
+                Paid: {analytics.successful_payments} ({formatPrice(analytics.amount_collected_paise, analytics.currency)}) · Refunds: {analytics.refunded_count} ({formatPrice(analytics.refunded_amount_paise, analytics.currency)})
+              </Text>
+            </View>
+          ) : null}
           <Text style={[styles.title, { color: t.accent }]}>QR Check-In & Sheet ({regs.length})</Text>
           <TextInput
             value={qrInput}

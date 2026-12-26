@@ -22,13 +22,18 @@ interface CalendarEvent {
   start_at: string;
   end_at: string;
   od_eligible: boolean;
+  item_type?: 'event' | 'fest' | 'responsibility';
+  reg_close_at?: string | null;
 }
 
 /** Clock Tower — lavender, soft lilac & midnight blue schedules and bells. */
 export default function CalendarScreen() {
   const { user, accessToken } = useAuth();
+  const isFaculty = user?.role === 'faculty_mgmt';
   const t = useDestination('calendar');
-  const [scope, setScope] = useState<'personal' | 'bookmarked' | 'college'>('personal');
+  const [scope, setScope] = useState<'personal' | 'bookmarked' | 'college' | 'fests' | 'responsibilities'>(
+    isFaculty ? 'college' : 'personal'
+  );
   const [items, setItems] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -68,9 +73,13 @@ export default function CalendarScreen() {
       <DestPanel theme="calendar">
         <DestChipRow
           theme="calendar"
-          options={['personal', 'bookmarked', 'college']}
+          options={
+            isFaculty
+              ? ['college', 'responsibilities', 'fests', 'bookmarked']
+              : ['personal', 'bookmarked', 'college', 'fests', 'responsibilities']
+          }
           value={scope}
-          onSelect={(v) => setScope(v as 'personal' | 'bookmarked' | 'college')}
+          onSelect={(v) => setScope(v as typeof scope)}
         />
       </DestPanel>
       {error ? <DestBanner theme="calendar" tone="error" text={error} /> : null}
@@ -80,10 +89,14 @@ export default function CalendarScreen() {
         <DestPanel theme="calendar">
           <Text style={{ color: t.textMuted, lineHeight: 20 }}>
             {scope === 'personal'
-              ? 'No registered events yet. Switch to Bookmarked or College view.'
+              ? 'No registered events yet. Switch to Bookmarked, Fests, or College view.'
               : scope === 'bookmarked'
               ? 'No bookmarked events yet. Bookmark events from the Ferris Wheel.'
-              : 'No upcoming college events scheduled yet.'}
+              : scope === 'fests'
+              ? 'No college fests scheduled yet.'
+              : scope === 'responsibilities'
+              ? 'No events under clubs you coordinate yet.'
+              : 'No upcoming college events or fests scheduled yet.'}
           </Text>
         </DestPanel>
       ) : (
@@ -94,16 +107,38 @@ export default function CalendarScreen() {
             </Text>
             {events.map((ev) => (
               <Pressable
-                key={ev.id}
-                onPress={() => router.push({ pathname: '/(student)/event/[eventId]', params: { eventId: ev.id } })}
+                key={`${ev.item_type || 'event'}-${ev.id}`}
+                onPress={() => {
+                  if (ev.item_type === 'fest') {
+                    router.push('/(student)/fests');
+                  } else {
+                    router.push({ pathname: '/(student)/event/[eventId]', params: { eventId: ev.id } });
+                  }
+                }}
               >
                 <DestPanel theme="calendar" style={styles.eventCard}>
-                  <View style={[styles.accentBar, { backgroundColor: ev.od_eligible ? t.success : t.accentSecondary }]} />
+                  <View
+                    style={[
+                      styles.accentBar,
+                      {
+                        backgroundColor:
+                          ev.item_type === 'fest'
+                            ? '#F59E0B'
+                            : ev.item_type === 'responsibility'
+                            ? t.accent
+                            : ev.od_eligible
+                            ? t.success
+                            : t.accentSecondary,
+                      },
+                    ]}
+                  />
                   <View style={{ flex: 1, gap: 4 }}>
                     <View style={styles.titleRow}>
                       <Text style={{ color: t.text, fontWeight: '800', fontSize: 15.5, flex: 1 }}>
                         {ev.title}
                       </Text>
+                      {ev.item_type === 'fest' ? <DestBadge theme="calendar" label="Fest" tone="accent" /> : null}
+                      {ev.item_type === 'responsibility' ? <DestBadge theme="calendar" label="Duty" tone="secondary" /> : null}
                       {ev.od_eligible ? <DestBadge theme="calendar" label="OD" tone="success" /> : null}
                     </View>
                     <Text style={{ color: t.accentSecondary, fontSize: 12.5, fontWeight: '600' }}>
@@ -112,6 +147,11 @@ export default function CalendarScreen() {
                     <Text style={{ color: t.textMuted, fontSize: 12 }}>
                       {formatTimestampInCollegeTz(ev.start_at, user?.college?.timezone)}
                     </Text>
+                    {ev.reg_close_at ? (
+                      <Text style={{ color: t.accent, fontSize: 11.5, fontWeight: '700' }}>
+                        Reg deadline: {formatTimestampInCollegeTz(ev.reg_close_at, user?.college?.timezone)}
+                      </Text>
+                    ) : null}
                   </View>
                 </DestPanel>
               </Pressable>

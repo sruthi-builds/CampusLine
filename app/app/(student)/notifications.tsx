@@ -46,6 +46,7 @@ export default function NotificationsScreen() {
   const t = useDestination('notifications');
 
   const [items, setItems] = useState<NotificationRow[]>([]);
+  const [serverUnreadCount, setServerUnreadCount] = useState(0);
   const [prefs, setPrefs] = useState<NotificationPrefs>({
     in_app_enabled: true,
     email_enabled: true,
@@ -101,12 +102,14 @@ export default function NotificationsScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [notes, p] = await Promise.all([
-        apiRequest<NotificationRow[]>('/notifications', { token: accessToken }),
+      const [notes, p, uc] = await Promise.all([
+        apiRequest<NotificationRow[]>('/notifications?limit=100', { token: accessToken }),
         apiRequest<NotificationPrefs>('/notifications/preferences', { token: accessToken }),
+        apiRequest<{ unread_count: number }>('/notifications/unread-count', { token: accessToken }),
       ]);
-      setItems(notes);
+      setItems(Array.isArray(notes) ? notes : []);
       setPrefs(p);
+      setServerUnreadCount(uc.unread_count);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load notifications.');
     } finally {
@@ -118,16 +121,23 @@ export default function NotificationsScreen() {
     void load();
   }, [load]);
 
+  const [readingIds, setReadingIds] = useState<Record<string, boolean>>({});
+
   const markRead = async (id: string) => {
-    if (!accessToken) return;
+    if (!accessToken || readingIds[id]) return;
+    setReadingIds((prev) => ({ ...prev, [id]: true }));
+    setError(null);
     try {
-      const res = await apiRequest<{ id: string; read_at: string }>(`/notifications/${id}/read`, {
-        method: 'POST',
-        token: accessToken,
-      });
+      const res = await apiRequest<{ id: string; read_at: string; unread_count: number }>(
+        `/notifications/${id}/read`,
+        { method: 'POST', token: accessToken }
+      );
       setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read_at: res.read_at } : n)));
+      setServerUnreadCount(res.unread_count);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not mark read.');
+    } finally {
+      setReadingIds((prev) => ({ ...prev, [id]: false }));
     }
   };
 
@@ -136,10 +146,13 @@ export default function NotificationsScreen() {
     setSaving(true);
     setError(null);
     try {
-      const res = await apiRequest<{ marked_read: number }>('/notifications/read-all', {
+      const res = await apiRequest<{ marked_read: number; unread_count: number }>('/notifications/read-all', {
         method: 'POST',
         token: accessToken,
       });
+      const nowIso = new Date().toISOString();
+      setItems((prev) => prev.map((n) => (n.read_at ? n : { ...n, read_at: nowIso })));
+      setServerUnreadCount(res.unread_count ?? 0);
       setFeedback(`Marked ${res.marked_read} notification(s) read.`);
       await load();
     } catch (err) {
@@ -179,7 +192,7 @@ export default function NotificationsScreen() {
     );
   }
 
-  const unreadCount = items.filter((n) => !n.read_at).length;
+  const unreadCount = serverUnreadCount;
 
   return (
     <DestinationScreen
@@ -264,8 +277,19 @@ export default function NotificationsScreen() {
               <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{n.body}</Text>
               <Text style={{ color: t.textMuted, fontSize: 11 }}>
                 {n.category} · {formatTimestampInCollegeTz(n.created_at, user?.college?.timezone)}
-                {n.read_at ? ' · Read' : ' · Tap to mark read'}
+                {n.read_at ? ' · Read' : ''}
               </Text>
+              {!n.read_at ? (
+                <View style={{ marginTop: 4, alignSelf: 'flex-start' }}>
+                  <DestButton
+                    theme="notifications"
+                    title="Mark as Read"
+                    variant="secondary"
+                    loading={Boolean(readingIds[n.id])}
+                    onPress={() => void markRead(n.id)}
+                  />
+                </View>
+              ) : null}
             </Pressable>
           ))
         )}

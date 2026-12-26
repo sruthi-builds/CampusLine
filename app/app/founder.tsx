@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { apiRequest, fetchAuthorizedImageDataUrl } from '@/api/client';
 import {
   DestBadge,
@@ -14,7 +15,19 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { SERIF_FONT } from '@/theme/destinations';
 
-type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'Users' | 'Recovery' | 'Audit Log';
+type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'College Admins' | 'Users' | 'Recovery' | 'Audit Log';
+
+interface CollegeAdminReqItem {
+  id: string;
+  college_id: string;
+  college_name: string;
+  user_id: string;
+  user_name: string;
+  user_email: string;
+  reason: string;
+  status: string;
+  verification_suspended: boolean;
+}
 
 interface IDQueueItem {
   id: string;
@@ -26,15 +39,40 @@ interface IDQueueItem {
   user: { id: string; name: string; email: string; role: string; college_name: string };
 }
 
+interface MessageSnapshot {
+  message_id?: string;
+  sender_user_id?: string;
+  sender_name?: string;
+  body?: string;
+  forum_id?: string | null;
+  dm_thread_id?: string | null;
+  created_at?: string;
+}
+
 interface ReportItem {
   id: string;
+  target_type?: string | null;
   target_name: string | null;
   target_email: string | null;
   reporter_name: string | null;
   reason: string;
   details: string | null;
-  reported_message_snapshot?: string | null;
+  reported_message_snapshot?: MessageSnapshot | string | null;
   status: string;
+  resolution_note?: string | null;
+}
+
+function formatMessageSnapshot(snap: unknown): { sender?: string; body: string; createdAt?: string } | null {
+  if (!snap) return null;
+  if (typeof snap === 'string') return { body: snap };
+  if (typeof snap === 'object') {
+    const obj = snap as Record<string, unknown>;
+    const body = typeof obj.body === 'string' ? obj.body : JSON.stringify(obj);
+    const sender = typeof obj.sender_name === 'string' ? obj.sender_name : undefined;
+    const createdAt = typeof obj.created_at === 'string' ? obj.created_at : undefined;
+    return { sender, body, createdAt };
+  }
+  return { body: String(snap) };
 }
 
 interface DomainItem {
@@ -63,12 +101,15 @@ export default function FounderDashboardScreen() {
   const { user, accessToken } = useAuth();
   const t = useDestination('observatory');
   const [tab, setTab] = useState<Tab>('ID Queue');
+  const [loading, setLoading] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   const [queue, setQueue] = useState<IDQueueItem[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [domains, setDomains] = useState<DomainItem[]>([]);
+  const [collegeAdminReqs, setCollegeAdminReqs] = useState<CollegeAdminReqItem[]>([]);
   const [users, setUsers] = useState<UserRow[]>([]);
   const [audit, setAudit] = useState<AuditResp | null>(null);
 
@@ -87,34 +128,58 @@ export default function FounderDashboardScreen() {
   const [recRemoveFacId, setRecRemoveFacId] = useState('');
   const [recReason, setRecReason] = useState('');
 
+  const loadUnread = useCallback(async () => {
+    if (!accessToken || user?.role !== 'founder') return;
+    try {
+      const resp = await apiRequest<{ unread_count: number }>('/notifications/unread-count', { token: accessToken });
+      setUnreadCount(resp.unread_count);
+    } catch {
+      // keep existing count
+    }
+  }, [accessToken, user?.role]);
+
   const loadTab = useCallback(async () => {
     if (!accessToken || user?.role !== 'founder') return;
+    setLoading(true);
     setError(null);
     try {
       if (tab === 'ID Queue') {
-        setQueue(await apiRequest<IDQueueItem[]>(`/founder/id-queue?status_filter=${idFilter}`, { token: accessToken }));
+        const rows = await apiRequest<IDQueueItem[]>(`/founder/id-queue?status_filter=${idFilter}`, { token: accessToken });
+        setQueue(Array.isArray(rows) ? rows : []);
       } else if (tab === 'Reports') {
-        setReports(await apiRequest<ReportItem[]>(`/founder/reports?status_filter=${reportFilter}`, { token: accessToken }));
+        const rows = await apiRequest<ReportItem[]>(`/founder/reports?status_filter=${reportFilter}`, { token: accessToken });
+        setReports(Array.isArray(rows) ? rows : []);
       } else if (tab === 'Domains') {
-        setDomains(await apiRequest<DomainItem[]>('/founder/domains', { token: accessToken }));
+        const rows = await apiRequest<DomainItem[]>('/founder/domains', { token: accessToken });
+        setDomains(Array.isArray(rows) ? rows : []);
+      } else if (tab === 'College Admins') {
+        const rows = await apiRequest<CollegeAdminReqItem[]>('/founder/college-admin-requests?status_filter=all', { token: accessToken });
+        setCollegeAdminReqs(Array.isArray(rows) ? rows : []);
       } else if (tab === 'Users') {
-        setUsers(
-          await apiRequest<UserRow[]>(
-            `/founder/users?q=${encodeURIComponent(userSearch)}&role=${roleFilter}&status_filter=${userStatusFilter}`,
-            { token: accessToken }
-          )
+        const rows = await apiRequest<UserRow[]>(
+          `/founder/users?q=${encodeURIComponent(userSearch)}&role=${roleFilter}&status_filter=${userStatusFilter}`,
+          { token: accessToken }
         );
+        setUsers(Array.isArray(rows) ? rows : []);
       } else if (tab === 'Audit Log') {
         setAudit(await apiRequest<AuditResp>('/founder/audit-logs?limit=100', { token: accessToken }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load data');
+    } finally {
+      setLoading(false);
     }
   }, [accessToken, idFilter, reportFilter, roleFilter, tab, user?.role, userSearch, userStatusFilter]);
 
   useEffect(() => {
     void loadTab();
   }, [loadTab]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadUnread();
+    }, [loadUnread])
+  );
 
   if (!user || user.role !== 'founder') {
     return (
@@ -232,17 +297,21 @@ export default function FounderDashboardScreen() {
       theme="observatory"
       kicker="Campus Observatory"
       title="Founder Command Desk"
-      subtitle="Platform oversight, encrypted ID verification, safety reports, domains, recovery & audit logs."
-      onRefresh={() => void loadTab()}
+      subtitle={`Platform oversight, encrypted ID verification, safety reports, domains, recovery & audit logs.${unreadCount > 0 ? ` (${unreadCount} unread alerts)` : ''}`}
+      onRefresh={() => {
+        void loadTab();
+        void loadUnread();
+      }}
     >
       <DestChipRow
         theme="observatory"
-        options={['ID Queue', 'Reports', 'Domains', 'Users', 'Recovery', 'Audit Log']}
+        options={['ID Queue', 'Reports', 'Domains', 'College Admins', 'Users', 'Recovery', 'Audit Log']}
         value={tab}
         onSelect={(v) => setTab(v as Tab)}
       />
       {error ? <DestBanner theme="observatory" text={error} tone="error" /> : null}
       {msg ? <DestBanner theme="observatory" text={msg} tone="success" /> : null}
+      {loading ? <ActivityIndicator size="small" color={t.accent} style={{ marginVertical: 10 }} /> : null}
 
       {tab === 'ID Queue' ? (
         <>
@@ -263,14 +332,31 @@ export default function FounderDashboardScreen() {
                   <Text style={{ color: t.text, fontWeight: '800', fontSize: 15, flex: 1 }}>
                     {item.user.name}
                   </Text>
-                  <DestBadge theme="observatory" label={item.user.role} tone="accent" />
+                  <View style={styles.btnRow}>
+                    <DestBadge
+                      theme="observatory"
+                      label={item.status.toUpperCase()}
+                      tone={item.status === 'approved' ? 'success' : item.status === 'rejected' ? 'danger' : 'secondary'}
+                    />
+                    <DestBadge theme="observatory" label={item.user.role} tone="accent" />
+                  </View>
                 </View>
                 <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
                   {item.user.email} · {item.user.college_name} · Advisory: {item.auto_decision}
                 </Text>
-                {item.checks.flags?.length ? (
+                {item.checks?.flags?.length ? (
                   <Text style={{ color: t.accent, fontSize: 12, fontWeight: '700' }}>
                     Flags: {item.checks.flags.join(', ')}
+                  </Text>
+                ) : null}
+                {(item as IDQueueItem & { review_reason?: string | null }).review_reason ? (
+                  <Text style={{ color: item.status === 'rejected' ? t.danger : t.textMuted, fontSize: 12 }}>
+                    Review note: {(item as IDQueueItem & { review_reason?: string | null }).review_reason}
+                  </Text>
+                ) : null}
+                {(item as IDQueueItem & { reviewed_at?: string | null }).reviewed_at ? (
+                  <Text style={{ color: t.textMuted, fontSize: 11.5 }}>
+                    Reviewed at: {(item as IDQueueItem & { reviewed_at?: string | null }).reviewed_at}
                   </Text>
                 ) : null}
                 <View style={styles.btnRow}>
@@ -287,18 +373,37 @@ export default function FounderDashboardScreen() {
                     ) : null}
                   </View>
                 ) : null}
-                <DestInput
-                  theme="observatory"
-                  label="Reason (required for reject / retake)"
-                  value={decisionReason}
-                  onChangeText={setDecisionReason}
-                  placeholder="e.g., Card name illegible"
-                />
-                <View style={styles.btnRow}>
-                  <DestButton theme="observatory" title="Approve" onPress={() => decide(item.id, 'approve')} />
-                  <DestButton theme="observatory" title="Retake" variant="secondary" onPress={() => decide(item.id, 'retake')} />
-                  <DestButton theme="observatory" title="Reject" variant="danger" onPress={() => decide(item.id, 'reject')} />
-                </View>
+                {item.status === 'approved' ? (
+                  <DestBanner theme="observatory" text="Approved — this account is active. No approval action needed." tone="success" />
+                ) : item.status === 'rejected' ? (
+                  <>
+                    <DestInput
+                      theme="observatory"
+                      label="Reason (required to re-open for retake)"
+                      value={decisionReason}
+                      onChangeText={setDecisionReason}
+                      placeholder="e.g., Allow user to resubmit clearer ID"
+                    />
+                    <View style={styles.btnRow}>
+                      <DestButton theme="observatory" title="Allow Retake" variant="secondary" onPress={() => decide(item.id, 'retake')} />
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <DestInput
+                      theme="observatory"
+                      label="Reason (required for reject / retake)"
+                      value={decisionReason}
+                      onChangeText={setDecisionReason}
+                      placeholder="e.g., Card name illegible"
+                    />
+                    <View style={styles.btnRow}>
+                      <DestButton theme="observatory" title="Approve" onPress={() => decide(item.id, 'approve')} />
+                      <DestButton theme="observatory" title="Retake" variant="secondary" onPress={() => decide(item.id, 'retake')} />
+                      <DestButton theme="observatory" title="Reject" variant="danger" onPress={() => decide(item.id, 'reject')} />
+                    </View>
+                  </>
+                )}
               </DestPanel>
             ))
           )}
@@ -318,22 +423,36 @@ export default function FounderDashboardScreen() {
               <Text style={{ color: t.textMuted }}>No account reports.</Text>
             </DestPanel>
           ) : (
-            reports.map((r) => (
+            reports.map((r) => {
+              const snap = formatMessageSnapshot(r.reported_message_snapshot);
+              return (
               <DestPanel key={r.id} theme="observatory">
                 <View style={styles.rowBetween}>
                   <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
-                    {r.target_name || r.target_email || 'Reported Target'}
+                    {r.target_name || r.target_email || (r.target_type ? `Reported ${r.target_type.replace('_', ' ')}` : 'Reported Target')}
                   </Text>
                   <DestBadge theme="observatory" label={r.status} tone={r.status === 'actioned' ? 'danger' : 'secondary'} />
                 </View>
+                {r.reporter_name ? (
+                  <Text style={{ color: t.textMuted, fontSize: 12 }}>Reported by: {r.reporter_name}</Text>
+                ) : null}
                 <Text style={{ color: t.textMuted, fontSize: 13 }}>
-                  Reason: {r.reason}
-                  {r.details ? ` — ${r.details}` : ''}
+                  Reason: {String(r.reason || 'Unspecified')}
+                  {r.details ? ` — ${String(r.details)}` : ''}
                 </Text>
-                {r.reported_message_snapshot ? (
-                  <Text style={{ color: t.accent, fontSize: 12 }}>
-                    Reported snapshot: &quot;{r.reported_message_snapshot}&quot;
-                  </Text>
+                {snap ? (
+                  <View style={[styles.snapBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+                    <Text style={{ color: t.accent, fontSize: 11.5, fontWeight: '800' }}>
+                      Reported Message Snapshot{snap.sender ? ` — ${snap.sender}` : ''}
+                    </Text>
+                    <Text style={{ color: t.text, fontSize: 13 }}>&quot;{snap.body}&quot;</Text>
+                    {snap.createdAt ? (
+                      <Text style={{ color: t.textMuted, fontSize: 11 }}>{snap.createdAt}</Text>
+                    ) : null}
+                  </View>
+                ) : null}
+                {r.resolution_note ? (
+                  <Text style={{ color: t.textMuted, fontSize: 12 }}>Resolution: {r.resolution_note}</Text>
                 ) : null}
                 {r.status === 'open' ? (
                   <View style={styles.btnRow}>
@@ -345,20 +464,25 @@ export default function FounderDashboardScreen() {
                         variant={nextStatus === 'dismissed' ? 'secondary' : nextStatus === 'actioned' ? 'danger' : 'primary'}
                         onPress={async () => {
                           if (!accessToken) return;
-                          await apiRequest(`/founder/reports/${r.id}/resolve`, {
-                            method: 'POST',
-                            token: accessToken,
-                            body: JSON.stringify({ status: nextStatus, resolution_note: `Marked ${nextStatus} by founder` }),
-                          });
-                          setMsg(`Report marked ${nextStatus}.`);
-                          await loadTab();
+                          try {
+                            await apiRequest(`/founder/reports/${r.id}/resolve`, {
+                              method: 'POST',
+                              token: accessToken,
+                              body: JSON.stringify({ status: nextStatus, resolution_note: `Marked ${nextStatus} by founder` }),
+                            });
+                            setMsg(`Report marked ${nextStatus}.`);
+                            await loadTab();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Failed to resolve report');
+                          }
                         }}
                       />
                     ))}
                   </View>
                 ) : null}
               </DestPanel>
-            ))
+              );
+            })
           )}
         </>
       ) : null}
@@ -368,6 +492,11 @@ export default function FounderDashboardScreen() {
           <DestPanel theme="observatory">
             <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT, fontSize: 16 }}>
               Add Approved College Domain
+            </Text>
+            <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
+              Controls which official college email domains are allowed to register on CampusLine.
+              Personal domains (e.g. gmail.com) are blocked. Disabling a domain stops new signups
+              for that domain immediately.
             </Text>
             <DestInput theme="observatory" label="College Name" value={newCollegeName} onChangeText={setNewCollegeName} />
             <DestInput theme="observatory" label="Slug" value={newCollegeSlug} onChangeText={setNewCollegeSlug} autoCapitalize="none" />
@@ -404,6 +533,104 @@ export default function FounderDashboardScreen() {
               />
             </DestPanel>
           ))}
+        </>
+      ) : null}
+
+      {tab === 'College Admins' ? (
+        <>
+          <DestPanel theme="observatory">
+            <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT, fontSize: 16 }}>
+              College Verification Administrators
+            </Text>
+            <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
+              Approve authorized college representatives to configure their own college&apos;s ID
+              rules, domains, and review queue. Founders retain emergency suspension oversight.
+            </Text>
+          </DestPanel>
+          {collegeAdminReqs.length === 0 ? (
+            <DestPanel theme="observatory">
+              <Text style={{ color: t.textMuted }}>No college administrator requests yet.</Text>
+            </DestPanel>
+          ) : (
+            collegeAdminReqs.map((req) => (
+              <DestPanel key={req.id} theme="observatory">
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                    {req.user_name} ({req.college_name})
+                  </Text>
+                  <DestBadge
+                    theme="observatory"
+                    label={req.status.toUpperCase()}
+                    tone={req.status === 'approved' ? 'success' : req.status === 'rejected' ? 'danger' : 'secondary'}
+                  />
+                </View>
+                <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{req.user_email}</Text>
+                {req.reason ? <Text style={{ color: t.text, fontSize: 13 }}>{req.reason}</Text> : null}
+                <View style={styles.btnRow}>
+                  {req.status === 'pending' ? (
+                    <>
+                      <DestButton
+                        theme="observatory"
+                        title="Approve"
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          try {
+                            await apiRequest(`/founder/college-admin-requests/${req.id}/decision`, {
+                              method: 'POST',
+                              token: accessToken,
+                              body: JSON.stringify({ decision: 'approved', review_note: 'Approved by founder' }),
+                            });
+                            setMsg(`Approved ${req.user_name} as college admin.`);
+                            await loadTab();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Approval failed');
+                          }
+                        }}
+                      />
+                      <DestButton
+                        theme="observatory"
+                        title="Reject"
+                        variant="danger"
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          try {
+                            await apiRequest(`/founder/college-admin-requests/${req.id}/decision`, {
+                              method: 'POST',
+                              token: accessToken,
+                              body: JSON.stringify({ decision: 'rejected', review_note: 'Rejected by founder' }),
+                            });
+                            setMsg(`Rejected ${req.user_name}'s request.`);
+                            await loadTab();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Rejection failed');
+                          }
+                        }}
+                      />
+                    </>
+                  ) : null}
+                  <DestButton
+                    theme="observatory"
+                    title={req.verification_suspended ? 'Resume Verification' : 'Suspend Verification'}
+                    variant={req.verification_suspended ? 'secondary' : 'danger'}
+                    onPress={async () => {
+                      if (!accessToken) return;
+                      try {
+                        await apiRequest(`/founder/colleges/${req.college_id}/verification-suspended`, {
+                          method: 'POST',
+                          token: accessToken,
+                          body: JSON.stringify({ suspended: !req.verification_suspended, reason: 'Founder oversight toggle' }),
+                        });
+                        setMsg(`College verification ${!req.verification_suspended ? 'suspended' : 'resumed'}.`);
+                        await loadTab();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Toggle failed');
+                      }
+                    }}
+                  />
+                </View>
+              </DestPanel>
+            ))
+          )}
         </>
       ) : null}
 
@@ -453,8 +680,10 @@ export default function FounderDashboardScreen() {
             Emergency Coordinator Recovery
           </Text>
           <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 19 }}>
-            Uses scoped Stage 2B founder recovery RLS for a single club ID only. Does not grant
-            access to private applications, handovers, or student chats.
+            Uses scoped Stage 2B founder recovery RLS for a single club ID only — for emergencies
+            when a club&apos;s sole faculty coordinator leaves or is unavailable. Requires an audit
+            reason, never permits arbitrary account takeover, and does not grant access to private
+            applications, handovers, or student chats.
           </Text>
           <DestInput theme="observatory" label="Club UUID" value={recClubId} onChangeText={setRecClubId} autoCapitalize="none" placeholder="00000000-0000-..." />
           <DestInput theme="observatory" label="Replacement Active Faculty User UUID" value={recNewFacId} onChangeText={setRecNewFacId} autoCapitalize="none" placeholder="00000000-0000-..." />
@@ -497,4 +726,5 @@ const styles = StyleSheet.create({
   btnRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   img: { width: 150, height: 110, borderRadius: 10, backgroundColor: '#111', borderWidth: 1, borderColor: '#D9B25F' },
+  snapBox: { borderWidth: 1, borderRadius: 10, padding: 10, gap: 4 },
 });

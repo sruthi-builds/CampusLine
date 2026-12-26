@@ -296,6 +296,15 @@ export default function EventDetailScreen() {
             />
           )}
         </DestPanel>
+      ) : user?.role === 'faculty_mgmt' ? (
+        <DestPanel theme="events">
+          <DestBanner
+            theme="events"
+            tone="info"
+            text="Faculty accounts can view event details and analytics, but cannot register or participate as students."
+          />
+          <DestButton theme="events" title="Open Manage Events & Analytics" variant="secondary" onPress={() => router.push('/(manage)/manage-events')} />
+        </DestPanel>
       ) : null}
 
       {ev.is_team_event && user?.role === 'student' ? (

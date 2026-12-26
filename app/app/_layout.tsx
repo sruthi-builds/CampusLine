@@ -28,6 +28,7 @@ function RootNavigator() {
         <Stack.Screen name="status" options={{ title: 'Verification Status' }} />
         <Stack.Screen name="home" options={{ title: 'CampusLine', headerShown: false, headerBackVisible: false }} />
         <Stack.Screen name="founder" options={{ title: 'Founder Dashboard' }} />
+        <Stack.Screen name="college-admin" options={{ title: 'College Verification Admin' }} />
         <Stack.Screen name="payment-return" options={{ title: 'Payment Status' }} />
         <Stack.Screen name="(student)" options={{ headerShown: false }} />
         <Stack.Screen name="(manage)" options={{ headerShown: false }} />

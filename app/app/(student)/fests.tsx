@@ -61,13 +61,28 @@ export default function FestsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Faculty create fest & pass state
+  // Faculty create fest & single-pass state
   const [festName, setFestName] = useState('');
   const [festDesc, setFestDesc] = useState('');
-  const [passName, setPassName] = useState('');
-  const [passPrice, setPassPrice] = useState('0');
-  const [passType, setPassType] = useState<'common' | 'tier' | 'choose_n'>('common');
+  const [festIsPaid, setFestIsPaid] = useState(false);
+  const [festPassPrice, setFestPassPrice] = useState('0');
+  const [festPassCap, setFestPassCap] = useState('300');
   const [linkEventId, setLinkEventId] = useState('');
+  const [analyticsByFest, setAnalyticsByFest] = useState<
+    Record<
+      string,
+      {
+        total_registrations: number;
+        confirmed_passes: number;
+        pending_payments: number;
+        successful_payments: number;
+        amount_received_paise: number;
+        refunded_count: number;
+        refunded_amount_paise: number;
+        transactions: { purchase_id: string; payer_name: string; payer_email: string; status: string; amount_paise: number }[];
+      }
+    >
+  >({});
 
   const isStudent = user?.role === 'student';
   const isFaculty = user?.role === 'faculty_mgmt';
@@ -151,11 +166,17 @@ export default function FestsScreen() {
           start_at: start.toISOString(),
           end_at: end.toISOString(),
           od_per_day: true,
+          is_paid: festIsPaid,
+          pass_price_paise: festIsPaid ? Math.max(100, Math.round((parseFloat(festPassPrice) || 0) * 100)) : 0,
+          pass_capacity: Math.max(1, parseInt(festPassCap, 10) || 300),
+          is_published: true,
         }),
       });
       setFestName('');
       setFestDesc('');
-      setFeedback('College fest created!');
+      setFestIsPaid(false);
+      setFestPassPrice('0');
+      setFeedback('College fest published with single general admission pass!');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create fest.');
@@ -164,28 +185,17 @@ export default function FestsScreen() {
     }
   };
 
-  const createPass = async (festId: string) => {
-    if (!accessToken || !passName.trim() || busy) return;
+  const loadFestAnalytics = async (festId: string) => {
+    if (!accessToken || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await apiRequest(`/fests/${festId}/passes`, {
-        method: 'POST',
+      const data = await apiRequest<(typeof analyticsByFest)[string]>(`/fests/${festId}/analytics`, {
         token: accessToken,
-        body: JSON.stringify({
-          name: passName.trim(),
-          pass_type: passType,
-          max_choices: passType === 'choose_n' ? 3 : null,
-          price_paise: Math.max(0, Math.round((parseFloat(passPrice) || 0) * 100)),
-          capacity: 200,
-        }),
       });
-      setPassName('');
-      setPassPrice('0');
-      setFeedback('Fest pass added.');
-      await load();
+      setAnalyticsByFest((prev) => ({ ...prev, [festId]: data }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create fest pass.');
+      setError(err instanceof Error ? err.message : 'Could not load fest analytics.');
     } finally {
       setBusy(false);
     }
@@ -326,6 +336,45 @@ export default function FestsScreen() {
             placeholderTextColor={t.textMuted}
             style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
           />
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {([false, true] as const).map((paid) => (
+              <Pressable
+                key={String(paid)}
+                onPress={() => setFestIsPaid(paid)}
+                style={[
+                  styles.subPick,
+                  {
+                    flex: 1,
+                    alignItems: 'center',
+                    borderColor: festIsPaid === paid ? t.accent : t.border,
+                    backgroundColor: festIsPaid === paid ? t.accent : 'transparent',
+                  },
+                ]}
+              >
+                <Text style={{ color: festIsPaid === paid ? t.onAccent : t.text, fontWeight: '800', fontSize: 12.5 }}>
+                  {paid ? 'PAID (Single Pass)' : 'FREE (Single Pass)'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {festIsPaid ? (
+            <TextInput
+              value={festPassPrice}
+              onChangeText={setFestPassPrice}
+              placeholder="Pass price (INR)"
+              keyboardType="decimal-pad"
+              placeholderTextColor={t.textMuted}
+              style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+            />
+          ) : null}
+          <TextInput
+            value={festPassCap}
+            onChangeText={setFestPassCap}
+            placeholder="Admission pass capacity"
+            keyboardType="number-pad"
+            placeholderTextColor={t.textMuted}
+            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+          />
           <DestButton theme="fests" title="Publish Fest" loading={busy} onPress={() => void createFest()} />
         </DestPanel>
       ) : null}
@@ -394,49 +443,30 @@ export default function FestsScreen() {
             {isFaculty ? (
               <View style={[styles.box, { borderColor: t.accentSecondary }]}>
                 <Text style={{ color: t.accentSecondary, fontWeight: '800', fontSize: 13 }}>
-                  Manage Fest Passes & Sub-Events
+                  Manage Fest Analytics & Sub-Events
                 </Text>
-                <TextInput
-                  value={passName}
-                  onChangeText={setPassName}
-                  placeholder="Pass name (e.g., Gold Pass)"
-                  placeholderTextColor={t.textMuted}
-                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                <DestButton
+                  theme="fests"
+                  title="Load Payment & Pass Analytics"
+                  variant="secondary"
+                  loading={busy}
+                  onPress={() => void loadFestAnalytics(f.id)}
                 />
-                <TextInput
-                  value={passPrice}
-                  onChangeText={setPassPrice}
-                  placeholder="Price (INR)"
-                  keyboardType="decimal-pad"
-                  placeholderTextColor={t.textMuted}
-                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-                />
-                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                  {(['common', 'tier', 'choose_n'] as const).map((pt) => (
-                    <Pressable
-                      key={pt}
-                      onPress={() => setPassType(pt)}
-                      style={[
-                        styles.subPick,
-                        {
-                          borderColor: passType === pt ? t.accent : t.border,
-                          backgroundColor: passType === pt ? t.accent : 'transparent',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          color: passType === pt ? t.onAccent : t.text,
-                          fontSize: 11.5,
-                          fontWeight: '700',
-                        }}
-                      >
-                        {pt}
+                {analyticsByFest[f.id] ? (
+                  <View style={[styles.box, { borderColor: t.accent, backgroundColor: t.surfaceAlt }]}>
+                    <Text style={{ color: t.text, fontWeight: '700', fontSize: 12.5 }}>
+                      Registrations: {analyticsByFest[f.id].total_registrations} · Confirmed Passes: {analyticsByFest[f.id].confirmed_passes} · Pending: {analyticsByFest[f.id].pending_payments}
+                    </Text>
+                    <Text style={{ color: t.success, fontWeight: '700', fontSize: 12.5 }}>
+                      Successful Payments: {analyticsByFest[f.id].successful_payments} ({formatPrice(analyticsByFest[f.id].amount_received_paise)}) · Refunds: {analyticsByFest[f.id].refunded_count} ({formatPrice(analyticsByFest[f.id].refunded_amount_paise)})
+                    </Text>
+                    {analyticsByFest[f.id].transactions.slice(0, 8).map((tx) => (
+                      <Text key={tx.purchase_id} style={{ color: t.textMuted, fontSize: 11.5 }}>
+                        • {tx.payer_name} ({tx.payer_email}) — {formatPrice(tx.amount_paise)} [{tx.status}]
                       </Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <DestButton theme="fests" title="Add Fest Pass" variant="secondary" loading={busy} onPress={() => void createPass(f.id)} />
+                    ))}
+                  </View>
+                ) : null}
                 <TextInput
                   value={linkEventId}
                   onChangeText={setLinkEventId}
