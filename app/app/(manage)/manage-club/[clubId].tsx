@@ -415,6 +415,37 @@ export default function ManageClubDetailScreen() {
                 }
               />
             ) : null}
+            {h.status === 'pending' && h.to_user_id === user?.id ? (
+              <View style={styles.rowWrap}>
+                <PrimaryButton
+                  title="Accept Handover"
+                  loading={busy}
+                  onPress={() =>
+                    void runAction(async () => {
+                      await apiRequest(`/manage/clubs/${club.id}/handovers/${h.id}/respond`, {
+                        method: 'POST',
+                        token: accessToken || undefined,
+                        body: JSON.stringify({ decision: 'accepted', note: 'Accepted by target coordinator' }),
+                      });
+                    }, 'Handover accepted — you are now a faculty coordinator.')
+                  }
+                />
+                <PrimaryButton
+                  title="Decline"
+                  variant="danger"
+                  loading={busy}
+                  onPress={() =>
+                    void runAction(async () => {
+                      await apiRequest(`/manage/clubs/${club.id}/handovers/${h.id}/respond`, {
+                        method: 'POST',
+                        token: accessToken || undefined,
+                        body: JSON.stringify({ decision: 'declined', note: 'Declined by target faculty' }),
+                      });
+                    }, 'Handover declined.')
+                  }
+                />
+              </View>
+            ) : null}
           </View>
         ))}
 

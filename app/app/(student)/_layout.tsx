@@ -54,6 +54,7 @@ export default function StudentLayout() {
       <Stack.Screen name="profile" options={{ title: 'Student Profile' }} />
       <Stack.Screen name="teammates" options={{ title: 'Teammate Finder' }} />
       <Stack.Screen name="fests" options={{ title: 'College Fests' }} />
+      <Stack.Screen name="notifications" options={{ title: 'Notifications' }} />
     </Stack>
   );
 }

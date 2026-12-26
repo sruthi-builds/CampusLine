@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
@@ -18,6 +18,7 @@ export default function ManageEventsScreen() {
   const [regs, setRegs] = useState<EventRegistration[]>([]);
   const [sessionId, setSessionId] = useState('');
   const [qrInput, setQrInput] = useState('');
+  const [attendeeSearch, setAttendeeSearch] = useState('');
   const [sheetVersions, setSheetVersions] = useState<{ id: string; version_number: number; created_at: string }[]>([]);
 
   // Create form
@@ -141,6 +142,92 @@ export default function ManageEventsScreen() {
     }
   };
 
+  const downloadCsv = async (path: string, filename: string) => {
+    if (!accessToken || busy) return;
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}${path}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const csvText = await res.text();
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+        setFeedback(`Downloaded ${filename}.`);
+      } else {
+        const rowCount = Math.max(0, csvText.trim().split('\n').length - 1);
+        setFeedback(`Export ready (${rowCount} rows). Open ${filename} from web browser to save file.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const manualCheckIn = async (evId: string, registrationId: string, name: string) => {
+    if (!accessToken || busy) return;
+    setBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      let activeSession = sessionId;
+      if (!activeSession) {
+        const s = await apiRequest<{ id: string }>(`/events/${evId}/attendance/sessions`, {
+          method: 'POST',
+          token: accessToken,
+          body: JSON.stringify({ name: 'Main Check-in' }),
+        });
+        activeSession = s.id;
+        setSessionId(s.id);
+      }
+      await apiRequest(`/events/${evId}/attendance/manual`, {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({ session_id: activeSession, registration_id: registrationId }),
+      });
+      setFeedback(`Manually checked in ${name}.`);
+      await loadSheet(evId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Manual check-in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleCancelEvent = async (ev: EventItem) => {
+    if (!accessToken || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/events/${ev.id}`, {
+        method: 'PATCH',
+        token: accessToken,
+        body: JSON.stringify({ is_cancelled: !ev.is_cancelled }),
+      });
+      setFeedback(`${ev.title} marked ${!ev.is_cancelled ? 'cancelled' : 'active'}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update event status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filteredRegs = regs.filter((r) => {
+    const q = attendeeSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (r.user_name || '').toLowerCase().includes(q) || (r.user_email || '').toLowerCase().includes(q);
+  });
+
   if (loading) {
     return (
       <Screen scroll={false}>
@@ -173,11 +260,21 @@ export default function ManageEventsScreen() {
         <Text style={[styles.title, { color: palette.text }]}>College Events ({events.length})</Text>
         {events.map((ev) => (
           <View key={ev.id} style={[styles.box, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
-            <Text style={{ color: palette.text, fontWeight: '800' }}>{ev.title} · {formatPrice(ev.price_paise, ev.currency)}</Text>
+            <Text style={{ color: palette.text, fontWeight: '800' }}>
+              {ev.title} · {formatPrice(ev.price_paise, ev.currency)}{ev.is_cancelled ? ' · CANCELLED' : ''}
+            </Text>
             <Text style={{ color: palette.textMuted, fontSize: 12 }}>
               {ev.seats_taken}/{ev.capacity} taken · {formatTimestampInCollegeTz(ev.start_at, user?.college?.timezone)}
             </Text>
-            <PrimaryButton title="Open Sheet & Check-In" variant="secondary" onPress={() => void loadSheet(ev.id)} />
+            <View style={styles.row}>
+              <PrimaryButton title="Open Sheet & Check-In" variant="secondary" onPress={() => void loadSheet(ev.id)} />
+              <PrimaryButton
+                title={ev.is_cancelled ? 'Re-open' : 'Cancel Event'}
+                variant={ev.is_cancelled ? 'secondary' : 'danger'}
+                loading={busy}
+                onPress={() => void toggleCancelEvent(ev)}
+              />
+            </View>
           </View>
         ))}
       </Card>
@@ -226,16 +323,41 @@ export default function ManageEventsScreen() {
               ))}
             </View>
           ) : null}
-          <Text selectable style={{ color: palette.textMuted, fontSize: 11.5 }}>
-            CSV Export: {API_BASE_URL}/events/{selectedEventId}/registrations/export{'\n'}
-            OD Export: {API_BASE_URL}/events/{selectedEventId}/od/export
-          </Text>
-          {regs.map((r) => (
+          <View style={styles.row}>
+            <PrimaryButton
+              title="Download Reg CSV"
+              variant="secondary"
+              loading={busy}
+              onPress={() => void downloadCsv(`/events/${selectedEventId}/registrations/export`, `event-${selectedEventId}-registrations.csv`)}
+            />
+            <PrimaryButton
+              title="Download OD CSV"
+              variant="secondary"
+              loading={busy}
+              onPress={() => void downloadCsv(`/events/${selectedEventId}/od/export`, `event-${selectedEventId}-od.csv`)}
+            />
+          </View>
+          <TextInput
+            value={attendeeSearch}
+            onChangeText={setAttendeeSearch}
+            placeholder="Search attendee name or email"
+            placeholderTextColor={palette.textMuted}
+            style={[styles.input, { backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+          />
+          {filteredRegs.map((r) => (
             <View key={r.id} style={[styles.box, { borderColor: palette.border, backgroundColor: palette.surfaceAlt }]}>
               <Text style={{ color: palette.text, fontWeight: '700' }}>
                 {r.user_name || r.user_email} · {r.status}{r.od_marked ? ' · OD ✓' : ''}
               </Text>
               <Text style={{ color: palette.textMuted, fontSize: 12 }}>{r.user_email} · {formatPrice(r.amount_paise)}</Text>
+              {r.status === 'confirmed' ? (
+                <PrimaryButton
+                  title="Manual Check-In"
+                  variant="secondary"
+                  loading={busy}
+                  onPress={() => void manualCheckIn(selectedEventId, r.id, r.user_name || r.user_email || 'attendee')}
+                />
+              ) : null}
             </View>
           ))}
         </Card>

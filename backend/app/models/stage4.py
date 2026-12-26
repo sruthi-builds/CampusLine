@@ -253,3 +253,16 @@ class FestPassPurchase(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     selected_event_ids_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class NotificationPreference(Base):
+    __tablename__ = "notification_preferences"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    college_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), index=True)
+    in_app_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    email_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    event_reminders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    club_updates_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    forum_mentions_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
