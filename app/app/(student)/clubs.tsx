@@ -330,6 +330,7 @@ export default function ClubsTicketCounterScreen() {
                       <TicketBunch
                         club={club}
                         index={idx}
+                        joiningMode={club.joining_mode}
                         onSelect={handleSelectClub}
                         onToggleFollow={handleToggleFollow}
                         followBusy={followBusyId === club.id}
@@ -480,6 +481,7 @@ export default function ClubsTicketCounterScreen() {
       <TicketHandoverOverlay
         club={handoverClub}
         isFaculty={isFaculty}
+        joiningMode={handoverClub?.joining_mode ?? 'application'}
         onComplete={handleHandoverComplete}
         onCancel={() => setHandoverClub(null)}
       />

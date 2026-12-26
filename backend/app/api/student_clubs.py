@@ -22,11 +22,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_college_member, require_student
-from app.core.database import get_db
+from app.core.database import (
+    configure_mutation_timeouts,
+    get_db,
+    handle_pg_concurrency_error,
+)
 from app.models.stage1 import User
 from app.models.stage2 import Club, ClubApplication, ClubFollow, ClubRole, ClubVisit
 from app.schemas.stage2 import (
@@ -750,6 +754,139 @@ def unfollow_club(
 
 
 @router.post(
+    "/{club_id}/join",
+    response_model=ClubRoleOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def join_open_club(
+    club_id: UUID,
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """Directly join an active club configured with `joining_mode='open'`.
+
+    Follows the canonical lock order: `clubs` -> `club_applications` -> `club_roles`.
+    """
+    college_id = user.college_id
+    assert college_id is not None
+
+    try:
+        configure_mutation_timeouts(db)
+        club = (
+            db.query(Club)
+            .filter(Club.id == club_id, Club.college_id == college_id)
+            .with_for_update()
+            .first()
+        )
+        if club is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Club not found",
+            )
+        if not club.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This club is currently inactive and not accepting new members.",
+            )
+        if club.joining_mode != "open":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This club requires a membership application to join.",
+            )
+
+        # Lock any legacy pending applications before touching `club_roles` (canonical order).
+        pending_apps = (
+            db.query(ClubApplication)
+            .filter(
+                ClubApplication.college_id == club.college_id,
+                ClubApplication.club_id == club.id,
+                ClubApplication.user_id == user.id,
+                ClubApplication.status == "pending",
+            )
+            .order_by(ClubApplication.id.asc())
+            .with_for_update()
+            .all()
+        )
+
+        existing_role = (
+            db.query(ClubRole.id)
+            .filter(
+                ClubRole.college_id == club.college_id,
+                ClubRole.club_id == club.id,
+                ClubRole.user_id == user.id,
+                ClubRole.role.in_(("member", "student_coordinator")),
+                ClubRole.removed_at.is_(None),
+            )
+            .with_for_update()
+            .first()
+        )
+        if existing_role is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are already an active member of this club.",
+            )
+
+        now = datetime.now(UTC)
+        for pending in pending_apps:
+            pending.status = "withdrawn"
+            pending.reviewed_at = now
+            pending.review_note = "Automatically closed after direct open join."
+
+        role_row = ClubRole(
+            college_id=club.college_id,
+            club_id=club.id,
+            user_id=user.id,
+            role="member",
+            permissions_json={},
+            appointed_by_user_id=user.id,
+        )
+        try:
+            with db.begin_nested():
+                db.add(role_row)
+                db.flush()
+        except IntegrityError:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are already an active member of this club.",
+            ) from None
+
+        write_audit(
+            db,
+            action="club.joined_open",
+            entity_type="club_role",
+            entity_id=role_row.id,
+            actor_user_id=user.id,
+            college_id=club.college_id,
+            metadata={
+                "club_id": str(club.id),
+                "closed_pending_applications": len(pending_apps),
+            },
+        )
+        # Serialize BEFORE commit so SET LOCAL RLS GUCs remain active under FORCE RLS.
+        response = ClubRoleOut(
+            id=role_row.id,
+            college_id=role_row.college_id,
+            club_id=role_row.club_id,
+            club_name=club.name,
+            user_id=role_row.user_id,
+            user_name=user.name,
+            user_email=user.email,
+            user_role=user.role,
+            role=role_row.role,  # type: ignore[arg-type]
+            custom_title=role_row.custom_title,
+            permissions_json=role_row.permissions_json or {},
+            created_at=role_row.created_at,
+            removed_at=role_row.removed_at,
+            removal_reason=role_row.removal_reason,
+        )
+        db.commit()
+        return response
+    except OperationalError as exc:
+        handle_pg_concurrency_error(db, exc)
+        raise
+
+
+@router.post(
     "/{club_id}/applications",
     response_model=ClubApplicationOut,
     status_code=status.HTTP_201_CREATED,
@@ -761,83 +898,107 @@ def submit_club_application(
     db: Session = Depends(get_db),
 ):
     """Submit a membership application validated against the club's current form."""
-    club = get_club_in_college(db, club_id, user)
+    college_id = user.college_id
+    assert college_id is not None
 
-    if not club.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This club is currently inactive and not accepting applications.",
-        )
-
-    existing_member_role = (
-        db.query(ClubRole.id)
-        .filter(
-            ClubRole.college_id == club.college_id,
-            ClubRole.club_id == club.id,
-            ClubRole.user_id == user.id,
-            ClubRole.role.in_(("member", "student_coordinator")),
-            ClubRole.removed_at.is_(None),
-        )
-        .first()
-    )
-    if existing_member_role is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You are already an active member of this club.",
-        )
-
-    existing_pending = (
-        db.query(ClubApplication.id)
-        .filter(
-            ClubApplication.college_id == club.college_id,
-            ClubApplication.club_id == club.id,
-            ClubApplication.user_id == user.id,
-            ClubApplication.status == "pending",
-        )
-        .first()
-    )
-    if existing_pending is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You already have a pending application for this club.",
-        )
-
-    sanitized_answers = _validate_answers_against_form(
-        club.application_form_json or [],
-        body.answers_json,
-    )
-
-    app_row = ClubApplication(
-        college_id=club.college_id,
-        club_id=club.id,
-        user_id=user.id,
-        answers_json=sanitized_answers,
-        status="pending",
-    )
     try:
-        with db.begin_nested():
-            db.add(app_row)
-            db.flush()
-    except IntegrityError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You already have a pending application for this club.",
-        ) from None
+        configure_mutation_timeouts(db)
+        club = (
+            db.query(Club)
+            .filter(Club.id == club_id, Club.college_id == college_id)
+            .with_for_update()
+            .first()
+        )
+        if club is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Club not found",
+            )
 
-    write_audit(
-        db,
-        action="club.application_submitted",
-        entity_type="club_application",
-        entity_id=app_row.id,
-        actor_user_id=user.id,
-        college_id=club.college_id,
-        metadata={"club_id": str(club.id)},
-    )
-    # Serialize BEFORE commit: SET LOCAL RLS GUCs clear on commit, so post-commit db.refresh()
-    # would fail under FORCE ROW LEVEL SECURITY for the restricted `campusline_app` role.
-    response = _serialize_application(app_row, club_name=club.name, applicant=user)
-    db.commit()
-    return response
+        if not club.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This club is currently inactive and not accepting applications.",
+            )
+
+        if club.joining_mode == "open":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This club uses open joining. Use the Join action instead of submitting an application.",
+            )
+
+        existing_member_role = (
+            db.query(ClubRole.id)
+            .filter(
+                ClubRole.college_id == club.college_id,
+                ClubRole.club_id == club.id,
+                ClubRole.user_id == user.id,
+                ClubRole.role.in_(("member", "student_coordinator")),
+                ClubRole.removed_at.is_(None),
+            )
+            .first()
+        )
+        if existing_member_role is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are already an active member of this club.",
+            )
+
+        existing_pending = (
+            db.query(ClubApplication.id)
+            .filter(
+                ClubApplication.college_id == club.college_id,
+                ClubApplication.club_id == club.id,
+                ClubApplication.user_id == user.id,
+                ClubApplication.status == "pending",
+            )
+            .first()
+        )
+        if existing_pending is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You already have a pending application for this club.",
+            )
+
+        sanitized_answers = _validate_answers_against_form(
+            club.application_form_json or [],
+            body.answers_json,
+        )
+
+        app_row = ClubApplication(
+            college_id=club.college_id,
+            club_id=club.id,
+            user_id=user.id,
+            answers_json=sanitized_answers,
+            status="pending",
+        )
+        try:
+            with db.begin_nested():
+                db.add(app_row)
+                db.flush()
+        except IntegrityError:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You already have a pending application for this club.",
+            ) from None
+
+        write_audit(
+            db,
+            action="club.application_submitted",
+            entity_type="club_application",
+            entity_id=app_row.id,
+            actor_user_id=user.id,
+            college_id=club.college_id,
+            metadata={"club_id": str(club.id)},
+        )
+        # Serialize BEFORE commit: SET LOCAL RLS GUCs clear on commit, so post-commit db.refresh()
+        # would fail under FORCE ROW LEVEL SECURITY for the restricted `campusline_app` role.
+        response = _serialize_application(app_row, club_name=club.name, applicant=user)
+        db.commit()
+        return response
+    except OperationalError as exc:
+        handle_pg_concurrency_error(db, exc)
+        raise
 
 
 @router.delete("/{club_id}/applications/{app_id}", response_model=ClubApplicationOut)

@@ -22,7 +22,7 @@ import {
 } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-import type { ClubApplication, ClubDetail } from '@/types/clubs';
+import type { ClubApplication, ClubDetail, ClubRole } from '@/types/clubs';
 
 export default function ClubDetailScreen() {
   const { clubId, visitRecorded } = useLocalSearchParams<{ clubId: string; visitRecorded?: string }>();
@@ -34,6 +34,7 @@ export default function ClubDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
+  const [joining, setJoining] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -97,6 +98,34 @@ export default function ClubDetailScreen() {
       setError(err instanceof Error ? err.message : 'Failed to update follow status.');
     } finally {
       setFollowBusy(false);
+    }
+  };
+
+  const joinOpenClub = async () => {
+    if (!accessToken || !club || joining) return;
+    setJoining(true);
+    setFormError(null);
+    setFeedback(null);
+    try {
+      await apiRequest<ClubRole>(`/clubs/${club.id}/join`, {
+        method: 'POST',
+        token: accessToken,
+      });
+      setClub((prev) =>
+        prev
+          ? {
+              ...prev,
+              my_roles: prev.my_roles.includes('member') ? prev.my_roles : [...prev.my_roles, 'member'],
+              member_count: prev.my_roles.length === 0 ? prev.member_count + 1 : prev.member_count,
+              my_pending_application_id: null,
+            }
+          : prev
+      );
+      setFeedback('You have joined this club as an official member!');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to join this club right now.');
+    } finally {
+      setJoining(false);
     }
   };
 
@@ -224,6 +253,26 @@ export default function ClubDetailScreen() {
                 {club.category.toUpperCase()}
               </Text>
             </View>
+            <View
+              style={[
+                styles.pill,
+                {
+                  backgroundColor:
+                    club.joining_mode === 'open' ? `${palette.success}1F` : `${palette.primary}1A`,
+                  borderColor: club.joining_mode === 'open' ? palette.success : palette.primary,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: club.joining_mode === 'open' ? palette.success : palette.primary,
+                  fontSize: 10.5,
+                  fontWeight: '800',
+                }}
+              >
+                {club.joining_mode === 'open' ? 'OPEN JOIN' : 'APPLY'}
+              </Text>
+            </View>
             {!club.is_active ? (
               <View style={[styles.pill, { backgroundColor: `${palette.danger}1F`, borderColor: palette.danger }]}>
                 <Text style={{ color: palette.danger, fontSize: 10.5, fontWeight: '800' }}>INACTIVE</Text>
@@ -307,6 +356,46 @@ export default function ClubDetailScreen() {
               tone="success"
               text="You are already an active official member of this club."
             />
+          ) : !club.is_active ? (
+            club.my_pending_application_id ? (
+              <View style={{ gap: 10 }}>
+                <Banner
+                  tone="warning"
+                  text="This club is inactive. You can still withdraw your pending application."
+                />
+                <PrimaryButton
+                  title="Withdraw Application"
+                  variant="danger"
+                  loading={withdrawing}
+                  onPress={confirmWithdraw}
+                />
+              </View>
+            ) : (
+              <Banner
+                tone="warning"
+                text="Membership is closed while this club is inactive."
+              />
+            )
+          ) : club.joining_mode === 'open' ? (
+            <View style={{ gap: 10 }}>
+              <Text style={{ color: palette.textMuted, fontSize: 13.5, lineHeight: 20 }}>
+                This club uses open joining. Join directly below to become an official member
+                (following alone does not grant membership).
+              </Text>
+              <PrimaryButton
+                title="Join Club"
+                loading={joining}
+                onPress={() => void joinOpenClub()}
+              />
+              {club.my_pending_application_id ? (
+                <PrimaryButton
+                  title="Withdraw Earlier Pending Application"
+                  variant="secondary"
+                  loading={withdrawing}
+                  onPress={confirmWithdraw}
+                />
+              ) : null}
+            </View>
           ) : club.my_pending_application_id ? (
             <View style={{ gap: 10 }}>
               <Banner
@@ -325,11 +414,6 @@ export default function ClubDetailScreen() {
                 onPress={() => router.push('/(student)/my-applications')}
               />
             </View>
-          ) : !club.is_active ? (
-            <Banner
-              tone="warning"
-              text="Applications are closed while this club is inactive."
-            />
           ) : parsedForm.error ? (
             <Banner tone="error" text={parsedForm.error} />
           ) : (
