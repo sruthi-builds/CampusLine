@@ -95,6 +95,50 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
     return count
 
 
+def release_expired_reservations_and_waitlist(db: Session, *, as_of: datetime | None = None) -> int:
+    """Release expired pending_payment holds and expired waitlist offers, promoting the next student."""
+    from app.api.events import promote_next_waitlisted
+    from app.models.stage3 import Event, EventRegistration, PaymentOrder, WaitlistOffer
+
+    if not inspect(db.get_bind()).has_table("event_registrations"):
+        return 0
+
+    now = as_of or datetime.now(UTC)
+    set_rls_context(db, is_system=True)
+    released = 0
+
+    expired_regs = (
+        db.query(EventRegistration)
+        .filter(
+            EventRegistration.status.in_(("pending_payment", "waitlist_offered")),
+            EventRegistration.reservation_expires_at.is_not(None),
+            EventRegistration.reservation_expires_at <= now,
+        )
+        .all()
+    )
+    for reg in expired_regs:
+        ev = db.query(Event).filter(Event.id == reg.event_id).with_for_update().first()
+        if ev is None:
+            continue
+        if reg.status == "pending_payment":
+            db.query(PaymentOrder).filter(
+                PaymentOrder.registration_id == reg.id, PaymentOrder.status == "created"
+            ).update({"status": "expired"})
+        elif reg.status == "waitlist_offered":
+            db.query(WaitlistOffer).filter(
+                WaitlistOffer.registration_id == reg.id, WaitlistOffer.status == "offered"
+            ).update({"status": "expired", "responded_at": now})
+        reg.status = "expired"
+        reg.reservation_expires_at = None
+        db.flush()
+        promote_next_waitlisted(db, ev, now)
+        released += 1
+
+    if released > 0:
+        db.commit()
+    return released
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="CampusLine background job worker")
     parser.add_argument("--once", action="store_true", help="Run one sweep and exit")
@@ -108,6 +152,9 @@ def main() -> None:
             disabled = run_graduation_sweep(db)
             if disabled:
                 print(f"[{datetime.now(UTC).isoformat()}] Disabled {disabled} graduated student(s).")
+            released = release_expired_reservations_and_waitlist(db)
+            if released:
+                print(f"[{datetime.now(UTC).isoformat()}] Released {released} expired reservation(s).")
         if args.once:
             break
         time.sleep(settings.worker_poll_seconds)

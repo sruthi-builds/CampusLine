@@ -43,6 +43,9 @@ export default function StudentLayout() {
       <Stack.Screen name="my-memberships" options={{ title: 'My Memberships' }} />
       <Stack.Screen name="my-applications" options={{ title: 'My Applications' }} />
       <Stack.Screen name="coordinator/[clubId]" options={{ title: 'Coordinator Desk' }} />
+      <Stack.Screen name="events" options={{ title: 'Events Wheel' }} />
+      <Stack.Screen name="event/[eventId]" options={{ title: 'Event Details' }} />
+      <Stack.Screen name="wallet" options={{ title: 'Ticket Wallet' }} />
     </Stack>
   );
 }
