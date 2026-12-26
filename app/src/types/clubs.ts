@@ -6,6 +6,8 @@ export type ClubRoleName =
   | 'student_coordinator'
   | 'member';
 
+export type ClubJoiningMode = 'open' | 'application';
+
 export type AppointableClubRole =
   | 'faculty_coordinator'
   | 'advisor'
@@ -35,6 +37,7 @@ export interface ClubSummary {
   logo_file_id: string | null;
   payments_disabled: boolean;
   is_active: boolean;
+  joining_mode: ClubJoiningMode;
   follower_count: number;
   member_count: number;
   is_following: boolean;

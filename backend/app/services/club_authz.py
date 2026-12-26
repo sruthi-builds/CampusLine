@@ -25,7 +25,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.database import temporary_system_rls_context
+from app.core.database import temporary_founder_recovery_rls_context
 from app.models.stage1 import User
 from app.models.stage2 import Club, ClubRole
 
@@ -35,6 +35,7 @@ class ClubCapability(StrEnum):
 
     VIEW_PRIVATE = "view_private"
     REVIEW_APPLICATIONS = "review_applications"
+    MANAGE_APPLICATION_FORMS = "manage_application_forms"
     EDIT_CLUB = "edit_club"
     MANAGE_STUDENT_COORDS = "manage_student_coords"
     MANAGE_FACULTY_ROLES = "manage_faculty_roles"
@@ -52,6 +53,7 @@ ROLE_CAPABILITIES: dict[str, frozenset[ClubCapability]] = {
         {
             ClubCapability.VIEW_PRIVATE,
             ClubCapability.REVIEW_APPLICATIONS,
+            ClubCapability.MANAGE_APPLICATION_FORMS,
             ClubCapability.MANAGE_EVENTS,
             ClubCapability.MANAGE_FORUMS,
             ClubCapability.SCAN_QR,
@@ -138,7 +140,9 @@ def get_club_for_founder_recovery(db: Session, club_id: UUID, founder: User) -> 
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Active founder access required for recovery operation.",
         )
-    with temporary_system_rls_context(db):
+    with temporary_founder_recovery_rls_context(
+        db, founder_user_id=founder.id, club_id=club_id
+    ):
         club = db.query(Club).filter(Club.id == club_id).first()
     if club is None:
         raise HTTPException(
