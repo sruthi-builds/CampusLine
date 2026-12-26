@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     graduation_cutoff_day: int = 30
     worker_poll_seconds: int = 60
 
+    # Stage 3: QR ticket signing & Razorpay test-mode payments
+    qr_signing_secret: str = ""
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    payment_hold_minutes: int = 10
+    waitlist_offer_minutes: int = 30
+
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
         if self.app_env.strip().lower() == "production":

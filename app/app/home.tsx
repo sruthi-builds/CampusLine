@@ -106,17 +106,34 @@ export default function HomeScreen() {
 
       {user.role !== 'founder' && user.status === 'active' ? (
         <Card>
-          <Text style={[styles.subTitle, { color: palette.text }]}>Clubs Workspace</Text>
+          <Text style={[styles.subTitle, { color: palette.text }]}>CampusLine Hub</Text>
           <PrimaryButton
-            title="Explore Clubs"
+            title="Explore Clubs Counter"
             onPress={() => router.push('/(student)/clubs')}
           />
+          <PrimaryButton
+            title="Events Ferris Wheel"
+            variant="secondary"
+            onPress={() => router.push('/(student)/events')}
+          />
+          <PrimaryButton
+            title="Ticket Wallet & QR Passes"
+            variant="secondary"
+            onPress={() => router.push('/(student)/wallet')}
+          />
           {user.role === 'faculty_mgmt' ? (
-            <PrimaryButton
-              title="Manage Clubs & Handovers"
-              variant="secondary"
-              onPress={() => router.push('/(manage)/manage-clubs')}
-            />
+            <>
+              <PrimaryButton
+                title="Manage Clubs & Handovers"
+                variant="secondary"
+                onPress={() => router.push('/(manage)/manage-clubs')}
+              />
+              <PrimaryButton
+                title="Manage Events & QR Check-In"
+                variant="secondary"
+                onPress={() => router.push('/(manage)/manage-events')}
+              />
+            </>
           ) : null}
         </Card>
       ) : null}
@@ -183,7 +200,7 @@ export default function HomeScreen() {
 
       <Banner
         tone="info"
-        text="Stage 1 active: Accounts, Email Verification, Encrypted Live ID Check, Safety Reports, RLS, and Founder Dashboard are live. Clubs, Events/Ferris Wheel, Payments, Wallet, Forums, Teammate Finder, Calendar & Fests are scheduled for Stages 2–8."
+        text="Live modules: Accounts & ID Verification, Clubs Counter & Governance, Open Join & Applications, Student Coordinator Desk, Events Ferris Wheel, Razorpay Test Payments, Waitlists, Wallet & Signed QR Attendance/OD."
       />
 
       <PrimaryButton
