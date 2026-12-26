@@ -21,6 +21,37 @@ from app.core.config import get_settings
 RAZORPAY_API_BASE = "https://api.razorpay.com/v1"
 
 
+class RazorpayProviderError(RuntimeError):
+    """Safe upstream error for Razorpay API failures/timeouts without leaking sensitive details."""
+
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _handle_http_error(exc: httpx.HTTPError, operation: str) -> RazorpayProviderError:
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError)):
+        return RazorpayProviderError(
+            f"Payment provider is temporarily unavailable during {operation}. Please try again.",
+            status_code=503,
+        )
+    if isinstance(exc, httpx.HTTPStatusError):
+        upstream_status = exc.response.status_code if exc.response is not None else 0
+        if upstream_status >= 500:
+            return RazorpayProviderError(
+                f"Payment provider is temporarily unavailable during {operation}. Please try again.",
+                status_code=503,
+            )
+        return RazorpayProviderError(
+            f"Payment provider could not complete {operation}. Please try again later.",
+            status_code=502,
+        )
+    return RazorpayProviderError(
+        f"Payment provider communication failed during {operation}. Please try again.",
+        status_code=502,
+    )
+
+
 def has_live_or_test_credentials() -> bool:
     s = get_settings()
     return bool(
@@ -71,20 +102,28 @@ def create_razorpay_order(
             "receipt": receipt[:40],
             "notes": notes or {},
         }
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"{RAZORPAY_API_BASE}/orders",
-                auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return {
-                "provider": "razorpay_test" if s.razorpay_key_id.startswith("rzp_test_") else "razorpay_live",
-                "provider_order_id": data["id"],
-                "razorpay_key_id": s.razorpay_key_id.strip(),
-                "is_mock": False,
-            }
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"{RAZORPAY_API_BASE}/orders",
+                    auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
+                    json=payload,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as exc:
+            raise _handle_http_error(exc, "order creation") from None
+        except ValueError:
+            raise RazorpayProviderError("Payment provider returned an invalid response during order creation.", status_code=502) from None
+        order_id = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise RazorpayProviderError("Payment provider returned an incomplete order response.", status_code=502)
+        return {
+            "provider": "razorpay_test" if s.razorpay_key_id.startswith("rzp_test_") else "razorpay_live",
+            "provider_order_id": order_id,
+            "razorpay_key_id": s.razorpay_key_id.strip(),
+            "is_mock": False,
+        }
 
     if s.app_env.strip().lower() == "production":
         raise RuntimeError("Razorpay credentials are not configured in production.")
@@ -123,15 +162,24 @@ def create_razorpay_payment_link(
         "callback_url": callback_url,
         "callback_method": "get",
     }
-    with httpx.Client(timeout=15.0) as client:
-        resp = client.post(
-            f"{RAZORPAY_API_BASE}/payment_links",
-            auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
-            json=payload,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return {"id": data["id"], "short_url": data.get("short_url") or data.get("url"), "status": data.get("status")}
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                f"{RAZORPAY_API_BASE}/payment_links",
+                auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        raise _handle_http_error(exc, "payment link creation") from None
+    except ValueError:
+        raise RazorpayProviderError("Payment provider returned an invalid response during payment link creation.", status_code=502) from None
+    link_id = data.get("id") if isinstance(data, dict) else None
+    short_url = (data.get("short_url") or data.get("url")) if isinstance(data, dict) else None
+    if not isinstance(link_id, str) or not link_id.strip() or not isinstance(short_url, str) or not short_url.strip():
+        raise RazorpayProviderError("Payment provider returned an incomplete payment link response.", status_code=502)
+    return {"id": link_id, "short_url": short_url, "status": data.get("status")}
 
 
 def create_razorpay_refund(
@@ -141,17 +189,28 @@ def create_razorpay_refund(
     notes: dict[str, str] | None = None,
 ) -> dict:
     """Issue a refund through Razorpay REST API when configured, or honest dev mock ID in local dev."""
+    pid = (payment_id or "").strip()
+    if not pid:
+        raise ValueError("Refund unavailable: missing provider payment reference.")
     s = get_settings()
-    if has_live_or_test_credentials() and not payment_id.startswith(("pay_test_", "pay_demo_")):
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"{RAZORPAY_API_BASE}/payments/{payment_id}/refund",
-                auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
-                json={"amount": amount_paise, "notes": notes or {}},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return {"refund_id": data["id"], "status": data.get("status", "processed"), "is_mock": False}
+    if has_live_or_test_credentials() and not pid.startswith(("pay_test_", "pay_demo_")):
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"{RAZORPAY_API_BASE}/payments/{pid}/refund",
+                    auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
+                    json={"amount": amount_paise, "notes": notes or {}},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as exc:
+            raise _handle_http_error(exc, "refund processing") from None
+        except ValueError:
+            raise RazorpayProviderError("Payment provider returned an invalid response during refund processing.", status_code=502) from None
+        refund_id = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(refund_id, str) or not refund_id.strip():
+            raise RazorpayProviderError("Payment provider returned an incomplete refund response.", status_code=502)
+        return {"refund_id": refund_id, "status": data.get("status", "processed"), "is_mock": False}
 
     if s.app_env.strip().lower() == "production":
         raise RuntimeError("Real Razorpay refund credentials required in production.")

@@ -63,7 +63,11 @@ from app.services.club_authz import (
     require_club_read_private,
 )
 from app.services.qr_signing import sign_ticket_payload, verify_ticket_payload
-from app.services.razorpay_service import create_razorpay_order, create_razorpay_refund
+from app.services.razorpay_service import (
+    RazorpayProviderError,
+    create_razorpay_order,
+    create_razorpay_refund,
+)
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -779,6 +783,8 @@ def register_for_event(
                     receipt=f"ev_{reg.id.hex[:16]}",
                     notes={"event_id": str(ev.id), "registration_id": str(reg.id)},
                 )
+            except RazorpayProviderError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
             except RuntimeError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from None
             order = PaymentOrder(
@@ -849,12 +855,22 @@ def cancel_registration(
         within_refund_window = ev.refund_allowed and (ev_start - now >= timedelta(hours=ev.refund_cutoff_hours))
 
         if paid_order is not None and within_refund_window:
+            payment_id = (paid_order.provider_payment_id or "").strip()
+            if not payment_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Refund unavailable: missing payment reference. Please contact support.",
+                )
             try:
                 rfnd = create_razorpay_refund(
-                    payment_id=paid_order.provider_payment_id or "",
+                    payment_id=payment_id,
                     amount_paise=paid_order.amount_paise,
                     notes={"registration_id": str(reg.id)},
                 )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            except RazorpayProviderError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
             except RuntimeError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from None
             reg.status = "refunded"
@@ -948,6 +964,8 @@ def accept_waitlist_offer(
                     receipt=f"wl_{reg.id.hex[:16]}",
                     notes={"event_id": str(ev.id), "registration_id": str(reg.id)},
                 )
+            except RazorpayProviderError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
             except RuntimeError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from None
             order = PaymentOrder(

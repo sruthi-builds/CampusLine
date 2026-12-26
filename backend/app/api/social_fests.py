@@ -31,7 +31,11 @@ from app.models.stage4 import (
     TeammateRequest,
 )
 from app.services.audit import write_audit
-from app.services.razorpay_service import create_razorpay_order, create_razorpay_refund
+from app.services.razorpay_service import (
+    RazorpayProviderError,
+    create_razorpay_order,
+    create_razorpay_refund,
+)
 
 router = APIRouter(tags=["social-fests-profile"])
 
@@ -547,6 +551,8 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
                 receipt=f"fp_{p.id.hex[:16]}",
                 notes={"fest_pass_id": str(p.id), "user_id": str(user.id)},
             )
+        except RazorpayProviderError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from None
         purch_status = "pending_payment"
@@ -610,9 +616,23 @@ def cancel_fest_pass_purchase(purchase_id: UUID, user: User = Depends(require_st
     if purch.status in ("cancelled", "refunded", "expired"):
         raise HTTPException(status_code=409, detail=f"Purchase is already {purch.status}.")
     now = datetime.now(UTC)
-    if purch.status == "confirmed" and purch.amount_paise > 0 and purch.provider_payment_id:
+    if purch.status == "confirmed" and purch.amount_paise > 0:
+        payment_id = (purch.provider_payment_id or "").strip()
+        if not payment_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Refund unavailable: missing payment reference. Please contact support.",
+            )
         try:
-            rfnd = create_razorpay_refund(payment_id=purch.provider_payment_id, amount_paise=purch.amount_paise, notes={"purchase_id": str(purch.id)})
+            rfnd = create_razorpay_refund(
+                payment_id=payment_id,
+                amount_paise=purch.amount_paise,
+                notes={"purchase_id": str(purch.id)},
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except RazorpayProviderError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from None
         purch.status = "refunded"

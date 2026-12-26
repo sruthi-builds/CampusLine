@@ -462,3 +462,226 @@ def test_rate_limiter_blocks_excess_requests(monkeypatch):
     finally:
         clear_rate_limits()
         get_settings.cache_clear()
+
+
+def test_razorpay_empty_payment_id_guard(s5_env):
+    client, Local, login, ids = s5_env
+    fac_h = login("fac@s5c.edu.in")
+    s1_h = login("s1@s5c.edu.in")
+    now = datetime.now(UTC)
+
+    # Unit guard: empty or whitespace payment_id MUST raise ValueError (never call URL or mock refund)
+    with pytest.raises(ValueError, match="missing provider payment reference"):
+        create_razorpay_refund(payment_id="", amount_paise=1000)
+    with pytest.raises(ValueError, match="missing provider payment reference"):
+        create_razorpay_refund(payment_id="   ", amount_paise=1000)
+
+    # Paid event order marked paid without provider_payment_id -> cancel returns 409 safely
+    from uuid import UUID
+
+    from app.models.stage3 import PaymentOrder
+
+    ev = client.post(
+        "/api/v1/events",
+        headers=fac_h,
+        json={
+            "club_id": ids["club_id"],
+            "title": "Paid Refund Guard",
+            "venue": "Hall",
+            "start_at": (now + timedelta(days=6)).isoformat(),
+            "end_at": (now + timedelta(days=6, hours=2)).isoformat(),
+            "capacity": 20,
+            "price_paise": 20000,
+            "refund_allowed": True,
+            "refund_cutoff_hours": 1,
+            "is_published": True,
+        },
+    ).json()
+    reg = client.post(f"/api/v1/events/{ev['id']}/register", headers=s1_h, json={"answers_json": {}}).json()
+    with Local() as db:
+        po = db.query(PaymentOrder).filter(PaymentOrder.registration_id == UUID(reg["id"])).one()
+        po.status = "paid"
+        po.provider_payment_id = None
+        db.commit()
+    cancel_ev = client.post(f"/api/v1/events/{ev['id']}/registrations/{reg['id']}/cancel", headers=s1_h)
+    assert cancel_ev.status_code == 409, cancel_ev.text
+    assert "missing payment reference" in cancel_ev.json()["detail"].lower()
+
+    # Confirmed paid fest pass without provider_payment_id -> cancel returns 409 safely
+    from app.models.stage4 import FestPassPurchase
+
+    fest = client.post(
+        "/api/v1/fests",
+        headers=fac_h,
+        json={
+            "name": "Refund Guard Fest",
+            "start_at": (now + timedelta(days=10)).isoformat(),
+            "end_at": (now + timedelta(days=11)).isoformat(),
+        },
+    ).json()
+    fp = client.post(
+        f"/api/v1/fests/{fest['id']}/passes",
+        headers=fac_h,
+        json={"name": "Paid Pass", "pass_type": "common", "price_paise": 30000, "capacity": 10},
+    ).json()
+    purch = client.post(f"/api/v1/fests/passes/{fp['id']}/purchase", headers=s1_h, json={"selected_event_ids": []}).json()
+    with Local() as db:
+        row = db.query(FestPassPurchase).filter(FestPassPurchase.id == UUID(purch["id"])).one()
+        row.status = "confirmed"
+        row.provider_payment_id = ""
+        db.commit()
+    cancel_fp = client.post(f"/api/v1/fests/passes/purchases/{purch['id']}/cancel", headers=s1_h)
+    assert cancel_fp.status_code == 409, cancel_fp.text
+    assert "missing payment reference" in cancel_fp.json()["detail"].lower()
+
+
+def test_razorpay_httpx_errors_mapped_safely_without_leaks(s5_env, monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.services import razorpay_service as rzp
+
+    client, _Local, login, ids = s5_env
+    fac_h = login("fac@s5c.edu.in")
+    s1_h = login("s1@s5c.edu.in")
+    now = datetime.now(UTC)
+
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_secret_key_id")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "super_secret_should_never_leak")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+
+    def _timeout_transport(_req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("raw_internal_timeout_secret_should_never_leak")
+
+    def _bad_req_transport(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"description": "provider_internal_secret_xyz"}})
+
+    def _server_err_transport(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="stacktrace_internal_secret_abc")
+
+    real_client = httpx.Client
+
+    # Direct helper checks: timeout -> 503, 400 -> 502, 500 -> 503 (zero leaks!)
+    for transport, expected_status, forbidden in [
+        (_timeout_transport, 503, "raw_internal_timeout_secret"),
+        (_bad_req_transport, 502, "provider_internal_secret_xyz"),
+        (_server_err_transport, 503, "stacktrace_internal_secret_abc"),
+    ]:
+        with patch.object(rzp.httpx, "Client", side_effect=lambda *a, _t=transport, **kw: real_client(*a, transport=httpx.MockTransport(_t), **kw)):
+            with pytest.raises(rzp.RazorpayProviderError) as exc:
+                rzp.create_razorpay_order(amount_paise=1000, receipt="r1")
+            assert exc.value.status_code == expected_status
+            assert forbidden not in str(exc.value)
+            assert "super_secret_should_never_leak" not in str(exc.value)
+
+    # End-to-end event register API returns 502 without leaking provider payload
+    ev = client.post(
+        "/api/v1/events",
+        headers=fac_h,
+        json={
+            "club_id": ids["club_id"],
+            "title": "Upstream 502 Test",
+            "venue": "Hall",
+            "start_at": (now + timedelta(days=3)).isoformat(),
+            "end_at": (now + timedelta(days=3, hours=2)).isoformat(),
+            "capacity": 20,
+            "price_paise": 15000,
+            "is_published": True,
+        },
+    ).json()
+    with patch.object(rzp.httpx, "Client", side_effect=lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(_bad_req_transport), **kw)):
+        r = client.post(f"/api/v1/events/{ev['id']}/register", headers=s1_h, json={"answers_json": {}})
+        assert r.status_code == 502, r.text
+        assert "provider_internal_secret_xyz" not in r.text
+        assert "super_secret_should_never_leak" not in r.text
+
+    # Payment link timeout -> 503 without leaking internal exception
+    with patch.object(rzp.httpx, "Client", side_effect=lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(_bad_req_transport), **kw)):
+        monkeypatch.setenv("RAZORPAY_KEY_ID", "")
+        monkeypatch.setenv("RAZORPAY_KEY_SECRET", "")
+        get_settings.cache_clear()
+    reg = client.post(f"/api/v1/events/{ev['id']}/register", headers=s1_h, json={"answers_json": {}}).json()
+    oid = reg["payment_order"]["provider_order_id"]
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_secret_key_id")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "super_secret_should_never_leak")
+    get_settings.cache_clear()
+    with patch.object(rzp.httpx, "Client", side_effect=lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(_timeout_transport), **kw)):
+        lr = client.post("/api/v1/payments/link", headers=s1_h, json={"provider_order_id": oid, "reason": "test"})
+        assert lr.status_code == 503, lr.text
+        assert "raw_internal_timeout_secret" not in lr.text
+        assert "super_secret_should_never_leak" not in lr.text
+
+
+def test_payment_status_endpoint_is_server_authoritative_and_isolated(s5_env):
+    client, _Local, login, ids = s5_env
+    fac_h = login("fac@s5c.edu.in")
+    s1_h = login("s1@s5c.edu.in")
+    s2_h = login("s2@s5c.edu.in")
+    now = datetime.now(UTC)
+
+    # Event order starts unconfirmed even if client passes fake query param claiming paid
+    ev = client.post(
+        "/api/v1/events",
+        headers=fac_h,
+        json={
+            "club_id": ids["club_id"],
+            "title": "Status Truth Event",
+            "venue": "Auditorium",
+            "start_at": (now + timedelta(days=4)).isoformat(),
+            "end_at": (now + timedelta(days=4, hours=2)).isoformat(),
+            "capacity": 20,
+            "price_paise": 25000,
+            "is_published": True,
+        },
+    ).json()
+    reg = client.post(f"/api/v1/events/{ev['id']}/register", headers=s1_h, json={"answers_json": {}}).json()
+    oid = reg["payment_order"]["provider_order_id"]
+
+    st_before = client.get(
+        f"/api/v1/payments/status?provider_order_id={oid}&razorpay_payment_link_status=paid",
+        headers=s1_h,
+    )
+    assert st_before.status_code == 200, st_before.text
+    assert st_before.json()["confirmed"] is False
+    assert st_before.json()["status"] == "created"
+    assert st_before.json()["kind"] == "event"
+
+    # Other student cannot inspect someone else's order
+    assert client.get(f"/api/v1/payments/status?provider_order_id={oid}", headers=s2_h).status_code == 404
+
+    # Only after verified HMAC signature confirmation does server return confirmed=True
+    sig = _sign_payment(oid, "pay_verified_status_1", "test-rzp-key-secret-32-bytes-min!!")
+    assert client.post(
+        "/api/v1/payments/confirm",
+        headers=s1_h,
+        json={"provider_order_id": oid, "provider_payment_id": "pay_verified_status_1", "razorpay_signature": sig},
+    ).status_code == 200
+
+    st_after = client.get(f"/api/v1/payments/status?provider_order_id={oid}", headers=s1_h).json()
+    assert st_after["confirmed"] is True
+    assert st_after["status"] == "paid"
+    assert st_after["registration_status"] == "confirmed"
+
+    # Fest pass status also tracked server-side
+    fest = client.post(
+        "/api/v1/fests",
+        headers=fac_h,
+        json={
+            "name": "Status Fest",
+            "start_at": (now + timedelta(days=8)).isoformat(),
+            "end_at": (now + timedelta(days=9)).isoformat(),
+        },
+    ).json()
+    fp = client.post(
+        f"/api/v1/fests/{fest['id']}/passes",
+        headers=fac_h,
+        json={"name": "Silver Pass", "pass_type": "common", "price_paise": 10000, "capacity": 10},
+    ).json()
+    purch = client.post(f"/api/v1/fests/passes/{fp['id']}/purchase", headers=s1_h, json={"selected_event_ids": []}).json()
+    foid = purch["payment_order"]["provider_order_id"]
+
+    fst = client.get(f"/api/v1/payments/status?provider_order_id={foid}", headers=s1_h).json()
+    assert fst["kind"] == "fest" and fst["confirmed"] is False and fst["status"] == "pending_payment"

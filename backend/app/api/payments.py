@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from app.models.stage4 import Fest, FestPass, FestPassPurchase
 from app.schemas.stage3 import PaymentConfirmRequest, PaymentFailRequest
 from app.services.audit import notify_user, write_audit
 from app.services.razorpay_service import (
+    RazorpayProviderError,
     create_razorpay_payment_link,
     verify_payment_signature,
     verify_webhook_signature,
@@ -149,6 +150,65 @@ def fail_payment(
     return {"status": "failed", "seat_released": True}
 
 
+@router.get("/status")
+def get_payment_status(
+    provider_order_id: str = Query(..., min_length=3, max_length=120),
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """Read-only server-authoritative payment status check (used by deep-link return & polling)."""
+    oid = provider_order_id.strip()
+    order = (
+        db.query(PaymentOrder)
+        .filter(
+            PaymentOrder.provider_order_id == oid,
+            PaymentOrder.college_id == user.college_id,
+            PaymentOrder.user_id == user.id,
+        )
+        .first()
+    )
+    if order is not None:
+        reg = (
+            db.query(EventRegistration)
+            .filter(EventRegistration.id == order.registration_id, EventRegistration.college_id == user.college_id)
+            .first()
+        )
+        return {
+            "kind": "event",
+            "provider_order_id": order.provider_order_id,
+            "status": order.status,
+            "confirmed": order.status == "paid" and reg is not None and reg.status == "confirmed",
+            "registration_id": str(order.registration_id),
+            "registration_status": reg.status if reg is not None else None,
+            "event_id": str(reg.event_id) if reg is not None else None,
+            "amount_paise": order.amount_paise,
+            "currency": order.currency,
+        }
+
+    fp = (
+        db.query(FestPassPurchase)
+        .filter(
+            FestPassPurchase.provider_order_id == oid,
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.user_id == user.id,
+        )
+        .first()
+    )
+    if fp is not None:
+        return {
+            "kind": "fest",
+            "provider_order_id": fp.provider_order_id,
+            "status": fp.status,
+            "confirmed": fp.status == "confirmed",
+            "purchase_id": str(fp.id),
+            "pass_id": str(fp.pass_id),
+            "amount_paise": fp.amount_paise,
+            "currency": "INR",
+        }
+
+    raise HTTPException(status_code=404, detail="Payment order not found.")
+
+
 @router.post("/link")
 def create_hosted_payment_link(
     body: PaymentFailRequest,
@@ -202,6 +262,8 @@ def create_hosted_payment_link(
             customer_name=user.name,
             customer_email=user.email,
         )
+    except RazorpayProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     return link
