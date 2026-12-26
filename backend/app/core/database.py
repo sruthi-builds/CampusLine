@@ -106,33 +106,40 @@ def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
             """
         )
     )
-    failed = False
+    active_exc = False
     try:
         yield
     except BaseException:
-        failed = True
+        active_exc = True
         raise
     finally:
-        # On normal exit, restore strictly. If an exception aborted the PG transaction,
-        # avoid masking the original exception (rollback clears all SET LOCAL GUCs).
-        if not failed and db.is_active:
-            db.execute(
-                text(
-                    """
-                    SELECT
-                        set_config('app.current_college_id', :college_id, true),
-                        set_config('app.is_founder', :is_founder, true),
-                        set_config('app.current_user_id', :user_id, true),
-                        set_config('app.is_system', :is_system, true)
-                    """
-                ),
-                {
-                    "college_id": prev_college_id,
-                    "is_founder": prev_is_founder,
-                    "user_id": prev_user_id,
-                    "is_system": prev_is_system,
-                },
-            )
+        # Restore strictly whenever the session transaction is still active — including after
+        # non-DB Python exceptions (e.g. HTTPException / ValueError) that may be caught by the
+        # caller without rolling back. If a DB error aborted the transaction, swallow only the
+        # restore error when an exception is already propagating so rollback clears SET LOCAL GUCs
+        # without masking the root cause.
+        if db.is_active:
+            try:
+                db.execute(
+                    text(
+                        """
+                        SELECT
+                            set_config('app.current_college_id', :college_id, true),
+                            set_config('app.is_founder', :is_founder, true),
+                            set_config('app.current_user_id', :user_id, true),
+                            set_config('app.is_system', :is_system, true)
+                        """
+                    ),
+                    {
+                        "college_id": prev_college_id,
+                        "is_founder": prev_is_founder,
+                        "user_id": prev_user_id,
+                        "is_system": prev_is_system,
+                    },
+                )
+            except Exception:
+                if not active_exc:
+                    raise
 
 
 def get_db() -> Generator[Session, None, None]:

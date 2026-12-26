@@ -115,7 +115,7 @@ export default function HomeScreen() {
             <PrimaryButton
               title="Manage Clubs & Handovers"
               variant="secondary"
-              onPress={() => router.push('/(manage)')}
+              onPress={() => router.push('/(manage)/manage-clubs')}
             />
           ) : null}
         </Card>

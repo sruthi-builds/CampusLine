@@ -8,6 +8,14 @@ import { useTheme } from '@/context/ThemeContext';
 export default function StudentClubsPlaceholder() {
   const { palette } = useTheme();
 
+  const goBackToHome = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/home');
+    }
+  };
+
   return (
     <Screen>
       <Card>
@@ -18,7 +26,7 @@ export default function StudentClubsPlaceholder() {
           tone="info"
           text="Phase 0 shared route placeholder. Club discovery, following, and membership applications will be implemented on the feature/student-work branch."
         />
-        <PrimaryButton title="Back to Home" variant="secondary" onPress={() => router.back()} />
+        <PrimaryButton title="Back to Home" variant="secondary" onPress={goBackToHome} />
       </Card>
     </Screen>
   );

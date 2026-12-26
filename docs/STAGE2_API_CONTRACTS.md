@@ -19,10 +19,10 @@
 - **Pagination:** `?limit=50&offset=0` (max `limit=100`). Response shape: `{ "items": [...], "total": int, "limit": int, "offset": int }`.
 - **Errors:** `{ "detail": "<message>" }`
   - `401` missing/invalid/expired/revoked session
-  - `403` wrong role, missing club capability, advisor mutation attempt, non-empty `permissions_json`
+  - `403` wrong role, missing club capability, advisor mutation attempt, service-layer `assert_empty_permissions_json()` rejection
   - `404` resource not found **or** belongs to another college (never leak cross-college existence)
-  - `409` duplicate slug, duplicate active role, duplicate pending application, already a member, sole faculty coordinator attempting to leave, invalid status transition
-  - `422` validation error
+  - `409` duplicate slug, duplicate active role, duplicate pending application, already a member, sole active faculty coordinator attempting to leave, invalid status transition
+  - `422` Pydantic request validation error (including non-empty `permissions_json` on `ClubRoleAppointRequest`, invalid `ticket_color` hex format, or oversized `application_form_json` / `answers_json`)
 
 ---
 
@@ -32,8 +32,9 @@
 - `permissions_json` MUST remain **`{}`** for all roles (enforced by Pydantic, `assert_empty_permissions_json()`, and PostgreSQL check constraint `ck_club_roles_permissions_empty_allowlist`).
 - **Advisor is strictly read-only** (`view_private` only).
 - **Student coordinators** receive **only** the explicitly approved capabilities below.
-- **Founders** do NOT have unrestricted access to private club endpoints (`require_club_read_private` / `require_club_capability` reject founders with `403`). Only `get_club_for_founder_recovery()` is permitted, strictly for stuck-coordinator reassignment.
-- **Sole faculty coordinator protection:** Before removing a `faculty_coordinator`, call `assert_not_sole_faculty_coordinator()` inside the same transaction (`SELECT ... FOR UPDATE`).
+- **Founders** do NOT have unrestricted access to private club endpoints (`require_club_read_private` / `require_club_capability` reject founders with `403`). Only `get_club_for_founder_recovery()` is permitted, strictly for stuck-coordinator reassignment. *(Note: Stage 2A RLS policies in `0002_stage2_clubs.py` currently allow `app.is_founder = 'true'`, so `club_authz.py` is the authoritative application-layer founder boundary until a future reviewed migration narrows the RLS policies.)*
+- **Canonical role alignment:** `get_active_roles()` joins `users` to enforce `User.status == 'active'` and role compatibility (`faculty_coordinator`/`advisor` → `faculty_mgmt`; `student_coordinator`/`member` → `student`).
+- **Sole faculty coordinator protection:** Before removing a `faculty_coordinator`, call `assert_not_sole_faculty_coordinator()` inside the same transaction (`SELECT ... FOR UPDATE` on `club_roles` only — avoiding row locks on `users` — and verifying at least one other remaining coordinator is an **active** `faculty_mgmt` user).
 
 | Capability | `faculty_coordinator` | `advisor` | `student_coordinator` | `member` | `founder` |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -87,7 +88,8 @@ Owned exclusively by `feature/faculty-management`. Stub prefix: `/manage/clubs`.
 | `POST /manage/clubs/{club_id}/handovers` | `INITIATE_HANDOVER` | `201 ClubHandoverOut` | Target must be active `faculty_mgmt` in same college. |
 | `GET /manage/clubs/{club_id}/handovers` | `VIEW_PRIVATE` | `ClubHandoverOut[]` | Advisor allowed (read-only). |
 | `GET /manage/clubs/handovers/incoming` | `require_faculty_mgmt` | `ClubHandoverOut[]` | Pending handovers addressed to caller. |
-| `POST /manage/clubs/{club_id}/handovers/{handover_id}/respond` | `require_faculty_mgmt` (target only) | `ClubHandoverOut` | `accepted` atomically grants `faculty_coordinator` & soft-removes initiator. |
+| `POST /manage/clubs/{club_id}/handovers/{handover_id}/respond` | `require_faculty_mgmt` (**target only**) | `ClubHandoverOut` | `ClubHandoverRespondRequest` allows `accepted` or `declined` only. `accepted` atomically grants `faculty_coordinator` & soft-removes initiator. |
+| `POST /manage/clubs/{club_id}/handovers/{handover_id}/cancel` | `require_faculty_mgmt` (**initiator only**) | `ClubHandoverOut` | `ClubHandoverCancelRequest` (optional `note`). Sets `status="cancelled"` on a pending handover initiated by the caller. |
 
 ---
 
@@ -103,6 +105,6 @@ Owned exclusively by `feature/faculty-management`. Stub prefix: `/founder/clubs`
 
 ## 6. Frontend Route Groups
 
-- `app/app/(student)/` — owned by Workstream A (`feature/student-work`).
-- `app/app/(manage)/` — owned by Workstream B (`feature/faculty-management`). Restricted in Phase 0 to active `faculty_mgmt` accounts; student coordinators do **not** receive faculty-only navigation.
+- `app/app/(student)/` — owned by Workstream A (`feature/student-work`). Screen: `clubs.tsx` (`/clubs`). Non-active users redirect to `/id-check` (`pending_id`/`retake`) or `/status`; founders redirect to `/home`.
+- `app/app/(manage)/` — owned by Workstream B (`feature/faculty-management`). Screen: `manage-clubs.tsx` (`/manage-clubs`, avoiding collision with root `app/app/index.tsx`). Restricted in Phase 0 to active `faculty_mgmt` accounts; student coordinators do **not** receive faculty-only navigation. Non-active users redirect to `/id-check` or `/status`.
 - Shared files frozen after Phase 0: `app/app/_layout.tsx`, `app/app/home.tsx`, `app/src/types/clubs.ts`, `backend/app/main.py`, `backend/app/api/deps.py`, `backend/app/services/club_authz.py`, `backend/app/schemas/stage2.py`.

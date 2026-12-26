@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -13,7 +14,50 @@ AppointableClubRole = Literal["faculty_coordinator", "advisor", "student_coordin
 ApplicationStatus = Literal["pending", "approved", "rejected", "withdrawn"]
 ApplicationDecision = Literal["approved", "rejected"]
 HandoverStatus = Literal["pending", "accepted", "declined", "cancelled"]
-HandoverDecision = Literal["accepted", "declined", "cancelled"]
+HandoverTargetDecision = Literal["accepted", "declined"]
+HandoverDecision = HandoverTargetDecision
+
+HEX_COLOR_PATTERN = r"^#[0-9A-Fa-f]{6}$"
+MAX_APPLICATION_FORM_FIELDS = 30
+MAX_APPLICATION_FORM_BYTES = 16_384
+MAX_APPLICATION_ANSWERS = 50
+MAX_APPLICATION_ANSWERS_BYTES = 16_384
+MAX_JSON_DEPTH = 4
+
+
+def _check_json_depth(value: Any, *, max_depth: int, _depth: int = 0) -> None:
+    if _depth > max_depth:
+        raise ValueError(f"JSON nesting depth must not exceed {max_depth}")
+    if isinstance(value, dict):
+        for v in value.values():
+            _check_json_depth(v, max_depth=max_depth, _depth=_depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _check_json_depth(item, max_depth=max_depth, _depth=_depth + 1)
+
+
+def _validate_application_form(value: list[dict] | None) -> list[dict] | None:
+    if value is None:
+        return None
+    if len(value) > MAX_APPLICATION_FORM_FIELDS:
+        raise ValueError(f"application_form_json must have at most {MAX_APPLICATION_FORM_FIELDS} fields")
+    _check_json_depth(value, max_depth=MAX_JSON_DEPTH)
+    encoded_size = len(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    if encoded_size > MAX_APPLICATION_FORM_BYTES:
+        raise ValueError(
+            f"application_form_json must not exceed {MAX_APPLICATION_FORM_BYTES} bytes"
+        )
+    return value
+
+
+def _validate_application_answers(value: dict) -> dict:
+    if len(value) > MAX_APPLICATION_ANSWERS:
+        raise ValueError(f"answers_json must have at most {MAX_APPLICATION_ANSWERS} entries")
+    _check_json_depth(value, max_depth=MAX_JSON_DEPTH)
+    encoded_size = len(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    if encoded_size > MAX_APPLICATION_ANSWERS_BYTES:
+        raise ValueError(f"answers_json must not exceed {MAX_APPLICATION_ANSWERS_BYTES} bytes")
+    return value
 
 
 class PageOut[T](BaseModel):
@@ -60,8 +104,14 @@ class ClubCreateRequest(BaseModel):
     short_tagline: str | None = Field(default=None, max_length=200)
     description: str = Field(default="", max_length=4000)
     category: str = Field(default="General", min_length=2, max_length=64)
-    ticket_color: str | None = Field(default=None, max_length=16)
+    ticket_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
     application_form_json: list[dict] = Field(default_factory=list)
+
+    @field_validator("application_form_json")
+    @classmethod
+    def validate_form_bounds(cls, value: list[dict]) -> list[dict]:
+        validated = _validate_application_form(value)
+        return validated if validated is not None else []
 
 
 class ClubUpdateRequest(BaseModel):
@@ -69,9 +119,14 @@ class ClubUpdateRequest(BaseModel):
     short_tagline: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=4000)
     category: str | None = Field(default=None, min_length=2, max_length=64)
-    ticket_color: str | None = Field(default=None, max_length=16)
+    ticket_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
     application_form_json: list[dict] | None = None
     is_active: bool | None = None
+
+    @field_validator("application_form_json")
+    @classmethod
+    def validate_form_bounds(cls, value: list[dict] | None) -> list[dict] | None:
+        return _validate_application_form(value)
 
 
 class ClubPaymentsToggleRequest(BaseModel):
@@ -90,6 +145,11 @@ class ClubVisitOut(BaseModel):
 
 class ClubApplicationCreateRequest(BaseModel):
     answers_json: dict = Field(default_factory=dict)
+
+    @field_validator("answers_json")
+    @classmethod
+    def validate_answers_bounds(cls, value: dict) -> dict:
+        return _validate_application_answers(value)
 
 
 class ClubApplicationDecisionRequest(BaseModel):
@@ -158,7 +218,15 @@ class ClubHandoverCreateRequest(BaseModel):
 
 
 class ClubHandoverRespondRequest(BaseModel):
-    decision: HandoverDecision
+    """Target-only response to a pending handover (`accepted` or `declined`)."""
+
+    decision: HandoverTargetDecision
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ClubHandoverCancelRequest(BaseModel):
+    """Initiator-only cancellation of a pending handover."""
+
     note: str | None = Field(default=None, max_length=1000)
 
 

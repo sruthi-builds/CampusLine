@@ -276,7 +276,7 @@ Do **not** upgrade Expo SDK 52, React (`18.3.1`), React Native (`0.76.9`), or `q
 - Verify **Camera** permission is allowed in *Settings → CampusLine → Camera*.
 - CampusLine uses still-photo capture only (`microphonePermission: false`, `recordAudioAndroid: false`), so no microphone prompt should appear.
 - If the front/back camera preview appears blank after switching steps, check Metro logs for `CameraView` mount errors and confirm you are testing on a physical iPhone (iOS Simulator has no real camera).
-- If an upload fails with a validation error on iOS, check whether the captured file URI ends in `.heic` or `.jpg` (backend Pillow requires JPEG/PNG/WebP unless `pillow-heif` is added).
+- `expo-camera` encodes JPEG on iOS/Android by default (and web uses `imageType: 'jpg'`). HEIC/HEIF uploads are **not** supported by the backend (`ALLOWED_IMAGE_TYPES` is JPEG/PNG/WebP only), so the app explicitly rejects `.heic`/`.heif` URIs with a clear message before upload.
 
 ### Signing / CocoaPods / Build Errors
 - **7-day free certificate expired:** Rebuild from Xcode (`Run ▶`) after 7 days.

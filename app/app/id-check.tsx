@@ -82,13 +82,25 @@ export default function IDCheckScreen() {
     );
   }
 
+  const isUnsupportedHeifUri = (uri: string): boolean => {
+    const clean = uri.split('?')[0].toLowerCase();
+    return clean.endsWith('.heic') || clean.endsWith('.heif');
+  };
+
   const capture = async () => {
     setError(null);
     if (!cameraRef.current || capturing) return;
     setCapturing(true);
     try {
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
+      // Native iOS/Android encode JPEG by default; `imageType: 'jpg'` ensures JPEG on web as well.
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.8, imageType: 'jpg' });
       if (!photo?.uri) return;
+      if (isUnsupportedHeifUri(photo.uri)) {
+        setError(
+          'HEIC/HEIF camera images are not supported by the server. Please capture a JPEG, PNG, or WebP photo.'
+        );
+        return;
+      }
       if (step === 'id') {
         setIdUri(photo.uri);
         // If selfie was already captured (retaking ID only), return straight to review.
@@ -130,12 +142,17 @@ export default function IDCheckScreen() {
     setStep('id');
   };
 
+  const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
   const guessImageMime = (uri: string): string => {
     const clean = uri.split('?')[0].toLowerCase();
+    if (clean.endsWith('.heic') || clean.endsWith('.heif')) {
+      throw new Error(
+        'HEIC/HEIF images are not supported by the server. Please retake the photo in JPEG, PNG, or WebP format.'
+      );
+    }
     if (clean.endsWith('.png')) return 'image/png';
     if (clean.endsWith('.webp')) return 'image/webp';
-    if (clean.endsWith('.heic')) return 'image/heic';
-    if (clean.endsWith('.heif')) return 'image/heif';
     return 'image/jpeg';
   };
 
@@ -143,20 +160,14 @@ export default function IDCheckScreen() {
     if (Platform.OS === 'web') {
       const res = await fetch(uri);
       const blob = await res.blob();
+      if (blob.type && !ALLOWED_IMAGE_MIME_TYPES.has(blob.type.toLowerCase())) {
+        throw new Error('Only JPEG, PNG, or WebP camera images are supported.');
+      }
       form.append(field, blob, filename);
       return;
     }
     const type = guessImageMime(uri);
-    const ext =
-      type === 'image/png'
-        ? 'png'
-        : type === 'image/webp'
-        ? 'webp'
-        : type === 'image/heic'
-        ? 'heic'
-        : type === 'image/heif'
-        ? 'heif'
-        : 'jpg';
+    const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
     const safeName = filename.replace(/\.[^.]+$/, `.${ext}`);
     form.append(field, { uri, name: safeName, type } as unknown as Blob);
   };
@@ -238,6 +249,7 @@ export default function IDCheckScreen() {
                 <PrimaryButton
                   title={selfieUri ? 'Keep ID & Return to Review' : 'Keep ID & Continue to Selfie'}
                   variant="secondary"
+                  disabled={capturing}
                   onPress={() => setStep(selfieUri ? 'review' : 'selfie')}
                 />
               </View>
@@ -261,6 +273,7 @@ export default function IDCheckScreen() {
                 <PrimaryButton
                   title="Keep Selfie & Continue to Review"
                   variant="secondary"
+                  disabled={capturing}
                   onPress={() => setStep('review')}
                 />
               </View>
@@ -268,6 +281,7 @@ export default function IDCheckScreen() {
             <PrimaryButton
               title="Back to ID Photo"
               variant="secondary"
+              disabled={capturing}
               onPress={goBackToIdPhoto}
             />
           </>

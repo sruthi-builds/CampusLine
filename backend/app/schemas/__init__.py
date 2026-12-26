@@ -11,6 +11,7 @@ from app.schemas.stage2 import (
     ClubCreateRequest,
     ClubDetailOut,
     ClubFollowOut,
+    ClubHandoverCancelRequest,
     ClubHandoverCreateRequest,
     ClubHandoverOut,
     ClubHandoverRespondRequest,
@@ -27,6 +28,7 @@ from app.schemas.stage2 import (
     FounderCoordinatorReassignRequest,
     HandoverDecision,
     HandoverStatus,
+    HandoverTargetDecision,
     PageOut,
 )
 
@@ -41,6 +43,7 @@ __all__ = [
     "ClubCreateRequest",
     "ClubDetailOut",
     "ClubFollowOut",
+    "ClubHandoverCancelRequest",
     "ClubHandoverCreateRequest",
     "ClubHandoverOut",
     "ClubHandoverRespondRequest",
@@ -57,5 +60,6 @@ __all__ = [
     "FounderCoordinatorReassignRequest",
     "HandoverDecision",
     "HandoverStatus",
+    "HandoverTargetDecision",
     "PageOut",
 ]

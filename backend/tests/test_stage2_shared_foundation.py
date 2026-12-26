@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import (
@@ -18,18 +19,28 @@ from app.api.deps import (
     require_faculty_mgmt,
     require_student,
 )
-from app.core.database import Base, set_rls_context
+from app.core.database import Base, set_rls_context, temporary_system_rls_context
 from app.core.security import hash_password
 from app.main import app
 from app.models.stage1 import College, User
 from app.models.stage2 import Club, ClubRole
-from app.schemas.stage2 import ClubRoleAppointRequest
+from app.schemas.stage2 import (
+    MAX_APPLICATION_ANSWERS,
+    MAX_APPLICATION_FORM_FIELDS,
+    ClubApplicationCreateRequest,
+    ClubCreateRequest,
+    ClubHandoverCancelRequest,
+    ClubHandoverRespondRequest,
+    ClubRoleAppointRequest,
+    ClubUpdateRequest,
+)
 from app.services.club_authz import (
     FACULTY_ONLY_CAPABILITIES,
     ROLE_CAPABILITIES,
     ClubCapability,
     assert_empty_permissions_json,
     assert_not_sole_faculty_coordinator,
+    get_active_roles,
     get_club_for_founder_recovery,
     get_club_in_college,
     require_club_capability,
@@ -336,6 +347,125 @@ def test_sole_faculty_coordinator_protection(sqlite_ctx):
     assert len(locked) == 2
 
 
+def test_sole_faculty_coordinator_ignores_disabled_and_mismatched_users(sqlite_ctx):
+    db = sqlite_ctx["db"]
+    c1 = sqlite_ctx["c1"]
+    club1 = sqlite_ctx["club1"]
+    fac1 = sqlite_ctx["fac1"]
+    fac1_b = sqlite_ctx["fac1_b"]
+    mem1 = sqlite_ctx["mem1"]
+
+    # Second faculty user is disabled -> MUST NOT satisfy sole coordinator requirement.
+    fac1_b.status = "disabled"
+    db.add(ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="faculty_coordinator"))
+    # Student erroneously holding faculty_coordinator -> MUST NOT satisfy sole coordinator requirement.
+    db.add(ClubRole(college_id=c1.id, club_id=club1.id, user_id=mem1.id, role="faculty_coordinator"))
+    db.flush()
+
+    with pytest.raises(HTTPException) as exc:
+        assert_not_sole_faculty_coordinator(db, club1.id, c1.id, fac1.id)
+    assert exc.value.status_code == 409
+
+    # Re-activating the second faculty user allows removal again.
+    fac1_b.status = "active"
+    db.flush()
+    locked = assert_not_sole_faculty_coordinator(db, club1.id, c1.id, fac1.id)
+    assert len(locked) >= 2
+
+
+def test_mismatched_user_and_club_roles_never_grant_capabilities(sqlite_ctx):
+    db = sqlite_ctx["db"]
+    c1 = sqlite_ctx["c1"]
+    club1 = sqlite_ctx["club1"]
+    mem1 = sqlite_ctx["mem1"]
+    fac1_b = sqlite_ctx["fac1_b"]
+
+    # Student erroneously assigned faculty_coordinator & advisor rows MUST NOT gain capabilities.
+    db.add_all(
+        [
+            ClubRole(college_id=c1.id, club_id=club1.id, user_id=mem1.id, role="faculty_coordinator"),
+            ClubRole(college_id=c1.id, club_id=club1.id, user_id=mem1.id, role="advisor"),
+            # Faculty erroneously assigned student_coordinator & member rows MUST NOT gain those roles.
+            ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="student_coordinator"),
+            ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="member"),
+        ]
+    )
+    db.flush()
+
+    assert get_active_roles(db, club1.id, c1.id, mem1.id, user_role=mem1.role) == {"member"}
+    assert get_active_roles(db, club1.id, c1.id, fac1_b.id, user_role=fac1_b.role) == set()
+
+    for cap in ClubCapability:
+        with pytest.raises(HTTPException) as exc:
+            require_club_capability(db, club1.id, mem1, cap)
+        assert exc.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc:
+        require_club_roles(db, club1.id, mem1, {"faculty_coordinator", "advisor"})
+    assert exc.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc:
+        require_club_roles(db, club1.id, fac1_b, {"student_coordinator", "member"})
+    assert exc.value.status_code == 403
+
+    # Disabled faculty user holding a valid faculty_coordinator row gets zero active roles.
+    fac1_b.status = "disabled"
+    db.add(ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="faculty_coordinator"))
+    db.flush()
+    assert get_active_roles(db, club1.id, c1.id, fac1_b.id) == set()
+
+
+def test_handover_schema_separates_target_respond_and_initiator_cancel():
+    assert ClubHandoverRespondRequest(decision="accepted").decision == "accepted"
+    assert ClubHandoverRespondRequest(decision="declined").decision == "declined"
+    with pytest.raises(ValidationError):
+        ClubHandoverRespondRequest(decision="cancelled")  # type: ignore[arg-type]
+
+    cancel = ClubHandoverCancelRequest(note="Changed plans")
+    assert cancel.note == "Changed plans"
+    assert ClubHandoverCancelRequest().note is None
+
+
+def test_stage2_schema_bounds_and_ticket_color_validation():
+    ok = ClubCreateRequest(
+        name="Robotics Club",
+        slug="robotics-club",
+        ticket_color="#1A2B3C",
+        application_form_json=[{"id": "q1", "label": "Why join?"}],
+    )
+    assert ok.ticket_color == "#1A2B3C"
+    assert ClubUpdateRequest(ticket_color="#abcdef").ticket_color == "#abcdef"
+
+    for bad_color in ("red", "#123", "#GGGGGG", "123456", "#12345678"):
+        with pytest.raises(ValidationError):
+            ClubCreateRequest(name="Bad Color", slug="bad-color", ticket_color=bad_color)
+        with pytest.raises(ValidationError):
+            ClubUpdateRequest(ticket_color=bad_color)
+
+    too_many_fields = [{"id": f"q{i}"} for i in range(MAX_APPLICATION_FORM_FIELDS + 1)]
+    with pytest.raises(ValidationError):
+        ClubCreateRequest(name="Too Many", slug="too-many", application_form_json=too_many_fields)
+    with pytest.raises(ValidationError):
+        ClubUpdateRequest(application_form_json=too_many_fields)
+
+    too_large_form = [{"id": "q1", "label": "x" * 17_000}]
+    with pytest.raises(ValidationError):
+        ClubCreateRequest(name="Too Big", slug="too-big", application_form_json=too_large_form)
+
+    deep_form = [{"a": {"b": {"c": {"d": {"e": 1}}}}}]
+    with pytest.raises(ValidationError):
+        ClubCreateRequest(name="Too Deep", slug="too-deep", application_form_json=deep_form)
+
+    assert ClubApplicationCreateRequest(answers_json={"q1": "Yes"}).answers_json == {"q1": "Yes"}
+    too_many_answers = {f"q{i}": "v" for i in range(MAX_APPLICATION_ANSWERS + 1)}
+    with pytest.raises(ValidationError):
+        ClubApplicationCreateRequest(answers_json=too_many_answers)
+    with pytest.raises(ValidationError):
+        ClubApplicationCreateRequest(answers_json={"q1": "x" * 17_000})
+    with pytest.raises(ValidationError):
+        ClubApplicationCreateRequest(answers_json={"a": {"b": {"c": {"d": {"e": 1}}}}})
+
+
 def test_empty_stub_routers_have_no_premature_endpoints():
     stage2_paths = [
         route.path
@@ -450,24 +580,86 @@ def test_phase0_authz_under_restricted_postgres_rls():
                 require_club_read_private(app_db, club1_id, founder_row)
             assert exc.value.status_code == 403
 
-        # 3. Sole coordinator FOR UPDATE check under restricted role blocks removal (409).
-        with AppSession() as app_db:
+        # 3. Sole coordinator FOR UPDATE check under restricted role blocks removal (409),
+        #    locks club_roles ONLY (never users), and ignores disabled second coordinators.
+        with AppSession() as app_db, AppSession() as other_db:
             set_rls_context(app_db, college_id=c1_id, is_founder=False, current_user_id=fac1_id)
             with pytest.raises(HTTPException) as exc:
                 assert_not_sole_faculty_coordinator(app_db, club1_id, c1_id, fac1_id)
             assert exc.value.status_code == 409
 
-            app_db.add(
-                ClubRole(
-                    college_id=c1_id,
-                    club_id=club1_id,
-                    user_id=fac1_b_id,
-                    role="faculty_coordinator",
+            # Concurrent session: club_roles row MUST be locked, while users row MUST remain unlocked.
+            set_rls_context(other_db, college_id=c1_id, is_founder=False, current_user_id=fac1_id)
+            with pytest.raises(OperationalError):
+                other_db.execute(
+                    text("SELECT id FROM club_roles WHERE club_id = :cid FOR UPDATE NOWAIT"),
+                    {"cid": club1_id},
+                ).all()
+            other_db.rollback()
+
+            set_rls_context(other_db, college_id=c1_id, is_founder=False, current_user_id=fac1_id)
+            unlocked_user = other_db.execute(
+                text("SELECT id FROM users WHERE id = :uid FOR UPDATE NOWAIT"),
+                {"uid": fac1_id},
+            ).scalar()
+            assert unlocked_user == fac1_id
+            other_db.rollback()
+
+            # Disabled second coordinator MUST NOT satisfy sole coordinator requirement.
+            with AdminSession() as adm:
+                set_rls_context(adm, is_system=True)
+                adm.execute(
+                    text("UPDATE users SET status = 'disabled' WHERE id = :uid"),
+                    {"uid": fac1_b_id},
                 )
-            )
-            app_db.flush()
-            locked = assert_not_sole_faculty_coordinator(app_db, club1_id, c1_id, fac1_id)
-            assert len(locked) == 2
+                adm.add(
+                    ClubRole(
+                        college_id=c1_id,
+                        club_id=club1_id,
+                        user_id=fac1_b_id,
+                        role="faculty_coordinator",
+                    )
+                )
+                adm.commit()
+
+            try:
+                with pytest.raises(HTTPException) as exc:
+                    assert_not_sole_faculty_coordinator(app_db, club1_id, c1_id, fac1_id)
+                assert exc.value.status_code == 409
+
+                with AdminSession() as adm:
+                    set_rls_context(adm, is_system=True)
+                    adm.execute(
+                        text("UPDATE users SET status = 'active' WHERE id = :uid"),
+                        {"uid": fac1_b_id},
+                    )
+                    adm.commit()
+
+                locked = assert_not_sole_faculty_coordinator(app_db, club1_id, c1_id, fac1_id)
+                assert len(locked) == 2
+            finally:
+                app_db.rollback()
+
+        # 4. temporary_system_rls_context restores all 4 GUCs even on a caught non-DB exception.
+        with AppSession() as app_db:
+            set_rls_context(app_db, college_id=c1_id, is_founder=False, current_user_id=fac1_id)
+            with pytest.raises(ValueError, match="non-db boom"), temporary_system_rls_context(app_db):
+                cur_sys = app_db.execute(text("SELECT current_setting('app.is_system', true)")).scalar()
+                assert cur_sys == "true"
+                raise ValueError("non-db boom")
+
+            gucs = app_db.execute(
+                text(
+                    """
+                    SELECT
+                        current_setting('app.current_college_id', true),
+                        current_setting('app.is_founder', true),
+                        current_setting('app.current_user_id', true),
+                        current_setting('app.is_system', true)
+                    """
+                )
+            ).one()
+            assert tuple(gucs) == (str(c1_id), "false", str(fac1_id), "false")
             app_db.rollback()
     finally:
         admin_eng.dispose()

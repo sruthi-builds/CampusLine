@@ -71,6 +71,18 @@ FACULTY_ONLY_CAPABILITIES: frozenset[ClubCapability] = frozenset(
 )
 
 
+CLUB_ROLE_ALLOWED_USER_ROLES: dict[str, frozenset[str]] = {
+    "faculty_coordinator": frozenset({"faculty_mgmt"}),
+    "advisor": frozenset({"faculty_mgmt"}),
+    "student_coordinator": frozenset({"student"}),
+    "member": frozenset({"student"}),
+}
+
+
+def _is_club_role_compatible(club_role: str, user_role: str) -> bool:
+    return user_role in CLUB_ROLE_ALLOWED_USER_ROLES.get(club_role, frozenset())
+
+
 def assert_empty_permissions_json(permissions_json: object) -> dict:
     """Enforce the Stage 2 strict `{}` allowlist before any database write."""
     if not isinstance(permissions_json, dict) or len(permissions_json) != 0:
@@ -115,9 +127,13 @@ def get_club_for_founder_recovery(db: Session, club_id: UUID, founder: User) -> 
     """Recovery-only lookup for stuck-coordinator reassignment by an active founder.
 
     Do NOT call this helper from general club-reading, member, application, or forum endpoints.
-    Uses `temporary_system_rls_context()` solely to fetch the target club record safely.
+    Note: Stage 2A RLS (`0002_stage2_clubs.py`) currently permits `app.is_founder = 'true'` on
+    Stage 2 tables, so `club_authz.py` is the authoritative application-layer founder boundary
+    until a future reviewed migration narrows the RLS policy. Uses `temporary_system_rls_context()`
+    so recovery lookup works safely even if called without pre-bound `app.is_founder`, and
+    restores transaction-local GUCs immediately on exit.
     """
-    if founder.role != "founder" or founder.status != "active":
+    if founder.role != "founder" or founder.status != "active" or founder.college_id is not None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Active founder access required for recovery operation.",
@@ -132,19 +148,41 @@ def get_club_for_founder_recovery(db: Session, club_id: UUID, founder: User) -> 
     return club
 
 
-def get_active_roles(db: Session, club_id: UUID, college_id: UUID, user_id: UUID) -> set[str]:
-    """Return active role names for a user within a club, scoped by college."""
+def get_active_roles(
+    db: Session,
+    club_id: UUID,
+    college_id: UUID,
+    user_id: UUID,
+    user_role: str | None = None,
+) -> set[str]:
+    """Return active, canonical-role-compatible role names for an active user within a club.
+
+    Joins `users` to enforce `User.status == 'active'` and role compatibility
+    (`faculty_coordinator`/`advisor` -> `faculty_mgmt`; `student_coordinator`/`member` -> `student`)
+    so mismatched or disabled accounts can never derive club capabilities.
+    """
     rows = (
-        db.query(ClubRole.role)
+        db.query(ClubRole.role, User.role)
+        .join(
+            User,
+            (User.id == ClubRole.user_id) & (User.college_id == ClubRole.college_id),
+        )
         .filter(
             ClubRole.club_id == club_id,
             ClubRole.college_id == college_id,
             ClubRole.user_id == user_id,
             ClubRole.removed_at.is_(None),
+            User.status == "active",
         )
         .all()
     )
-    return {row[0] for row in rows}
+    roles: set[str] = set()
+    for club_role, db_user_role in rows:
+        if user_role is not None and db_user_role != user_role:
+            continue
+        if _is_club_role_compatible(club_role, db_user_role):
+            roles.add(club_role)
+    return roles
 
 
 def get_capabilities_for_roles(roles: set[str]) -> set[ClubCapability]:
@@ -163,7 +201,7 @@ def require_club_roles(
 ) -> tuple[Club, set[str]]:
     """Require the caller to hold at least one active canonical role in `allowed_roles`."""
     club = get_club_in_college(db, club_id, user)
-    active_roles = get_active_roles(db, club.id, club.college_id, user.id)
+    active_roles = get_active_roles(db, club.id, club.college_id, user.id, user_role=user.role)
     if not (active_roles & set(allowed_roles)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -180,7 +218,7 @@ def require_club_capability(
 ) -> tuple[Club, set[str]]:
     """Require the caller to hold an active club role granting `capability`."""
     club = get_club_in_college(db, club_id, user)
-    active_roles = get_active_roles(db, club.id, club.college_id, user.id)
+    active_roles = get_active_roles(db, club.id, club.college_id, user.id, user_role=user.role)
     caps = get_capabilities_for_roles(active_roles)
     if capability not in caps:
         raise HTTPException(
@@ -228,19 +266,35 @@ def assert_not_sole_faculty_coordinator(
     college_id: UUID,
     target_user_id: UUID,
 ) -> list[ClubRole]:
-    """Lock active faculty coordinators and block removing the last remaining coordinator.
+    """Lock active faculty coordinators and block removing the last usable coordinator.
 
-    Raises 409 Conflict if removing `target_user_id` would leave zero active faculty coordinators.
-    Must be called inside the same transaction that performs the role soft-removal.
+    Locks ONLY `club_roles` rows (via `lock_active_faculty_coordinators`) to avoid unintended
+    row locks on `users`, then separately verifies that at least one other coordinator row
+    belongs to an **active** `faculty_mgmt` account in the same college.
+    Raises 409 Conflict if removing `target_user_id` would leave zero active `faculty_mgmt`
+    coordinators. Must be called inside the same transaction that performs the role soft-removal.
     """
     locked_rows = lock_active_faculty_coordinators(db, club_id, college_id)
-    remaining = [r for r in locked_rows if r.user_id != target_user_id]
-    if len(remaining) == 0:
+    candidate_user_ids = {r.user_id for r in locked_rows if r.user_id != target_user_id}
+    eligible_user_ids: set[UUID] = set()
+    if candidate_user_ids:
+        eligible_user_ids = {
+            row[0]
+            for row in db.query(User.id)
+            .filter(
+                User.id.in_(candidate_user_ids),
+                User.college_id == college_id,
+                User.role == "faculty_mgmt",
+                User.status == "active",
+            )
+            .all()
+        }
+    if not eligible_user_ids:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
                 "The only active faculty coordinator cannot leave or be removed until "
-                "another faculty or management user accepts a handover."
+                "another active faculty or management user accepts a handover."
             ),
         )
     return locked_rows

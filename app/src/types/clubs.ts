@@ -14,7 +14,8 @@ export type AppointableClubRole =
 export type ApplicationStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn';
 export type ApplicationDecision = 'approved' | 'rejected';
 export type HandoverStatus = 'pending' | 'accepted' | 'declined' | 'cancelled';
-export type HandoverDecision = 'accepted' | 'declined' | 'cancelled';
+export type HandoverTargetDecision = 'accepted' | 'declined';
+export type HandoverDecision = HandoverTargetDecision;
 
 export interface PageOut<T> {
   items: T[];

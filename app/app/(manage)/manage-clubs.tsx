@@ -8,6 +8,14 @@ import { useTheme } from '@/context/ThemeContext';
 export default function ManageClubsPlaceholder() {
   const { palette } = useTheme();
 
+  const goBackToHome = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/home');
+    }
+  };
+
   return (
     <Screen>
       <Card>
@@ -18,7 +26,7 @@ export default function ManageClubsPlaceholder() {
           tone="info"
           text="Phase 0 shared route placeholder. Club creation, role appointments, handovers, and application review will be implemented on the feature/faculty-management branch."
         />
-        <PrimaryButton title="Back to Home" variant="secondary" onPress={() => router.back()} />
+        <PrimaryButton title="Back to Home" variant="secondary" onPress={goBackToHome} />
       </Card>
     </Screen>
   );

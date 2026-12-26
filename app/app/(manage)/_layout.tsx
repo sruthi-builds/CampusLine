@@ -17,7 +17,11 @@ export default function ManageLayout() {
     if (loading) return;
     if (!user) {
       router.replace('/');
-    } else if (user.role !== 'faculty_mgmt' || user.status !== 'active') {
+    } else if (user.status === 'pending_id' || user.status === 'retake') {
+      router.replace('/id-check');
+    } else if (user.status !== 'active') {
+      router.replace('/status');
+    } else if (user.role !== 'faculty_mgmt') {
       router.replace('/home');
     }
   }, [loading, user]);
@@ -35,7 +39,7 @@ export default function ManageLayout() {
         contentStyle: { backgroundColor: palette.background },
       }}
     >
-      <Stack.Screen name="index" options={{ title: 'Manage Clubs' }} />
+      <Stack.Screen name="manage-clubs" options={{ title: 'Manage Clubs' }} />
     </Stack>
   );
 }

@@ -16,8 +16,12 @@ export default function StudentLayout() {
     if (loading) return;
     if (!user) {
       router.replace('/');
-    } else if (user.role === 'founder' || user.status !== 'active') {
+    } else if (user.role === 'founder') {
       router.replace('/home');
+    } else if (user.status === 'pending_id' || user.status === 'retake') {
+      router.replace('/id-check');
+    } else if (user.status !== 'active') {
+      router.replace('/status');
     }
   }, [loading, user]);
 
