@@ -334,6 +334,17 @@ export default function ClubDetailScreen() {
             variant="secondary"
             onPress={() => router.push('/(student)/my-memberships')}
           />
+          {club.my_roles.includes('student_coordinator') ? (
+            <PrimaryButton
+              title="Open Coordinator Desk"
+              onPress={() =>
+                router.push({
+                  pathname: '/(student)/coordinator/[clubId]',
+                  params: { clubId: club.id },
+                })
+              }
+            />
+          ) : null}
         </Card>
       ) : null}
 

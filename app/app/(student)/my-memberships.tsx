@@ -130,6 +130,18 @@ export default function MyMembershipsScreen() {
                   <Text style={{ color: palette.textMuted, fontSize: 12 }}>
                     Active since {formatTimestampInCollegeTz(m.created_at, user?.college?.timezone)}
                   </Text>
+                  {m.role === 'student_coordinator' ? (
+                    <PrimaryButton
+                      title="Open Coordinator Desk"
+                      variant="secondary"
+                      onPress={() =>
+                        router.push({
+                          pathname: '/(student)/coordinator/[clubId]',
+                          params: { clubId: m.club_id },
+                        })
+                      }
+                    />
+                  ) : null}
                 </Card>
               </Pressable>
             ))

@@ -40,7 +40,7 @@ export default function ManageLayout() {
       }}
     >
       <Stack.Screen name="manage-clubs" options={{ title: 'Manage Clubs' }} />
-      <Stack.Screen name="club/[clubId]" options={{ title: 'Club Governance' }} />
+      <Stack.Screen name="manage-club/[clubId]" options={{ title: 'Club Governance' }} />
     </Stack>
   );
 }

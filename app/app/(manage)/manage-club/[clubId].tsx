@@ -10,6 +10,7 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import { Banner, Card, PrimaryButton, Screen } from '@/components/UI';
+import { ApplicationFormEditor } from '@/components/clubs/ApplicationFormEditor';
 import {
   formatRoleLabel,
   formatStatusLabel,
@@ -230,6 +231,23 @@ export default function ManageClubDetailScreen() {
           </View>
         ) : null}
       </Card>
+
+      {/* Application Form Builder (faculty coordinator only; advisors stay read-only) */}
+      {isFacultyCoord ? (
+        <ApplicationFormEditor
+          initialForm={club.application_form_json || []}
+          saving={busy}
+          onSave={async (formJson) => {
+            await runAction(async () => {
+              await apiRequest(`/manage/clubs/${club.id}/application-form`, {
+                method: 'PUT',
+                token: accessToken || undefined,
+                body: JSON.stringify({ application_form_json: formJson }),
+              });
+            }, 'Application form updated.');
+          }}
+        />
+      ) : null}
 
       {/* Applications */}
       <Card>
