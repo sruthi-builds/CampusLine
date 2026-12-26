@@ -14,9 +14,14 @@ from app.api.events import _issue_qr_ticket, promote_next_waitlisted
 from app.core.database import get_db, temporary_system_rls_context
 from app.models.stage1 import User
 from app.models.stage3 import Event, EventRegistration, PaymentOrder, PaymentWebhookEvent
+from app.models.stage4 import Fest, FestPass, FestPassPurchase
 from app.schemas.stage3 import PaymentConfirmRequest, PaymentFailRequest
 from app.services.audit import notify_user, write_audit
-from app.services.razorpay_service import verify_payment_signature, verify_webhook_signature
+from app.services.razorpay_service import (
+    create_razorpay_payment_link,
+    verify_payment_signature,
+    verify_webhook_signature,
+)
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -144,6 +149,137 @@ def fail_payment(
     return {"status": "failed", "seat_released": True}
 
 
+@router.post("/link")
+def create_hosted_payment_link(
+    body: PaymentFailRequest,
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """Create a hosted Razorpay Payment Link for Expo Go checkout fallback (real creds required)."""
+    order = (
+        db.query(PaymentOrder)
+        .filter(
+            PaymentOrder.provider_order_id == body.provider_order_id,
+            PaymentOrder.college_id == user.college_id,
+            PaymentOrder.user_id == user.id,
+        )
+        .first()
+    )
+    if order is not None:
+        if order.status == "paid":
+            raise HTTPException(status_code=409, detail="Order is already paid.")
+        amount_paise = order.amount_paise
+        currency = order.currency
+        ref_id = order.provider_order_id
+        desc = f"CampusLine registration ({ref_id})"
+    else:
+        fp = (
+            db.query(FestPassPurchase)
+            .filter(
+                FestPassPurchase.provider_order_id == body.provider_order_id,
+                FestPassPurchase.college_id == user.college_id,
+                FestPassPurchase.user_id == user.id,
+            )
+            .first()
+        )
+        if fp is None:
+            raise HTTPException(status_code=404, detail="Payment order not found.")
+        if fp.status == "confirmed":
+            raise HTTPException(status_code=409, detail="Fest pass is already paid.")
+        if fp.status != "pending_payment":
+            raise HTTPException(status_code=409, detail=f"Fest pass is no longer payable (status: {fp.status}).")
+        amount_paise = fp.amount_paise
+        currency = "INR"
+        ref_id = fp.provider_order_id or str(fp.id)
+        desc = f"CampusLine fest pass ({ref_id})"
+    try:
+        link = create_razorpay_payment_link(
+            amount_paise=amount_paise,
+            currency=currency,
+            description=desc,
+            reference_id=ref_id,
+            callback_url="campusline://payment-return",
+            customer_name=user.name,
+            customer_email=user.email,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    return link
+
+
+@router.post("/fest-confirm")
+def confirm_fest_pass_payment(
+    body: PaymentConfirmRequest,
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """Verify Razorpay HMAC signature before activating a paid fest pass."""
+    purch = (
+        db.query(FestPassPurchase)
+        .filter(
+            FestPassPurchase.provider_order_id == body.provider_order_id,
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.user_id == user.id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if purch is None:
+        raise HTTPException(status_code=404, detail="Fest pass order not found.")
+    if not verify_payment_signature(body.provider_order_id, body.provider_payment_id, body.razorpay_signature):
+        raise HTTPException(status_code=400, detail="Invalid payment signature; fest pass NOT confirmed.")
+    if purch.status == "confirmed":
+        return {"status": "confirmed", "purchase_id": str(purch.id)}
+    if purch.status != "pending_payment":
+        raise HTTPException(status_code=409, detail=f"Fest pass order cannot be confirmed (status: {purch.status}).")
+    now = datetime.now(UTC)
+    purch.status = "confirmed"
+    purch.provider_payment_id = body.provider_payment_id
+    purch.paid_at = now
+    purch.reservation_expires_at = None
+    fp = db.query(FestPass).filter(FestPass.id == purch.pass_id).one()
+    fest = db.query(Fest).filter(Fest.id == fp.fest_id).one()
+    notify_user(
+        db,
+        user_id=user.id,
+        college_id=user.college_id,
+        category="event_booking",
+        title=f"Fest Pass Confirmed: {fp.name}",
+        body=f"Your pass for {fest.name} is now active!",
+        data={"fest_id": str(fest.id), "purchase_id": str(purch.id)},
+    )
+    write_audit(db, action="fest.pass_payment_confirmed", entity_type="fest_pass_purchase", entity_id=purch.id, actor_user_id=user.id, college_id=purch.college_id)
+    db.commit()
+    return {"status": "confirmed", "purchase_id": str(purch.id)}
+
+
+@router.post("/fest-fail")
+def fail_fest_pass_payment(
+    body: PaymentFailRequest,
+    user: User = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    purch = (
+        db.query(FestPassPurchase)
+        .filter(
+            FestPassPurchase.provider_order_id == body.provider_order_id,
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.user_id == user.id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if purch is None:
+        raise HTTPException(status_code=404, detail="Fest pass order not found.")
+    if purch.status == "confirmed":
+        raise HTTPException(status_code=409, detail="Fest pass is already confirmed.")
+    purch.status = "expired"
+    purch.reservation_expires_at = None
+    write_audit(db, action="fest.pass_payment_failed", entity_type="fest_pass_purchase", entity_id=purch.id, actor_user_id=user.id, college_id=purch.college_id)
+    db.commit()
+    return {"status": "expired", "seat_released": True}
+
+
 @router.post("/webhook")
 async def razorpay_webhook(
     request: Request,
@@ -180,15 +316,24 @@ async def razorpay_webhook(
             .with_for_update()
             .first()
         )
-        if order is None:
+        fest_purch = (
+            db.query(FestPassPurchase)
+            .filter(FestPassPurchase.provider_order_id == order_id)
+            .with_for_update()
+            .first()
+            if order is None
+            else None
+        )
+        if order is None and fest_purch is None:
             raise HTTPException(status_code=404, detail="Order not found.")
 
+        target_college_id = order.college_id if order is not None else fest_purch.college_id  # type: ignore[union-attr]
         try:
             with db.begin_nested():
                 db.add(
                     PaymentWebhookEvent(
                         event_key=event_key,
-                        college_id=order.college_id,
+                        college_id=target_college_id,
                         provider_event_type=event_type,
                         payload_json={"order_id": order_id, "payment_id": payment_id},
                     )
@@ -198,17 +343,27 @@ async def razorpay_webhook(
             return {"status": "duplicate_ignored", "event_key": event_key}
 
         now = datetime.now(UTC)
-        if event_type == "payment.captured" and payment_id:
-            _finalize_paid_order(db, order, payment_id, now)
-        elif event_type == "payment.failed" and order.status != "paid":
-            order.status = "failed"
-            reg = db.query(EventRegistration).filter(EventRegistration.id == order.registration_id).with_for_update().one()
-            ev = db.query(Event).filter(Event.id == reg.event_id).with_for_update().one()
-            if reg.status == "pending_payment":
-                reg.status = "expired"
-                reg.reservation_expires_at = None
-                db.flush()
-                promote_next_waitlisted(db, ev, now)
+        if order is not None:
+            if event_type == "payment.captured" and payment_id:
+                _finalize_paid_order(db, order, payment_id, now)
+            elif event_type == "payment.failed" and order.status != "paid":
+                order.status = "failed"
+                reg = db.query(EventRegistration).filter(EventRegistration.id == order.registration_id).with_for_update().one()
+                ev = db.query(Event).filter(Event.id == reg.event_id).with_for_update().one()
+                if reg.status == "pending_payment":
+                    reg.status = "expired"
+                    reg.reservation_expires_at = None
+                    db.flush()
+                    promote_next_waitlisted(db, ev, now)
+        elif fest_purch is not None:
+            if event_type == "payment.captured" and payment_id and fest_purch.status == "pending_payment":
+                fest_purch.status = "confirmed"
+                fest_purch.provider_payment_id = payment_id
+                fest_purch.paid_at = now
+                fest_purch.reservation_expires_at = None
+            elif event_type == "payment.failed" and fest_purch.status == "pending_payment":
+                fest_purch.status = "expired"
+                fest_purch.reservation_expires_at = None
 
         db.commit()
     return {"status": "processed", "event_key": event_key}

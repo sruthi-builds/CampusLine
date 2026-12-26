@@ -7,7 +7,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_session_id, get_current_user
@@ -15,6 +15,7 @@ from app.api.serializers import serialize_user
 from app.core.config import get_settings
 from app.core.database import get_db, set_rls_context
 from app.core.encryption import decrypt_bytes, encrypt_bytes, get_email_payload_key
+from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     create_access_token,
     generate_opaque_token,
@@ -210,7 +211,8 @@ def list_public_approved_domains(db: Session = Depends(get_db)):
 
 
 @router.post("/register/student", status_code=status.HTTP_202_ACCEPTED)
-def register_student(body: StudentRegisterRequest, db: Session = Depends(get_db)):
+def register_student(request: Request, body: StudentRegisterRequest, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "auth:register")
     payload = {
         "name": body.name.strip(),
         "email": body.email.strip().lower(),
@@ -233,7 +235,8 @@ def register_student(body: StudentRegisterRequest, db: Session = Depends(get_db)
 
 
 @router.post("/register/faculty", status_code=status.HTTP_202_ACCEPTED)
-def register_faculty(body: FacultyRegisterRequest, db: Session = Depends(get_db)):
+def register_faculty(request: Request, body: FacultyRegisterRequest, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "auth:register")
     payload = {
         "name": body.name.strip(),
         "email": body.email.strip().lower(),
@@ -378,7 +381,8 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(body: LoginRequest, db: Session = Depends(get_db)):
+def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "auth:login")
     set_rls_context(db, is_system=True)
     email = body.email.strip().lower()
     user = db.query(User).filter(User.email == email).first()
@@ -475,7 +479,8 @@ def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)
 
 
 @router.post("/password-reset/request")
-def request_password_reset(body: PasswordResetRequest, db: Session = Depends(get_db)):
+def request_password_reset(request: Request, body: PasswordResetRequest, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "auth:pwreset", max_requests=10)
     settings = get_settings()
     set_rls_context(db, is_system=True)
     email = body.email.strip().lower()

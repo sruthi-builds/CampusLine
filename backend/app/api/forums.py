@@ -18,7 +18,15 @@ from app.api.deps import require_college_member
 from app.core.database import get_db, set_rls_context
 from app.core.security import decode_access_token
 from app.models.stage1 import User
-from app.models.stage4 import ChatMessage, DmThread, Forum, ForumInvite, ForumMember, UserBlock
+from app.models.stage4 import (
+    ChatMessage,
+    ChatReadCursor,
+    DmThread,
+    Forum,
+    ForumInvite,
+    ForumMember,
+    UserBlock,
+)
 from app.services.audit import write_audit
 from app.services.club_authz import ClubCapability, get_active_roles, require_club_capability
 
@@ -112,6 +120,19 @@ def list_forums(
         admin = _is_club_admin(db, f, user)
         if f.visibility == "private_hidden" and mem is None and not admin:
             continue
+        cursor = (
+            db.query(ChatReadCursor.last_read_at)
+            .filter(ChatReadCursor.user_id == user.id, ChatReadCursor.scope_type == "forum", ChatReadCursor.scope_id == f.id)
+            .scalar()
+        )
+        unread_q = db.query(ChatMessage.id).filter(
+            ChatMessage.college_id == user.college_id,
+            ChatMessage.forum_id == f.id,
+            ChatMessage.is_deleted.is_(False),
+            ChatMessage.sender_user_id != user.id,
+        )
+        if cursor is not None:
+            unread_q = unread_q.filter(ChatMessage.created_at > cursor)
         out.append(
             {
                 "id": str(f.id),
@@ -122,6 +143,7 @@ def list_forums(
                 "posting_policy": f.posting_policy,
                 "is_member": mem is not None or admin,
                 "is_admin": admin or (mem is not None and mem.role == "admin"),
+                "unread_count": unread_q.count() if (mem is not None or admin) else 0,
             }
         )
     return out
@@ -220,6 +242,77 @@ def remove_forum_member(forum_id: UUID, member_user_id: UUID, user: User = Depen
     db.query(ForumMember).filter(ForumMember.forum_id == f.id, ForumMember.user_id == member_user_id).delete()
     db.commit()
     return {"removed": True}
+
+
+@router.post("/forums/{forum_id}/read")
+def mark_forum_read(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    assert user.college_id is not None
+    f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
+    if f is None:
+        raise HTTPException(status_code=404, detail="Forum not found")
+    mem = _is_forum_member(db, f, user)
+    admin = _is_club_admin(db, f, user)
+    if f.visibility != "public" and mem is None and not admin:
+        raise HTTPException(status_code=404 if f.visibility == "private_hidden" else 403, detail="Access denied to forum.")
+    now = datetime.now(UTC)
+    cur = db.query(ChatReadCursor).filter(ChatReadCursor.user_id == user.id, ChatReadCursor.scope_type == "forum", ChatReadCursor.scope_id == f.id).first()
+    if cur is None:
+        db.add(ChatReadCursor(user_id=user.id, scope_type="forum", scope_id=f.id, college_id=user.college_id, last_read_at=now))
+    else:
+        cur.last_read_at = now
+    db.commit()
+    return {"forum_id": str(forum_id), "last_read_at": now.isoformat()}
+
+
+@router.get("/forums/{forum_id}/members")
+def list_forum_members(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
+    if f is None:
+        raise HTTPException(status_code=404, detail="Forum not found")
+    mem = _is_forum_member(db, f, user)
+    admin = _is_club_admin(db, f, user)
+    if f.visibility == "private_hidden" and mem is None and not admin:
+        raise HTTPException(status_code=404, detail="Forum not found")
+    if not admin and mem is None:
+        raise HTTPException(status_code=403, detail="Forum membership required.")
+    rows = (
+        db.query(ForumMember, User.name, User.email)
+        .join(User, User.id == ForumMember.user_id)
+        .filter(ForumMember.forum_id == f.id, ForumMember.college_id == user.college_id)
+        .order_by(ForumMember.joined_at.asc())
+        .all()
+    )
+    return [
+        {"user_id": str(m.user_id), "name": n, "email": e, "role": m.role, "joined_at": m.joined_at.isoformat()}
+        for m, n, e in rows
+    ]
+
+
+@router.get("/forums/{forum_id}/invites")
+def list_forum_invites(forum_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    f = db.query(Forum).filter(Forum.id == forum_id, Forum.college_id == user.college_id).first()
+    if f is None:
+        raise HTTPException(status_code=404, detail="Forum not found")
+    if not _is_club_admin(db, f, user):
+        raise HTTPException(status_code=403, detail="Forum admin access required.")
+    rows = (
+        db.query(ForumInvite)
+        .filter(ForumInvite.forum_id == f.id, ForumInvite.college_id == user.college_id)
+        .order_by(ForumInvite.created_at.desc())
+        .all()
+    )
+    now = datetime.now(UTC)
+    return [
+        {
+            "id": str(inv.id),
+            "code": inv.code,
+            "expires_at": inv.expires_at.isoformat(),
+            "is_revoked": inv.is_revoked,
+            "is_expired": (inv.expires_at.replace(tzinfo=UTC) if inv.expires_at.tzinfo is None else inv.expires_at) <= now,
+            "created_at": inv.created_at.isoformat(),
+        }
+        for inv in rows
+    ]
 
 
 @router.get("/forums/{forum_id}/messages")
@@ -329,6 +422,21 @@ def unblock_user(target_user_id: UUID, user: User = Depends(require_college_memb
     return {"blocked": False}
 
 
+@router.get("/social/blocks")
+def list_blocked_users(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    rows = (
+        db.query(UserBlock, User.name, User.email)
+        .join(User, User.id == UserBlock.blocked_user_id)
+        .filter(UserBlock.college_id == user.college_id, UserBlock.blocker_user_id == user.id)
+        .order_by(UserBlock.created_at.desc())
+        .all()
+    )
+    return [
+        {"blocked_user_id": str(b.blocked_user_id), "name": n, "email": e, "created_at": b.created_at.isoformat()}
+        for b, n, e in rows
+    ]
+
+
 @router.post("/social/dm")
 def start_or_get_dm(body: DmStartRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     assert user.college_id is not None
@@ -361,8 +469,59 @@ def list_dm_threads(user: User = Depends(require_college_member), db: Session = 
     for t in rows:
         peer_id = t.user_high_id if t.user_low_id == user.id else t.user_low_id
         peer = db.query(User.name).filter(User.id == peer_id).scalar()
-        out.append({"id": str(t.id), "peer_id": str(peer_id), "peer_name": peer})
+        cursor = (
+            db.query(ChatReadCursor.last_read_at)
+            .filter(ChatReadCursor.user_id == user.id, ChatReadCursor.scope_type == "dm", ChatReadCursor.scope_id == t.id)
+            .scalar()
+        )
+        uq = db.query(ChatMessage.id).filter(
+            ChatMessage.dm_thread_id == t.id,
+            ChatMessage.is_deleted.is_(False),
+            ChatMessage.sender_user_id != user.id,
+        )
+        if cursor is not None:
+            uq = uq.filter(ChatMessage.created_at > cursor)
+        out.append({"id": str(t.id), "peer_id": str(peer_id), "peer_name": peer, "unread_count": uq.count()})
     return out
+
+
+@router.post("/social/dm/{thread_id}/read")
+def mark_dm_read(thread_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    assert user.college_id is not None
+    t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == user.college_id).first()
+    if t is None or user.id not in (t.user_low_id, t.user_high_id):
+        raise HTTPException(status_code=404, detail="DM thread not found")
+    now = datetime.now(UTC)
+    cur = db.query(ChatReadCursor).filter(ChatReadCursor.user_id == user.id, ChatReadCursor.scope_type == "dm", ChatReadCursor.scope_id == t.id).first()
+    if cur is None:
+        db.add(ChatReadCursor(user_id=user.id, scope_type="dm", scope_id=t.id, college_id=user.college_id, last_read_at=now))
+    else:
+        cur.last_read_at = now
+    db.commit()
+    return {"thread_id": str(thread_id), "last_read_at": now.isoformat()}
+
+
+@router.websocket("/ws/dm/{thread_id}")
+async def dm_websocket(ws: WebSocket, thread_id: UUID, token: str = Query(...), db: Session = Depends(get_db)):
+    try:
+        claims = decode_access_token(token)
+        uid = UUID(claims["sub"])
+        cid = UUID(claims["college_id"])
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        await ws.close(code=4401)
+        return
+    set_rls_context(db, college_id=cid, current_user_id=uid)
+    t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == cid).first()
+    if t is None or uid not in (t.user_low_id, t.user_high_id):
+        await ws.close(code=4404)
+        return
+    room = f"dm:{thread_id}"
+    await hub.connect(room, ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        hub.disconnect(room, ws)
 
 
 @router.get("/social/dm/{thread_id}/messages")
@@ -381,7 +540,7 @@ def list_dm_messages(thread_id: UUID, user: User = Depends(require_college_membe
 
 
 @router.post("/social/dm/{thread_id}/messages", status_code=status.HTTP_201_CREATED)
-def send_dm_message(thread_id: UUID, body: MessageCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+async def send_dm_message(thread_id: UUID, body: MessageCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     assert user.college_id is not None
     t = db.query(DmThread).filter(DmThread.id == thread_id, DmThread.college_id == user.college_id).first()
     if t is None or user.id not in (t.user_low_id, t.user_high_id):
@@ -405,4 +564,5 @@ def send_dm_message(thread_id: UUID, body: MessageCreateRequest, user: User = De
     db.flush()
     out = {"id": str(msg.id), "sender_user_id": str(user.id), "sender_name": user.name, "body": msg.body, "created_at": msg.created_at.isoformat()}
     db.commit()
+    await hub.broadcast(f"dm:{thread_id}", out)
     return out

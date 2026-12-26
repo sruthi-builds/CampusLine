@@ -13,6 +13,7 @@ from app.api import (
     founder_clubs,
     health,
     manage_clubs,
+    media,
     payments,
     safety,
     social_fests,
@@ -62,3 +63,4 @@ app.include_router(payments.router, prefix=prefix)
 app.include_router(wallet.router, prefix=prefix)
 app.include_router(forums.router, prefix=prefix)
 app.include_router(social_fests.router, prefix=prefix)
+app.include_router(media.router, prefix=prefix)

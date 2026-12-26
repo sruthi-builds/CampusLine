@@ -59,7 +59,14 @@ def test_jwt_secret_rejects_weak_or_fallback_values_in_production(bad_secret: st
 
 def test_jwt_secret_accepts_strong_secret_in_production():
     strong = "a" * 48
-    s = Settings(_env_file=None, app_env="production", jwt_secret=strong)
+    s = Settings(
+        _env_file=None,
+        app_env="production",
+        jwt_secret=strong,
+        file_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        email_payload_encryption_key="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+        qr_signing_secret="q" * 32,
+    )
     assert s.jwt_secret == strong
     assert s.is_local_dev is False
 
@@ -72,6 +79,9 @@ def test_seed_skips_demo_users_in_production():
             _env_file=None,
             app_env="production",
             jwt_secret="p" * 48,
+            file_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            email_payload_encryption_key="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            qr_signing_secret="q" * 32,
             founder_neel_password="StrongFounderNeel#2026!",
             founder_sruthi_password="",
             founder_admin_password="CHANGE_ME_ADMIN",
