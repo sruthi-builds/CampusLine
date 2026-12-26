@@ -173,6 +173,7 @@ class UserOut(BaseModel):
     disabled_reason: str | None
     student_profile: StudentProfileOut | None = None
     faculty_profile: FacultyProfileOut | None = None
+    is_college_admin: bool = False
     created_at: datetime
 
 

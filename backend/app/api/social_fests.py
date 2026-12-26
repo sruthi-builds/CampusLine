@@ -72,6 +72,10 @@ class FestCreateRequest(BaseModel):
     end_at: datetime
     od_per_day: bool = True
     max_sub_events_per_club: int | None = Field(default=None, ge=1, le=50)
+    is_paid: bool = False
+    pass_price_paise: int = Field(default=0, ge=0)
+    pass_capacity: int = Field(default=500, ge=1, le=50000)
+    is_published: bool = True
 
 
 class FestCoordinatorAssignRequest(BaseModel):
@@ -135,35 +139,128 @@ def update_my_profile(body: ProfileUpdateRequest, user: User = Depends(require_c
 # --- Calendar Feed ---
 @router.get("/calendar")
 def get_calendar_events(
-    scope: str = Query(default="college", pattern="^(personal|bookmarked|college)$"),
+    scope: str = Query(default="college", pattern="^(personal|bookmarked|college|fests|responsibilities)$"),
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
+    from app.models.stage2 import ClubRole
+
+    if scope == "fests":
+        fq = db.query(Fest).filter(Fest.college_id == user.college_id)
+        if user.role != "faculty_mgmt":
+            fq = fq.filter(Fest.is_published.is_(True))
+        fests = (
+            fq.order_by(Fest.start_at.asc())
+            .limit(100)
+            .all()
+        )
+        return [
+            {
+                "id": str(f.id),
+                "title": f.name,
+                "club_name": "College Fest",
+                "venue": "Campus-wide",
+                "start_at": f.start_at.isoformat(),
+                "end_at": f.end_at.isoformat(),
+                "od_eligible": f.od_per_day,
+                "item_type": "fest",
+                "reg_close_at": None,
+            }
+            for f in fests
+        ]
+
     q = (
         db.query(Event, Club.name)
         .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
-        .filter(Event.college_id == user.college_id, Event.is_published.is_(True), Event.is_cancelled.is_(False))
+        .filter(Event.college_id == user.college_id, Event.is_cancelled.is_(False))
     )
-    if scope == "personal":
-        reg_ids = db.query(EventRegistration.event_id).filter(
-            EventRegistration.college_id == user.college_id,
-            EventRegistration.user_id == user.id,
-            EventRegistration.status.in_(("confirmed", "waitlist_offered", "pending_payment")),
-        )
-        q = q.filter(Event.id.in_(reg_ids))
-    elif scope == "bookmarked":
-        from app.models.stage3 import EventBookmark
+    if scope == "responsibilities":
+        managed_clubs = [
+            r[0]
+            for r in db.query(ClubRole.club_id)
+            .filter(
+                ClubRole.college_id == user.college_id,
+                ClubRole.user_id == user.id,
+                ClubRole.removed_at.is_(None),
+                ClubRole.role.in_(("faculty_coordinator", "advisor", "student_coordinator")),
+            )
+            .all()
+        ]
+        if not managed_clubs:
+            return []
+        q = q.filter(Event.club_id.in_(managed_clubs))
+    else:
+        q = q.filter(Event.is_published.is_(True))
+        if scope == "personal":
+            if user.role != "student":
+                # Faculty cannot register as students; show their club responsibilities when requesting personal.
+                managed_clubs = [
+                    r[0]
+                    for r in db.query(ClubRole.club_id)
+                    .filter(
+                        ClubRole.college_id == user.college_id,
+                        ClubRole.user_id == user.id,
+                        ClubRole.removed_at.is_(None),
+                        ClubRole.role.in_(("faculty_coordinator", "advisor")),
+                    )
+                    .all()
+                ]
+                q = q.filter(Event.club_id.in_(managed_clubs)) if managed_clubs else q.filter(Event.id.is_(None))
+            else:
+                reg_ids = db.query(EventRegistration.event_id).filter(
+                    EventRegistration.college_id == user.college_id,
+                    EventRegistration.user_id == user.id,
+                    EventRegistration.status.in_(("confirmed", "waitlist_offered", "pending_payment")),
+                )
+                q = q.filter(Event.id.in_(reg_ids))
+        elif scope == "bookmarked":
+            from app.models.stage3 import EventBookmark
 
-        bm_ids = db.query(EventBookmark.event_id).filter(
-            EventBookmark.college_id == user.college_id,
-            EventBookmark.user_id == user.id,
-        )
-        q = q.filter(Event.id.in_(bm_ids))
+            bm_ids = db.query(EventBookmark.event_id).filter(
+                EventBookmark.college_id == user.college_id,
+                EventBookmark.user_id == user.id,
+            )
+            q = q.filter(Event.id.in_(bm_ids))
+
     rows = q.order_by(Event.start_at.asc()).limit(200).all()
-    return [
-        {"id": str(ev.id), "title": ev.title, "club_name": cname, "venue": ev.venue, "start_at": ev.start_at.isoformat(), "end_at": ev.end_at.isoformat(), "od_eligible": ev.od_eligible}
+    items = [
+        {
+            "id": str(ev.id),
+            "title": ev.title,
+            "club_name": cname,
+            "venue": ev.venue,
+            "start_at": ev.start_at.isoformat(),
+            "end_at": ev.end_at.isoformat(),
+            "od_eligible": ev.od_eligible,
+            "item_type": "responsibility" if scope == "responsibilities" else "event",
+            "reg_close_at": ev.reg_close_at.isoformat() if ev.reg_close_at else None,
+        }
         for ev, cname in rows
     ]
+    if scope == "college":
+        fests = (
+            db.query(Fest)
+            .filter(Fest.college_id == user.college_id)
+            .order_by(Fest.start_at.asc())
+            .limit(50)
+            .all()
+        )
+        items.extend(
+            {
+                "id": str(f.id),
+                "title": f.name,
+                "club_name": "College Fest",
+                "venue": "Campus-wide",
+                "start_at": f.start_at.isoformat(),
+                "end_at": f.end_at.isoformat(),
+                "od_eligible": f.od_per_day,
+                "item_type": "fest",
+                "reg_close_at": None,
+            }
+            for f in fests
+        )
+        items.sort(key=lambda x: x["start_at"])
+    return items
 
 
 # --- Teammate Finder ---
@@ -307,7 +404,10 @@ def close_teammate_post(post_id: UUID, user: User = Depends(require_student), db
 # --- Fests & Passes (with Time-Clash Warnings) ---
 @router.get("/fests")
 def list_fests(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
-    fests = db.query(Fest).filter(Fest.college_id == user.college_id).order_by(Fest.start_at.asc()).all()
+    fq = db.query(Fest).filter(Fest.college_id == user.college_id)
+    if user.role != "faculty_mgmt":
+        fq = fq.filter(Fest.is_published.is_(True))
+    fests = fq.order_by(Fest.start_at.asc()).all()
     out = []
     for f in fests:
         passes = db.query(FestPass).filter(FestPass.fest_id == f.id).all()
@@ -325,6 +425,10 @@ def list_fests(user: User = Depends(require_college_member), db: Session = Depen
                 "start_at": f.start_at.isoformat(),
                 "end_at": f.end_at.isoformat(),
                 "od_per_day": f.od_per_day,
+                "is_paid": f.is_paid,
+                "pass_price_paise": f.pass_price_paise,
+                "pass_capacity": f.pass_capacity,
+                "is_published": f.is_published,
                 "passes": [
                     {
                         "id": str(p.id),
@@ -360,6 +464,9 @@ def list_fests(user: User = Depends(require_college_member), db: Session = Depen
 def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
     if body.end_at <= body.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    if body.is_paid and body.pass_price_paise <= 0:
+        raise HTTPException(status_code=422, detail="Paid fests must specify pass_price_paise > 0.")
+    effective_price = body.pass_price_paise if body.is_paid else 0
     f = Fest(
         college_id=user.college_id,
         name=body.name.strip(),
@@ -368,14 +475,79 @@ def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mg
         end_at=body.end_at,
         od_per_day=body.od_per_day,
         max_sub_events_per_club=body.max_sub_events_per_club,
+        is_paid=body.is_paid,
+        pass_price_paise=effective_price,
+        pass_capacity=body.pass_capacity,
+        is_published=body.is_published,
         created_by_user_id=user.id,
     )
     db.add(f)
     db.flush()
+    # Single general admission pass model (FREE or PAID)
+    gp = FestPass(
+        college_id=user.college_id,
+        fest_id=f.id,
+        name="General Admission Pass",
+        pass_type="common",
+        price_paise=effective_price,
+        capacity=body.pass_capacity,
+    )
+    db.add(gp)
+    db.flush()
     write_audit(db, action="fest.created", entity_type="fest", entity_id=f.id, actor_user_id=user.id, college_id=user.college_id)
-    out = {"id": str(f.id), "name": f.name}
+    out = {"id": str(f.id), "name": f.name, "pass_id": str(gp.id), "is_paid": f.is_paid, "pass_price_paise": effective_price}
     db.commit()
     return out
+
+
+@router.get("/fests/{fest_id}/analytics")
+def get_fest_analytics(fest_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if f is None:
+        raise HTTPException(status_code=404, detail="Fest not found")
+    if not _can_manage_fest(db, f, user):
+        raise HTTPException(status_code=403, detail="Authorized fest manager access required.")
+    rows = (
+        db.query(FestPassPurchase, User.name, User.email)
+        .join(FestPass, FestPass.id == FestPassPurchase.pass_id)
+        .join(User, User.id == FestPassPurchase.user_id)
+        .filter(FestPass.fest_id == f.id, FestPassPurchase.college_id == user.college_id)
+        .order_by(FestPassPurchase.created_at.desc())
+        .all()
+    )
+    confirmed = [p for p, _, _ in rows if p.status == "confirmed"]
+    pending = [p for p, _, _ in rows if p.status == "pending_payment"]
+    refunded = [p for p, _, _ in rows if p.status == "refunded"]
+    successful_paid = [p for p in confirmed if p.amount_paise > 0]
+    return {
+        "fest_id": str(f.id),
+        "fest_name": f.name,
+        "total_registrations": len(rows),
+        "confirmed_passes": len(confirmed),
+        "pending_payments": len(pending),
+        "successful_payments": len(successful_paid),
+        "amount_received_paise": sum(p.amount_paise for p in successful_paid),
+        "refunded_count": len(refunded),
+        "refunded_amount_paise": sum(p.amount_paise for p in refunded),
+        "transactions": [
+            {
+                "purchase_id": str(p.id),
+                "payer_name": uname,
+                "payer_email": uemail,
+                "status": p.status,
+                "amount_paise": p.amount_paise,
+                "provider_order_id": p.provider_order_id,
+                "refund_id": p.refund_id,
+                "created_at": p.created_at.isoformat(),
+            }
+            for p, uname, uemail in rows
+        ],
+    }
 
 
 def _can_manage_fest(db: Session, fest: Fest, user: User) -> bool:
@@ -391,7 +563,12 @@ def _can_manage_fest(db: Session, fest: Fest, user: User) -> bool:
 
 @router.post("/fests/{fest_id}/coordinators", status_code=status.HTTP_201_CREATED)
 def assign_fest_coordinator(fest_id: UUID, body: FestCoordinatorAssignRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
     target = db.query(User).filter(User.id == body.user_id, User.college_id == user.college_id, User.status == "active").first()
@@ -413,7 +590,12 @@ def remove_fest_coordinator(fest_id: UUID, target_user_id: UUID, user: User = De
 
 @router.get("/fests/{fest_id}/od/export")
 def export_fest_od_csv(fest_id: UUID, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
     rows = (
@@ -464,16 +646,27 @@ def add_fest_sub_event(fest_id: UUID, event_id: UUID, tier: str = Query(default=
 
 @router.post("/fests/{fest_id}/passes", status_code=status.HTTP_201_CREATED)
 def create_fest_pass(fest_id: UUID, body: FestPassCreateRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    f = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found")
+    existing_count = db.query(func.count(FestPass.id)).filter(FestPass.fest_id == f.id).scalar() or 0
+    if existing_count >= 1:
+        raise HTTPException(
+            status_code=409,
+            detail="A fest supports only one general admission pass (FREE or PAID). Multiple pass tiers are disabled.",
+        )
     p = FestPass(
         college_id=user.college_id,
         fest_id=f.id,
         name=body.name.strip(),
-        pass_type=body.pass_type,
-        tier=body.tier,
-        max_choices=body.max_choices,
+        pass_type="common",
+        tier=None,
+        max_choices=None,
         price_paise=body.price_paise,
         capacity=body.capacity,
     )
@@ -517,6 +710,17 @@ def list_my_fest_passes(user: User = Depends(require_college_member), db: Sessio
 
 @router.post("/fests/passes/{pass_id}/purchase", status_code=status.HTTP_201_CREATED)
 def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User = Depends(require_student), db: Session = Depends(get_db)):
+    meta = db.query(FestPass.fest_id).filter(FestPass.id == pass_id, FestPass.college_id == user.college_id).first()
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Fest pass not found")
+    fest = (
+        db.query(Fest)
+        .filter(Fest.id == meta[0], Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if fest is None or not fest.is_published:
+        raise HTTPException(status_code=404, detail="Fest is not available for registration.")
     p = db.query(FestPass).filter(FestPass.id == pass_id, FestPass.college_id == user.college_id).with_for_update().first()
     if p is None:
         raise HTTPException(status_code=404, detail="Fest pass not found")

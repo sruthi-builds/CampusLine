@@ -449,23 +449,36 @@ export default function ManageClubDetailScreen() {
             />
             <DestButton
               theme="clubs"
-              title="Appoint Role"
+              title="Send Coordinator Invitation (Accept Required)"
               loading={busy}
               onPress={() =>
                 void runAction(async () => {
-                  await apiRequest(`/manage/clubs/${club.id}/roles`, {
+                  await apiRequest(`/manage/clubs/${club.id}/invitations`, {
                     method: 'POST',
                     token: accessToken || undefined,
                     body: JSON.stringify({
-                      user_id: appointUserId.trim(),
+                      to_user_id: appointUserId.trim(),
                       role: appointRole,
                       custom_title: appointTitle.trim() || null,
-                      permissions_json: {},
                     }),
                   });
                   setAppointUserId('');
                   setAppointTitle('');
-                }, 'Role appointed.')
+                }, 'Invitation sent! Recipient must accept before role becomes active.')
+              }
+            />
+            <DestButton
+              theme="clubs"
+              title="Provision Community Forums"
+              variant="secondary"
+              loading={busy}
+              onPress={() =>
+                void runAction(async () => {
+                  await apiRequest(`/clubs/${club.id}/forums/provision-community`, {
+                    method: 'POST',
+                    token: accessToken || undefined,
+                  });
+                }, 'Provisioned Faculty, Student Coordinators, Organizing & General forums.')
               }
             />
           </View>

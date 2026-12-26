@@ -37,6 +37,7 @@ class College(Base):
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")
     city: Mapped[str | None] = mapped_column(String(120))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    verification_suspended: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     domains: Mapped[list[CollegeDomain]] = relationship(back_populates="college")
@@ -79,6 +80,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     avatar_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_college_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     disabled_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -300,3 +302,35 @@ class BackgroundJob(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CollegeAdminRequest(Base):
+    __tablename__ = "college_admin_requests"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_college_admin_req_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    reviewed_by_founder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CollegeVerificationPolicy(Base):
+    __tablename__ = "college_verification_policies"
+
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), primary_key=True)
+    student_reg_regex: Mapped[str | None] = mapped_column(String(200))
+    faculty_emp_regex: Mapped[str | None] = mapped_column(String(200))
+    student_id_prefix: Mapped[str | None] = mapped_column(String(40))
+    faculty_id_prefix: Mapped[str | None] = mapped_column(String(40))
+    eligible_grad_year_min: Mapped[int | None] = mapped_column(Integer)
+    eligible_grad_year_max: Mapped[int | None] = mapped_column(Integer)
+    auto_approve_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

@@ -56,6 +56,7 @@ def serialize_user(db: Session, user: User) -> UserOut:
         college=college_out,
         email_verified_at=user.email_verified_at,
         disabled_reason=user.disabled_reason,
+        is_college_admin=bool(getattr(user, "is_college_admin", False)),
         student_profile=student_out,
         faculty_profile=faculty_out,
         created_at=user.created_at,

@@ -397,6 +397,105 @@ def list_events(
     return [_serialize_event(db, ev, club_name=cname, user=user, now=now) for ev, cname in rows]
 
 
+@router.get("/check-conflicts")
+def check_event_conflicts(
+    club_id: UUID = Query(...),
+    venue: str = Query(..., min_length=1, max_length=160),
+    start_at: datetime = Query(...),
+    end_at: datetime = Query(...),
+    exclude_event_id: UUID | None = Query(default=None),
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Non-blocking conflict checker for overlapping time, same venue, or same club events."""
+    require_club_capability(db, club_id, user, ClubCapability.MANAGE_EVENTS)
+    if end_at <= start_at:
+        raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+
+    q = (
+        db.query(Event, Club.name)
+        .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
+        .filter(
+            Event.college_id == user.college_id,
+            Event.is_cancelled.is_(False),
+            Event.start_at < end_at,
+            Event.end_at > start_at,
+        )
+    )
+    if exclude_event_id is not None:
+        q = q.filter(Event.id != exclude_event_id)
+
+    venue_norm = venue.strip().lower()
+    conflicts = []
+    for ev, cname in q.order_by(Event.start_at.asc()).all():
+        reasons = []
+        if ev.venue.strip().lower() == venue_norm:
+            reasons.append("same_venue")
+        if ev.club_id == club_id:
+            reasons.append("same_club")
+        if not reasons:
+            reasons.append("overlapping_college_time")
+        conflicts.append(
+            {
+                "event_id": str(ev.id),
+                "title": ev.title,
+                "club_name": cname,
+                "venue": ev.venue,
+                "start_at": ev.start_at.isoformat(),
+                "end_at": ev.end_at.isoformat(),
+                "reasons": reasons,
+            }
+        )
+    return {"has_conflicts": len(conflicts) > 0, "conflicts": conflicts}
+
+
+@router.get("/{event_id}/analytics")
+def get_event_analytics(
+    event_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Authorized coordinator/advisor payment & registration analytics (never leaks secrets)."""
+    ev = _get_event_in_college(db, event_id, user)
+    require_club_read_private(db, ev.club_id, user)
+
+    regs = (
+        db.query(EventRegistration)
+        .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
+        .all()
+    )
+    reg_ids = [r.id for r in regs]
+    orders = (
+        db.query(PaymentOrder)
+        .filter(PaymentOrder.college_id == ev.college_id, PaymentOrder.registration_id.in_(reg_ids))
+        .all()
+        if reg_ids
+        else []
+    )
+    status_counts = {
+        "total_applications": len(regs),
+        "pending_applications": sum(1 for r in regs if r.status in ("pending_payment", "waitlist_offered")),
+        "confirmed_registrations": sum(1 for r in regs if r.status == "confirmed"),
+        "cancelled_registrations": sum(1 for r in regs if r.status in ("cancelled", "expired")),
+        "waitlisted_registrations": sum(1 for r in regs if r.status == "waitlisted"),
+        "refunded_registrations": sum(1 for r in regs if r.status == "refunded"),
+    }
+    paid_orders = [o for o in orders if o.status == "paid"]
+    refunded_orders = [o for o in orders if o.status == "refunded"]
+    return {
+        "event_id": str(ev.id),
+        "title": ev.title,
+        "capacity": ev.capacity,
+        "price_paise": ev.price_paise,
+        "currency": ev.currency,
+        **status_counts,
+        "successful_payments": len(paid_orders),
+        "amount_collected_paise": sum(o.amount_paise for o in paid_orders),
+        "refunded_count": len(refunded_orders),
+        "refunded_amount_paise": sum(o.amount_paise for o in refunded_orders),
+    }
+
+
 @router.get("/{event_id}", response_model=EventOut)
 def get_event_detail(
     event_id: UUID,

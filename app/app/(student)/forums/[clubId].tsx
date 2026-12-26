@@ -17,14 +17,23 @@ import type { ClubDetail } from '@/types/clubs';
 
 interface ForumItem {
   id: string;
-  club_id: string;
+  club_id: string | null;
   name: string;
   description: string;
   visibility: 'public' | 'private_visible' | 'private_hidden';
   posting_policy: 'everyone' | 'admins_only';
+  forum_type?: string;
   is_member: boolean;
   is_admin: boolean;
   unread_count?: number;
+}
+
+interface ClubTeamRow {
+  id: string;
+  name: string;
+  description: string;
+  forum_id: string | null;
+  members: { user_id: string; name: string; status: string }[];
 }
 
 interface ForumMemberRow {
@@ -48,6 +57,9 @@ export default function ClubForumsScreen() {
 
   const [club, setClub] = useState<ClubDetail | null>(null);
   const [forums, setForums] = useState<ForumItem[]>([]);
+  const [teams, setTeams] = useState<ClubTeamRow[]>([]);
+  const [teamName, setTeamName] = useState('');
+  const [inviteStudentId, setInviteStudentId] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,12 +82,14 @@ export default function ClubForumsScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [c, f] = await Promise.all([
+      const [c, f, tmRows] = await Promise.all([
         apiRequest<ClubDetail>(`/clubs/${clubId}`, { token: accessToken }),
         apiRequest<ForumItem[]>(`/forums?club_id=${clubId}`, { token: accessToken }),
+        apiRequest<ClubTeamRow[]>(`/clubs/${clubId}/teams`, { token: accessToken }).catch(() => []),
       ]);
       setClub(c);
       setForums(f);
+      setTeams(tmRows);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load departure board.');
     } finally {
@@ -261,6 +275,7 @@ export default function ClubForumsScreen() {
                       {f.name}
                     </Text>
                     <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
+                      {f.forum_type ? `${f.forum_type.replace('_', ' ').toUpperCase()} · ` : ''}
                       {f.posting_policy === 'admins_only' ? 'Editorial Announcements Only' : 'Open Reader Discussion'} · {visLabel}
                     </Text>
                   </View>
@@ -399,6 +414,102 @@ export default function ClubForumsScreen() {
             onSelect={(v) => setNewPolicy(v as 'everyone' | 'admins_only')}
           />
           <DestButton theme="forums" title="Publish Forum Column" loading={busy} onPress={() => void createForum()} />
+        </DestPanel>
+      ) : null}
+
+      {canManageForums || teams.length > 0 ? (
+        <DestPanel theme="forums">
+          <Text style={[styles.secTitle, { color: t.text, fontFamily: SERIF_FONT }]}>
+            Organizing Teams ({teams.length})
+          </Text>
+          {canManageForums ? (
+            <View style={{ gap: 8 }}>
+              <TextInput
+                value={teamName}
+                onChangeText={setTeamName}
+                placeholder="Team name (e.g., Technical, Design, Logistics)"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+              <DestButton
+                theme="forums"
+                title="Create Team & Auto-Provision Forum"
+                loading={busy}
+                onPress={async () => {
+                  if (!accessToken || !clubId || !teamName.trim()) return;
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    await apiRequest(`/clubs/${clubId}/teams`, {
+                      method: 'POST',
+                      token: accessToken,
+                      body: JSON.stringify({ name: teamName.trim() }),
+                    });
+                    setTeamName('');
+                    setFeedback('Organizing team created with dedicated forum!');
+                    await load();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Could not create team.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
+              <TextInput
+                value={inviteStudentId}
+                onChangeText={setInviteStudentId}
+                placeholder="Student UUID to invite to a team"
+                autoCapitalize="none"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+          ) : null}
+          {teams.map((tm) => (
+            <View key={tm.id} style={[styles.columnRow, { backgroundColor: t.surfaceAlt, borderColor: t.border }]}>
+              <Text style={[styles.forumName, { color: t.text, fontFamily: SERIF_FONT }]}>{tm.name}</Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                {tm.members.filter((m) => m.status === 'accepted').length} accepted ·{' '}
+                {tm.members.filter((m) => m.status === 'invited').length} invited
+              </Text>
+              <View style={styles.rowActions}>
+                {tm.forum_id ? (
+                  <DestButton
+                    theme="forums"
+                    title="Open Team Forum"
+                    variant="secondary"
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(student)/chat/[forumId]',
+                        params: { forumId: tm.forum_id!, title: `${tm.name} Team` },
+                      })
+                    }
+                  />
+                ) : null}
+                {canManageForums && inviteStudentId.trim() ? (
+                  <DestButton
+                    theme="forums"
+                    title="Invite Student"
+                    onPress={async () => {
+                      if (!accessToken) return;
+                      try {
+                        await apiRequest(`/clubs/teams/${tm.id}/invite`, {
+                          method: 'POST',
+                          token: accessToken,
+                          body: JSON.stringify({ user_id: inviteStudentId.trim() }),
+                        });
+                        setInviteStudentId('');
+                        setFeedback(`Invitation sent for ${tm.name}.`);
+                        await load();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Invite failed.');
+                      }
+                    }}
+                  />
+                ) : null}
+              </View>
+            </View>
+          ))}
         </DestPanel>
       ) : null}
     </DestinationScreen>

@@ -117,6 +117,22 @@ def _issue_session_tokens(
     )
 
 
+def _is_localhost_url(url: str) -> bool:
+    low = url.strip().lower()
+    return any(h in low for h in ("//localhost", "//127.0.0.1", "//0.0.0.0"))
+
+
+def _build_action_urls(path: str, raw_token: str) -> tuple[str, str | None]:
+    """Return (primary_url, deep_link_url) without exposing localhost as a public phone link."""
+    settings = get_settings()
+    deep_link = f"campusline://{path.lstrip('/')}?token={raw_token}"
+    base = settings.public_app_url.strip().rstrip("/")
+    if not base or _is_localhost_url(base):
+        # Never claim localhost works from a physical device — prefer the native app deep link.
+        return deep_link, deep_link
+    return f"{base}/{path.lstrip('/')}?token={raw_token}", deep_link
+
+
 def _create_pending_verification(
     db: Session,
     *,
@@ -137,6 +153,48 @@ def _create_pending_verification(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this college email already exists.",
         )
+
+    # Apply college verification policy rules (only when configured for that college).
+    import re
+
+    from app.models.stage1 import CollegeVerificationPolicy
+
+    policy = (
+        db.query(CollegeVerificationPolicy)
+        .filter(CollegeVerificationPolicy.college_id == domain_row.college_id)
+        .first()
+    )
+    if policy is not None:
+        if role_intent == "student":
+            reg_no = str(payload.get("reg_number") or "").strip()
+            if policy.student_id_prefix and not reg_no.startswith(policy.student_id_prefix):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Student registration number must start with '{policy.student_id_prefix}'.",
+                )
+            if policy.student_reg_regex and not re.fullmatch(policy.student_reg_regex, reg_no):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Student registration number does not match your college's required format.",
+                )
+            gy = payload.get("grad_year")
+            if isinstance(gy, int):
+                if policy.eligible_grad_year_min is not None and gy < policy.eligible_grad_year_min:
+                    raise HTTPException(status_code=422, detail=f"Graduation year must be >= {policy.eligible_grad_year_min}.")
+                if policy.eligible_grad_year_max is not None and gy > policy.eligible_grad_year_max:
+                    raise HTTPException(status_code=422, detail=f"Graduation year must be <= {policy.eligible_grad_year_max}.")
+        elif role_intent == "faculty_mgmt":
+            emp_id = str(payload.get("employee_id") or "").strip()
+            if policy.faculty_id_prefix and not emp_id.startswith(policy.faculty_id_prefix):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Faculty employee ID must start with '{policy.faculty_id_prefix}'.",
+                )
+            if policy.faculty_emp_regex and not re.fullmatch(policy.faculty_emp_regex, emp_id):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Faculty employee ID does not match your college's required format.",
+                )
 
     # Invalidate older unconsumed verification links for this email.
     now = datetime.now(UTC)
@@ -170,28 +228,39 @@ def _create_pending_verification(
     )
     db.commit()
 
-    verify_url = f"{settings.public_app_url}/verify-email?token={raw_token}"
+    verify_url, deep_link = _build_action_urls("verify-email", raw_token)
+    body_lines = [
+        "Welcome to CampusLine!",
+        "",
+        f"Open this single-use link to create your account (expires in {settings.email_verify_ttl_minutes} minutes):",
+        verify_url,
+    ]
+    if deep_link and deep_link != verify_url:
+        body_lines.extend(["", f"Or open directly in the CampusLine mobile app:\n{deep_link}"])
+    body_lines.extend([
+        "",
+        "If the link does not open on your phone, paste this verification token in the Verify Email screen:",
+        raw_token,
+        "",
+        "If you did not request this, you can safely ignore this message.",
+    ])
     send_email(
         to_email=normalized_email,
         subject="Verify your CampusLine college email",
-        body_text=(
-            f"Welcome to CampusLine!\n\n"
-            f"Click the single-use link below to create your account (expires in "
-            f"{settings.email_verify_ttl_minutes} minutes):\n{verify_url}\n\n"
-            f"If you did not request this, you can safely ignore this message."
-        ),
+        body_text="\n".join(body_lines),
         action_url=verify_url,
     )
 
     resp = {
         "message": (
             "Verification link sent to your college email. "
-            "Your account will be created only after you click it."
+            "Your account will be created only after you verify it."
         ),
         "expires_in_minutes": settings.email_verify_ttl_minutes,
+        "uses_deep_link": verify_url.startswith("campusline://"),
     }
     if settings.app_env == "development":
-        resp["dev_verification_hint"] = "Check backend/storage/mail_outbox for the local email JSON."
+        resp["dev_verification_hint"] = "Check backend/storage/mail_outbox for the verification link/token."
     return resp
 
 
@@ -512,7 +581,7 @@ def request_password_reset(request: Request, body: PasswordResetRequest, db: Ses
         )
         db.commit()
 
-        reset_url = f"{settings.public_app_url}/reset-password?token={raw_token}"
+        reset_url, _ = _build_action_urls("reset-password", raw_token)
         send_email(
             to_email=user.email,
             subject="Reset your CampusLine password",

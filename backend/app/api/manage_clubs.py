@@ -51,7 +51,6 @@ from app.schemas.stage2 import (
 )
 from app.services.audit import notify_user, write_audit
 from app.services.club_authz import (
-    CLUB_ROLE_ALLOWED_USER_ROLES,
     ClubCapability,
     assert_empty_permissions_json,
     assert_not_sole_faculty_coordinator,
@@ -555,82 +554,17 @@ def appoint_club_role(
     user: User = Depends(require_faculty_mgmt),
     db: Session = Depends(get_db),
 ):
-    """Appoint a faculty or student coordinator role (faculty coordinator only, empty permissions_json)."""
+    """Coordinator/advisor appointments require invitation acceptance (no silent direct additions)."""
     assert_empty_permissions_json(body.permissions_json)
     needed = _role_management_capability(body.role)
 
     try:
         configure_mutation_timeouts(db)
-        club, _ = _require_locked_club_capability(db, club_id, user, needed)
-
-        target_user = (
-            db.query(User)
-            .filter(User.id == body.user_id, User.college_id == club.college_id)
-            .first()
+        _require_locked_club_capability(db, club_id, user, needed)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Direct coordinator/advisor appointments are disabled. Send an invitation via POST /manage/clubs/{club_id}/invitations instead.",
         )
-        if target_user is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found in your college")
-        if target_user.status != "active":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Target user account is not active.",
-            )
-        allowed_user_roles = CLUB_ROLE_ALLOWED_USER_ROLES.get(body.role, frozenset())
-        if target_user.role not in allowed_user_roles:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Role '{body.role}' requires a user with role: {', '.join(sorted(allowed_user_roles))}.",
-            )
-
-        existing = (
-            db.query(ClubRole.id)
-            .filter(
-                ClubRole.college_id == club.college_id,
-                ClubRole.club_id == club.id,
-                ClubRole.user_id == target_user.id,
-                ClubRole.role == body.role,
-                ClubRole.removed_at.is_(None),
-            )
-            .with_for_update()
-            .first()
-        )
-        if existing is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="User already holds this active role in the club.",
-            )
-
-        role_row = ClubRole(
-            college_id=club.college_id,
-            club_id=club.id,
-            user_id=target_user.id,
-            role=body.role,
-            custom_title=body.custom_title.strip() if body.custom_title else None,
-            permissions_json={},
-            appointed_by_user_id=user.id,
-        )
-        try:
-            with db.begin_nested():
-                db.add(role_row)
-                db.flush()
-        except IntegrityError:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="User already holds this active role in the club.",
-            ) from None
-
-        write_audit(
-            db,
-            action="club.role_appointed",
-            entity_type="club_role",
-            entity_id=role_row.id,
-            actor_user_id=user.id,
-            college_id=club.college_id,
-            metadata={"club_id": str(club.id), "target_user_id": str(target_user.id), "role": body.role},
-        )
-        response = _serialize_role(role_row, club_name=club.name, member=target_user)
-        db.commit()
-        return response
     except OperationalError as exc:
         handle_pg_concurrency_error(db, exc)
         raise

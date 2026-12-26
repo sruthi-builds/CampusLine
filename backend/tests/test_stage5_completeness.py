@@ -160,10 +160,14 @@ def test_paid_fest_pass_flow_and_webhook_idempotency(s5_env):
             "end_at": (now + timedelta(days=12)).isoformat(),
             "od_per_day": True,
             "max_sub_events_per_club": 1,
+            "is_paid": True,
+            "pass_price_paise": 50000,
+            "pass_capacity": 50,
         },
     )
     assert fest.status_code == 201, fest.text
-    fest_id = fest.json()["id"]
+    fest_data = fest.json()
+    fest_id = fest_data["id"]
 
     # Assign student coordinator to fest & test max_sub_events_per_club enforcement
     assign = client.post(f"/api/v1/fests/{fest_id}/coordinators", headers=fac_h, json={"user_id": ids["s1_id"]})
@@ -211,14 +215,16 @@ def test_paid_fest_pass_flow_and_webhook_idempotency(s5_env):
     assert od_csv.status_code == 200
     assert "text/csv" in od_csv.headers["content-type"]
 
-    # Paid fest pass MUST start pending_payment (no free bypass!)
-    fp = client.post(
+    # Single-pass paid fest MUST start pending_payment (no free bypass!)
+    pass_id = fest_data["pass_id"]
+    assert pass_id is not None
+    # Creating a second pass tier on the same fest is rejected under the single-pass model
+    dup_fp = client.post(
         f"/api/v1/fests/{fest_id}/passes",
         headers=fac_h,
         json={"name": "Gold Pass", "pass_type": "common", "price_paise": 50000, "capacity": 50},
     )
-    assert fp.status_code == 201, fp.text
-    pass_id = fp.json()["id"]
+    assert dup_fp.status_code == 409, dup_fp.text
 
     buy1 = client.post(f"/api/v1/fests/passes/{pass_id}/purchase", headers=s1_h, json={"selected_event_ids": []})
     assert buy1.status_code == 201, buy1.text
@@ -517,14 +523,16 @@ def test_razorpay_empty_payment_id_guard(s5_env):
             "name": "Refund Guard Fest",
             "start_at": (now + timedelta(days=10)).isoformat(),
             "end_at": (now + timedelta(days=11)).isoformat(),
+            "is_paid": True,
+            "pass_price_paise": 30000,
+            "pass_capacity": 10,
         },
     ).json()
-    fp = client.post(
-        f"/api/v1/fests/{fest['id']}/passes",
-        headers=fac_h,
-        json={"name": "Paid Pass", "pass_type": "common", "price_paise": 30000, "capacity": 10},
+    purch = client.post(
+        f"/api/v1/fests/passes/{fest['pass_id']}/purchase",
+        headers=s1_h,
+        json={"selected_event_ids": []},
     ).json()
-    purch = client.post(f"/api/v1/fests/passes/{fp['id']}/purchase", headers=s1_h, json={"selected_event_ids": []}).json()
     with Local() as db:
         row = db.query(FestPassPurchase).filter(FestPassPurchase.id == UUID(purch["id"])).one()
         row.status = "confirmed"
@@ -673,14 +681,16 @@ def test_payment_status_endpoint_is_server_authoritative_and_isolated(s5_env):
             "name": "Status Fest",
             "start_at": (now + timedelta(days=8)).isoformat(),
             "end_at": (now + timedelta(days=9)).isoformat(),
+            "is_paid": True,
+            "pass_price_paise": 10000,
+            "pass_capacity": 10,
         },
     ).json()
-    fp = client.post(
-        f"/api/v1/fests/{fest['id']}/passes",
-        headers=fac_h,
-        json={"name": "Silver Pass", "pass_type": "common", "price_paise": 10000, "capacity": 10},
+    purch = client.post(
+        f"/api/v1/fests/passes/{fest['pass_id']}/purchase",
+        headers=s1_h,
+        json={"selected_event_ids": []},
     ).json()
-    purch = client.post(f"/api/v1/fests/passes/{fp['id']}/purchase", headers=s1_h, json={"selected_event_ids": []}).json()
     foid = purch["payment_order"]["provider_order_id"]
 
     fst = client.get(f"/api/v1/payments/status?provider_order_id={foid}", headers=s1_h).json()

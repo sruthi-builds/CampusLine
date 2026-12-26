@@ -230,16 +230,16 @@ def report_message(
 
 @router.get("/notifications")
 def list_my_notifications(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    unread_only: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = (
-        db.query(Notification)
-        .filter(Notification.user_id == user.id)
-        .order_by(Notification.created_at.desc())
-        .limit(50)
-        .all()
-    )
+    q = db.query(Notification).filter(Notification.user_id == user.id)
+    if unread_only:
+        q = q.filter(Notification.read_at.is_(None))
+    rows = q.order_by(Notification.created_at.desc()).offset(offset).limit(limit).all()
     return [
         {
             "id": str(n.id),
@@ -254,6 +254,19 @@ def list_my_notifications(
     ]
 
 
+@router.get("/notifications/unread-count")
+def get_unread_notification_count(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    count = (
+        db.query(Notification.id)
+        .filter(Notification.user_id == user.id, Notification.read_at.is_(None))
+        .count()
+    )
+    return {"unread_count": count}
+
+
 @router.post("/notifications/{notification_id}/read")
 def mark_notification_read(
     notification_id: UUID,
@@ -263,13 +276,24 @@ def mark_notification_read(
     note = (
         db.query(Notification)
         .filter(Notification.id == notification_id, Notification.user_id == user.id)
+        .with_for_update()
         .first()
     )
     if note is None:
         raise HTTPException(status_code=404, detail="Notification not found")
-    note.read_at = datetime.now(UTC)
-    db.commit()
-    return {"id": str(note.id), "read_at": note.read_at.isoformat()}
+    if note.read_at is None:
+        note.read_at = datetime.now(UTC)
+        db.commit()
+    unread_count = (
+        db.query(Notification.id)
+        .filter(Notification.user_id == user.id, Notification.read_at.is_(None))
+        .count()
+    )
+    return {
+        "id": str(note.id),
+        "read_at": note.read_at.isoformat(),
+        "unread_count": unread_count,
+    }
 
 
 @router.post("/notifications/read-all")
@@ -284,7 +308,7 @@ def mark_all_notifications_read(
         .update({"read_at": now})
     )
     db.commit()
-    return {"marked_read": updated}
+    return {"marked_read": updated, "unread_count": 0}
 
 
 @router.get("/notifications/preferences")

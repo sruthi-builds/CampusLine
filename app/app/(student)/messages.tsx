@@ -186,6 +186,27 @@ export default function MessagesScreen() {
     }
   };
 
+  const isFaculty = user?.role === 'faculty_mgmt';
+
+  if (isFaculty) {
+    return (
+      <DestinationScreen
+        theme="messages"
+        kicker="Campus Post Office"
+        title="Student Direct Messages"
+        subtitle="Faculty communication uses dedicated Club & College Forums."
+      >
+        <DestPanel theme="messages">
+          <DestBanner
+            theme="messages"
+            tone="info"
+            text="Direct messages are student-only. Faculty coordinators communicate through club and college-level forums."
+          />
+        </DestPanel>
+      </DestinationScreen>
+    );
+  }
+
   return (
     <DestinationScreen
       theme="messages"

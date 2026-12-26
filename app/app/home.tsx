@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import { Banner, Card, Field, PrimaryButton } from '@/components/UI';
@@ -54,6 +55,7 @@ export default function HomeScreen() {
   const isDark = resolved === 'dark';
 
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showSafety, setShowSafety] = useState(false);
   const [query, setQuery] = useState('');
@@ -76,8 +78,12 @@ export default function HomeScreen() {
   const loadNotifications = useCallback(async () => {
     if (!accessToken) return;
     try {
-      const notes = await apiRequest<NotificationRow[]>('/notifications', { token: accessToken });
-      setNotifications(notes);
+      const [notes, uc] = await Promise.all([
+        apiRequest<NotificationRow[]>('/notifications?limit=10', { token: accessToken }),
+        apiRequest<{ unread_count: number }>('/notifications/unread-count', { token: accessToken }),
+      ]);
+      setNotifications(Array.isArray(notes) ? notes : []);
+      setUnreadCount(uc.unread_count);
     } catch {
       // Keep town screen responsive even if notification sync fails briefly
     }
@@ -86,6 +92,12 @@ export default function HomeScreen() {
   useEffect(() => {
     void loadNotifications();
   }, [loadNotifications]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadNotifications();
+    }, [loadNotifications])
+  );
 
   const openForumsPicker = useCallback(async () => {
     if (!accessToken) return;
@@ -132,7 +144,11 @@ export default function HomeScreen() {
         void openForumsPicker();
         break;
       case 'messages':
-        router.push('/(student)/messages');
+        if (user?.role === 'faculty_mgmt') {
+          void openForumsPicker();
+        } else {
+          router.push('/(student)/messages');
+        }
         break;
       case 'calendar':
         router.push('/(student)/calendar');
@@ -201,25 +217,48 @@ export default function HomeScreen() {
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase() || '')
     .join('');
-  const unreadCount = notifications.filter((n) => !n.read_at).length;
   const hasJoinedForumClub = forumChoices.some((c) => c.isMember);
 
-  const shortcuts: SheetShortcut[] = isActiveCollegeMember
-    ? [
-        { label: 'College Fests', sub: 'Sub-events & passes', color: '#F59E0B', onPress: () => router.push('/(student)/fests') },
-        { label: 'My Memberships', sub: 'Official club roles', color: '#A855F7', onPress: () => router.push('/(student)/my-memberships') },
-        { label: 'My Applications', sub: 'Pending & past', color: '#EC4899', onPress: () => router.push('/(student)/my-applications') },
-        { label: 'Notifications', sub: unreadCount > 0 ? `${unreadCount} unread` : 'Inbox & prefs', color: '#FB923C', onPress: () => router.push('/(student)/notifications') },
-        { label: 'Calendar', sub: 'Personal & college', color: '#FACC15', onPress: () => router.push('/(student)/calendar') },
-        { label: 'Ticket Wallet', sub: 'Offline QR passes', color: '#38BDF8', onPress: () => router.push('/(student)/wallet') },
-        { label: 'Student Profile', sub: 'Library dossier', color: '#C084FC', onPress: () => router.push('/(student)/profile') },
-        { label: 'Direct Messages', sub: 'Post Office chats', color: '#60A5FA', onPress: () => router.push('/(student)/messages') },
-        { label: 'Teammates', sub: 'Campus Garden calls', color: '#4ADE80', onPress: () => router.push('/(student)/teammates') },
-        { label: 'Clubs Counter', sub: 'Railway Station', color: '#D8B4FE', onPress: () => router.push('/(student)/clubs') },
-        { label: 'Events Wheel', sub: 'London Eye', color: '#FBBF24', onPress: () => router.push('/(student)/events') },
-        { label: 'Forums', sub: 'Newspaper Office', color: '#FCD34D', onPress: () => void openForumsPicker() },
-      ]
-    : [];
+  const shortcuts: SheetShortcut[] = !isActiveCollegeMember
+    ? []
+    : user.role === 'faculty_mgmt'
+      ? [
+          { label: 'Manage Clubs', sub: 'Coordinators & roles', color: '#A855F7', onPress: () => router.push('/(manage)/manage-clubs') },
+          { label: 'Manage Events & QR', sub: 'Create, scan & analytics', color: '#FBBF24', onPress: () => router.push('/(manage)/manage-events') },
+          { label: 'College Fests', sub: 'Single-pass & reports', color: '#F59E0B', onPress: () => router.push('/(student)/fests') },
+          { label: 'College Calendar', sub: 'Events, fests & duties', color: '#FACC15', onPress: () => router.push('/(student)/calendar') },
+          {
+            label: 'Faculty Common Room',
+            sub: 'College faculty forum',
+            color: '#60A5FA',
+            onPress: () => {
+              if (!accessToken) return;
+              apiRequest<{ id: string; name: string }>('/forums/college-faculty', { token: accessToken })
+                .then((f) => router.push({ pathname: '/(student)/chat/[forumId]', params: { forumId: f.id, title: f.name } }))
+                .catch((err) => setError(err instanceof Error ? err.message : 'Could not open faculty forum.'));
+            },
+          },
+          { label: 'College Admin', sub: 'Verification & domains', color: '#38BDF8', onPress: () => router.push('/college-admin') },
+          { label: 'Faculty Forums', sub: 'Club discussions', color: '#FCD34D', onPress: () => void openForumsPicker() },
+          { label: 'Notifications', sub: unreadCount > 0 ? `${unreadCount} unread` : 'Inbox & prefs', color: '#FB923C', onPress: () => router.push('/(student)/notifications') },
+          { label: 'Clubs Counter', sub: 'Browse college clubs', color: '#D8B4FE', onPress: () => router.push('/(student)/clubs') },
+          { label: 'Events Wheel', sub: 'View published events', color: '#FDE047', onPress: () => router.push('/(student)/events') },
+          { label: 'Profile', sub: 'Faculty dossier', color: '#C084FC', onPress: () => router.push('/(student)/profile') },
+        ]
+      : [
+          { label: 'College Fests', sub: 'Sub-events & pass', color: '#F59E0B', onPress: () => router.push('/(student)/fests') },
+          { label: 'My Memberships', sub: 'Official club roles', color: '#A855F7', onPress: () => router.push('/(student)/my-memberships') },
+          { label: 'My Applications', sub: 'Pending & past', color: '#EC4899', onPress: () => router.push('/(student)/my-applications') },
+          { label: 'Notifications', sub: unreadCount > 0 ? `${unreadCount} unread` : 'Inbox & prefs', color: '#FB923C', onPress: () => router.push('/(student)/notifications') },
+          { label: 'Calendar', sub: 'Personal & college', color: '#FACC15', onPress: () => router.push('/(student)/calendar') },
+          { label: 'Ticket Wallet', sub: 'Offline QR passes', color: '#38BDF8', onPress: () => router.push('/(student)/wallet') },
+          { label: 'Student Profile', sub: 'Library dossier', color: '#C084FC', onPress: () => router.push('/(student)/profile') },
+          { label: 'Direct Messages', sub: 'Post Office chats', color: '#60A5FA', onPress: () => router.push('/(student)/messages') },
+          { label: 'Teammates', sub: 'Campus Garden calls', color: '#4ADE80', onPress: () => router.push('/(student)/teammates') },
+          { label: 'Clubs Counter', sub: 'Railway Station', color: '#D8B4FE', onPress: () => router.push('/(student)/clubs') },
+          { label: 'Events Wheel', sub: 'London Eye', color: '#FBBF24', onPress: () => router.push('/(student)/events') },
+          { label: 'Forums', sub: 'Newspaper Office', color: '#FCD34D', onPress: () => void openForumsPicker() },
+        ];
 
   return (
     <View style={styles.root}>

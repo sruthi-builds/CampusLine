@@ -152,29 +152,24 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     # Cross-college faculty gets 404.
     assert client.get(f"/api/v1/manage/clubs/{club_id}/members", headers=headers["fac2"]).status_code == 404
 
-    # Appoint advisor + student_coordinator.
-    r_adv = client.post(
-        f"/api/v1/manage/clubs/{club_id}/roles",
-        headers=headers["fac1"],
-        json={"user_id": str(ids["adv1"]), "role": "advisor", "custom_title": "Mentor"},
-    )
-    assert r_adv.status_code == 201
-    r_sc = client.post(
-        f"/api/v1/manage/clubs/{club_id}/roles",
-        headers=headers["fac1"],
-        json={"user_id": str(ids["stu_coord"]), "role": "student_coordinator", "custom_title": "President"},
-    )
-    assert r_sc.status_code == 201
-    sc_role_id = r_sc.json()["id"]
-
-    # Role compatibility & empty permissions_json enforced.
+    # Direct silent coordinator/advisor appointment endpoint is closed (409 -> use invitations).
     assert (
         client.post(
             f"/api/v1/manage/clubs/{club_id}/roles",
             headers=headers["fac1"],
-            json={"user_id": str(ids["stu_app"]), "role": "advisor"},
+            json={"user_id": str(ids["adv1"]), "role": "advisor", "custom_title": "Mentor"},
         ).status_code
         == 409
+    )
+
+    # Role compatibility & empty permissions_json enforced on invitations too.
+    assert (
+        client.post(
+            f"/api/v1/manage/clubs/{club_id}/invitations",
+            headers=headers["fac1"],
+            json={"to_user_id": str(ids["stu_app"]), "role": "advisor"},
+        ).status_code
+        == 422
     )
     assert (
         client.post(
@@ -184,6 +179,39 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
         ).status_code
         == 422
     )
+
+    # Invite & accept advisor + student_coordinator.
+    inv_adv = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
+        headers=headers["fac1"],
+        json={"to_user_id": str(ids["adv1"]), "role": "advisor", "custom_title": "Mentor"},
+    )
+    assert inv_adv.status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/clubs/invitations/{inv_adv.json()['id']}/respond",
+            headers=headers["adv1"],
+            json={"decision": "accepted"},
+        ).status_code
+        == 200
+    )
+    inv_sc = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
+        headers=headers["fac1"],
+        json={"to_user_id": str(ids["stu_coord"]), "role": "student_coordinator", "custom_title": "President"},
+    )
+    assert inv_sc.status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/clubs/invitations/{inv_sc.json()['id']}/respond",
+            headers=headers["stu_coord"],
+            json={"decision": "accepted"},
+        ).status_code
+        == 200
+    )
+    adv_mems = client.get(f"/api/v1/manage/clubs/{club_id}/members", headers=headers["fac1"]).json()["items"]
+    adv_role_id = next(m["id"] for m in adv_mems if m["user_id"] == str(ids["adv1"]) and m["role"] == "advisor")
+    sc_role_id = next(m["id"] for m in adv_mems if m["user_id"] == str(ids["stu_coord"]) and m["role"] == "student_coordinator")
 
     # Advisor is strictly read-only.
     assert client.get(f"/api/v1/manage/clubs/{club_id}/members", headers=headers["adv1"]).status_code == 200
@@ -212,13 +240,22 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     )
     assert client.patch(f"/api/v1/manage/clubs/{club_id}", headers=headers["stu_coord"], json={"name": "Hack"}).status_code == 403
     assert client.patch(f"/api/v1/manage/clubs/{club_id}/payments", headers=headers["stu_coord"], json={"payments_disabled": True}).status_code == 403
-    assert client.delete(f"/api/v1/manage/clubs/{club_id}/roles/{r_adv.json()['id']}", headers=headers["stu_coord"]).status_code == 403
+    assert client.delete(f"/api/v1/manage/clubs/{club_id}/roles/{adv_role_id}", headers=headers["stu_coord"]).status_code == 403
     assert client.delete(f"/api/v1/manage/clubs/{club_id}/roles/{sc_role_id}", headers=headers["stu_coord"]).status_code == 200
-    # Note: self-leave IS allowed for student_coordinator above; verify they cannot approve/appoint others:
-    client.post(
-        f"/api/v1/manage/clubs/{club_id}/roles",
+    # Note: self-leave IS allowed for student_coordinator above; re-invite & accept:
+    inv_sc2 = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=headers["fac1"],
-        json={"user_id": str(ids["stu_coord"]), "role": "student_coordinator"},
+        json={"to_user_id": str(ids["stu_coord"]), "role": "student_coordinator"},
+    )
+    assert inv_sc2.status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/clubs/invitations/{inv_sc2.json()['id']}/respond",
+            headers=headers["stu_coord"],
+            json={"decision": "accepted"},
+        ).status_code
+        == 200
     )
     dec = client.post(
         f"/api/v1/manage/clubs/{club_id}/applications/{app_id}/decision",

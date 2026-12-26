@@ -20,6 +20,7 @@ from app.api import (
     student_clubs,
     verification,
     wallet,
+    workflows,
 )
 from app.core.config import get_settings
 
@@ -64,3 +65,4 @@ app.include_router(wallet.router, prefix=prefix)
 app.include_router(forums.router, prefix=prefix)
 app.include_router(social_fests.router, prefix=prefix)
 app.include_router(media.router, prefix=prefix)
+app.include_router(workflows.router, prefix=prefix)
