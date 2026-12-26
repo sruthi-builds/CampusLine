@@ -38,7 +38,10 @@ export default function StudentLayout() {
         contentStyle: { backgroundColor: palette.background },
       }}
     >
-      <Stack.Screen name="clubs" options={{ title: 'Clubs' }} />
+      <Stack.Screen name="clubs" options={{ title: 'Clubs Counter' }} />
+      <Stack.Screen name="club/[clubId]" options={{ title: 'Club Details' }} />
+      <Stack.Screen name="my-memberships" options={{ title: 'My Memberships' }} />
+      <Stack.Screen name="my-applications" options={{ title: 'My Applications' }} />
     </Stack>
   );
 }

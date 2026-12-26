@@ -65,7 +65,7 @@ Owned exclusively by `feature/student-work`. Stub prefix: `/clubs`.
 | `DELETE /clubs/{club_id}/follow` | `require_college_member` | `ClubFollowOut` | Idempotent. |
 | `POST /clubs/{club_id}/applications` | `require_student` | `201 ClubApplicationOut` | `409` if already active member or pending application exists. |
 | `GET /clubs/my/applications` | `require_student` | `PageOut[ClubApplicationOut]` | Caller's own applications only. |
-| `DELETE /clubs/{club_id}/applications/{app_id}` | `require_student` | `ClubApplicationOut` | Sets `status="withdrawn"`. `409` if not pending or not owner. |
+| `DELETE /clubs/{club_id}/applications/{app_id}` | `require_student` | `ClubApplicationOut` | Sets `status="withdrawn"`. `404` if not found or not owner (avoids leaking application existence); `409` if owner and not pending. |
 | `GET /clubs/my/memberships` | `require_college_member` | `ClubRoleOut[]` | Active memberships/roles for caller. |
 
 ---
