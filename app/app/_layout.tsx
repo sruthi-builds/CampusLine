@@ -22,6 +22,7 @@ function RootNavigator() {
         <Stack.Screen name="login" options={{ title: 'Log In' }} />
         <Stack.Screen name="register" options={{ title: 'Create Account' }} />
         <Stack.Screen name="verify-email" options={{ title: 'Verify College Email' }} />
+        <Stack.Screen name="activate-account" options={{ title: 'Activate Account' }} />
         <Stack.Screen name="forgot-password" options={{ title: 'Forgot Password' }} />
         <Stack.Screen name="reset-password" options={{ title: 'Reset Password' }} />
         <Stack.Screen name="id-check" options={{ title: 'Live ID Verification' }} />

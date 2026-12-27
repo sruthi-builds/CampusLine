@@ -157,15 +157,19 @@ class CollegePolicyUpdate(BaseModel):
     faculty_id_prefix: str | None = Field(default=None, max_length=40)
     eligible_grad_year_min: int | None = Field(default=None, ge=2020, le=2045)
     eligible_grad_year_max: int | None = Field(default=None, ge=2020, le=2045)
+    require_id_verification_self_reg: bool = True
+    require_id_verification_bulk: bool = True
     auto_approve_enabled: bool = False
 
 
 class CollegeDomainCreate(BaseModel):
     domain: str = Field(min_length=3, max_length=255)
+    allowed_role: str = Field(default="both", pattern="^(both|student|faculty_mgmt)$")
 
 
 class CollegeDomainToggle(BaseModel):
-    is_active: bool
+    is_active: bool | None = None
+    allowed_role: str | None = Field(default=None, pattern="^(both|student|faculty_mgmt)$")
 
 
 class CollegeIdDecision(BaseModel):
@@ -391,6 +395,8 @@ def get_college_policy(user: User = Depends(_require_college_admin), db: Session
             "faculty_id_prefix": None,
             "eligible_grad_year_min": None,
             "eligible_grad_year_max": None,
+            "require_id_verification_self_reg": True,
+            "require_id_verification_bulk": True,
             "auto_approve_enabled": False,
         }
     return {
@@ -401,6 +407,8 @@ def get_college_policy(user: User = Depends(_require_college_admin), db: Session
         "faculty_id_prefix": pol.faculty_id_prefix,
         "eligible_grad_year_min": pol.eligible_grad_year_min,
         "eligible_grad_year_max": pol.eligible_grad_year_max,
+        "require_id_verification_self_reg": pol.require_id_verification_self_reg,
+        "require_id_verification_bulk": pol.require_id_verification_bulk,
         "auto_approve_enabled": pol.auto_approve_enabled,
     }
 
@@ -435,6 +443,8 @@ def update_college_policy(
     pol.faculty_id_prefix = body.faculty_id_prefix.strip() if body.faculty_id_prefix else None
     pol.eligible_grad_year_min = body.eligible_grad_year_min
     pol.eligible_grad_year_max = body.eligible_grad_year_max
+    pol.require_id_verification_self_reg = body.require_id_verification_self_reg
+    pol.require_id_verification_bulk = body.require_id_verification_bulk
     pol.auto_approve_enabled = False
     pol.updated_by_user_id = user.id
     write_audit(
@@ -444,7 +454,10 @@ def update_college_policy(
         entity_id=user.college_id,
         actor_user_id=user.id,
         college_id=user.college_id,
-        metadata={"auto_approve_enabled": pol.auto_approve_enabled},
+        metadata={
+            "require_id_verification_self_reg": pol.require_id_verification_self_reg,
+            "require_id_verification_bulk": pol.require_id_verification_bulk,
+        },
     )
     db.commit()
     return get_college_policy(user, db)
@@ -541,7 +554,10 @@ def college_admin_list_domains(user: User = Depends(_require_college_admin), db:
         .order_by(CollegeDomain.domain.asc())
         .all()
     )
-    return [{"id": str(d.id), "domain": d.domain, "is_active": d.is_active} for d in rows]
+    return [
+        {"id": str(d.id), "domain": d.domain, "is_active": d.is_active, "allowed_role": d.allowed_role}
+        for d in rows
+    ]
 
 
 @router.post("/college-admin/domains", status_code=status.HTTP_201_CREATED)
@@ -558,7 +574,12 @@ def college_admin_add_domain(
         exists = db.query(CollegeDomain.id).filter(CollegeDomain.domain == dom_clean).first() is not None
     if exists:
         raise HTTPException(status_code=409, detail=f"Domain '{dom_clean}' is already registered.")
-    dom = CollegeDomain(college_id=user.college_id, domain=dom_clean, is_active=True)
+    dom = CollegeDomain(
+        college_id=user.college_id,
+        domain=dom_clean,
+        allowed_role=body.allowed_role,
+        is_active=True,
+    )
     db.add(dom)
     db.flush()
     write_audit(
@@ -568,9 +589,9 @@ def college_admin_add_domain(
         entity_id=dom.id,
         actor_user_id=user.id,
         college_id=user.college_id,
-        metadata={"domain": dom_clean},
+        metadata={"domain": dom_clean, "allowed_role": dom.allowed_role},
     )
-    out = {"id": str(dom.id), "domain": dom.domain, "is_active": dom.is_active}
+    out = {"id": str(dom.id), "domain": dom.domain, "is_active": dom.is_active, "allowed_role": dom.allowed_role}
     db.commit()
     return out
 
@@ -585,18 +606,21 @@ def college_admin_toggle_domain(
     dom = db.query(CollegeDomain).filter(CollegeDomain.id == domain_id, CollegeDomain.college_id == user.college_id).first()
     if dom is None:
         raise HTTPException(status_code=404, detail="Domain not found in your college.")
-    dom.is_active = body.is_active
+    if body.is_active is not None:
+        dom.is_active = body.is_active
+    if body.allowed_role is not None:
+        dom.allowed_role = body.allowed_role
     write_audit(
         db,
-        action="college_admin.domain_toggled",
+        action="college_admin.domain_updated",
         entity_type="college_domain",
         entity_id=dom.id,
         actor_user_id=user.id,
         college_id=user.college_id,
-        metadata={"domain": dom.domain, "is_active": dom.is_active},
+        metadata={"domain": dom.domain, "is_active": dom.is_active, "allowed_role": dom.allowed_role},
     )
     db.commit()
-    return {"id": str(dom.id), "domain": dom.domain, "is_active": dom.is_active}
+    return {"id": str(dom.id), "domain": dom.domain, "is_active": dom.is_active, "allowed_role": dom.allowed_role}
 
 
 # ---------------------------------------------------------------------------

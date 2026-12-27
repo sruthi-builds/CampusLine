@@ -45,10 +45,14 @@ class College(Base):
 
 class CollegeDomain(Base):
     __tablename__ = "college_domains"
+    __table_args__ = (
+        CheckConstraint("allowed_role IN ('both', 'student', 'faculty_mgmt')", name="ck_college_domains_allowed_role"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
     domain: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    allowed_role: Mapped[str] = mapped_column(String(20), nullable=False, default="both")
     added_by_founder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -61,7 +65,7 @@ class User(Base):
     __table_args__ = (
         CheckConstraint("role IN ('student', 'faculty_mgmt', 'founder')", name="ck_users_role"),
         CheckConstraint(
-            "status IN ('pending_id', 'id_review', 'retake', 'rejected', 'active', 'disabled', 'graduated')",
+            "status IN ('pending_activation', 'pending_id', 'id_review', 'retake', 'rejected', 'active', 'disabled', 'graduated')",
             name="ck_users_status",
         ),
         CheckConstraint(
@@ -331,6 +335,71 @@ class CollegeVerificationPolicy(Base):
     faculty_id_prefix: Mapped[str | None] = mapped_column(String(40))
     eligible_grad_year_min: Mapped[int | None] = mapped_column(Integer)
     eligible_grad_year_max: Mapped[int | None] = mapped_column(Integer)
+    require_id_verification_self_reg: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    require_id_verification_bulk: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     auto_approve_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class AccountActivation(Base):
+    __tablename__ = "account_activations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class BulkImportBatch(Base):
+    __tablename__ = "bulk_import_batches"
+    __table_args__ = (
+        CheckConstraint("file_format IN ('csv', 'xlsx')", name="ck_bulk_import_file_format"),
+        CheckConstraint("status IN ('previewed', 'committed', 'failed')", name="ck_bulk_import_status"),
+        UniqueConstraint("college_id", "id", name="uq_bulk_import_batches_college_id_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    uploaded_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_format: Mapped[str] = mapped_column(String(10), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="previewed", index=True)
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    valid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    invalid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    provisioned_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    committed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BulkImportRow(Base):
+    __tablename__ = "bulk_import_rows"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('valid', 'invalid', 'provisioned', 'skipped_duplicate', 'email_failed')",
+            name="ck_bulk_import_row_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    batch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bulk_import_batches.id", ondelete="CASCADE"), nullable=False, index=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, default="")
+    reg_number: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    name: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    batch: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    grad_year: Mapped[int | None] = mapped_column(Integer)
+    stream: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    specialization: Mapped[str | None] = mapped_column(String(120))
+    class_section: Mapped[str | None] = mapped_column(String(32))
+    is_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    errors_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    provisioned_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    activation_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="invalid")
