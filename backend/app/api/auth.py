@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_session_id, get_current_user
@@ -26,8 +27,10 @@ from app.core.security import (
     verify_password,
 )
 from app.models.stage1 import (
+    AccountActivation,
     College,
     CollegeDomain,
+    CollegeVerificationPolicy,
     EmailVerification,
     FacultyProfile,
     PasswordReset,
@@ -81,6 +84,17 @@ def _lookup_approved_domain(db: Session, email: str) -> CollegeDomain:
             ),
         )
     return row
+
+
+def _check_domain_role_allowed(domain_row: CollegeDomain, role_intent: str) -> None:
+    allowed = getattr(domain_row, "allowed_role", "both") or "both"
+    if allowed != "both" and allowed != role_intent:
+        role_label = "student" if role_intent == "student" else "faculty/management"
+        allowed_label = "student" if allowed == "student" else "faculty/management"
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Email domain '@{domain_row.domain}' is restricted to {allowed_label} accounts and cannot be used for {role_label} registration.",
+        )
 
 
 def _issue_session_tokens(
@@ -146,6 +160,7 @@ def _create_pending_verification(
     settings = get_settings()
     normalized_email = email.strip().lower()
     domain_row = _lookup_approved_domain(db, normalized_email)
+    _check_domain_role_allowed(domain_row, role_intent)
 
     # System context solely for email lookup & encrypted pending-registration row insertion.
     set_rls_context(db, is_system=True)
@@ -277,7 +292,7 @@ def list_public_approved_domains(db: Session = Depends(get_db)):
         .all()
     )
     return [
-        {"domain": d.domain, "college_name": c.name, "timezone": c.timezone}
+        {"domain": d.domain, "college_name": c.name, "timezone": c.timezone, "allowed_role": d.allowed_role}
         for d, c in rows
     ]
 
@@ -397,12 +412,18 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
                 detail="This employee ID is already registered for your college.",
             )
 
+    policy = (
+        db.query(CollegeVerificationPolicy)
+        .filter(CollegeVerificationPolicy.college_id == ev.college_id)
+        .first()
+    )
+    require_id = True if policy is None else bool(policy.require_id_verification_self_reg)
     user = User(
         college_id=ev.college_id,
         email=ev.email,
         password_hash=data["password_hash"],
         role=data["role"],
-        status="pending_id",  # Account created ONLY after email click; still requires live ID check.
+        status="pending_id" if require_id else "active",
         name=data["name"],
         email_verified_at=now,
     )
@@ -461,6 +482,11 @@ def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    if user.status == "pending_activation":
+        raise HTTPException(
+            status_code=403,
+            detail="Account activation required. Use the single-use activation link sent to your college email.",
+        )
     if user.status in ("disabled", "graduated"):
         raise HTTPException(
             status_code=403,
@@ -495,7 +521,7 @@ def refresh_session(body: RefreshRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Session expired or revoked")
 
     user = db.query(User).filter(User.id == session_row.user_id).first()
-    if user is None or user.status in ("disabled", "graduated"):
+    if user is None or user.status in ("disabled", "graduated", "pending_activation"):
         session_row.revoked_at = now
         db.commit()
         raise HTTPException(status_code=403, detail="Account unavailable")
@@ -648,3 +674,58 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
     )
     db.commit()
     return {"message": "Password updated. All previous sessions have been revoked."}
+
+
+class ActivateAccountRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+    password: str = Field(min_length=8, max_length=128)
+
+
+@router.post("/activate-account", response_model=TokenResponse)
+def activate_account(request: Request, body: ActivateAccountRequest, db: Session = Depends(get_db)):
+    """Activate a bulk-provisioned student account with a single-use token and user-chosen password."""
+    enforce_rate_limit(request, "auth:activate", max_requests=20)
+    set_rls_context(db, is_system=True)
+    now = datetime.now(UTC)
+    row = (
+        db.query(AccountActivation)
+        .filter(AccountActivation.token_hash == hash_token(body.token.strip()))
+        .with_for_update()
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=400, detail="Invalid activation link.")
+    if row.consumed_at is not None:
+        raise HTTPException(status_code=400, detail="Activation link has already been used.")
+    if _as_utc(row.expires_at) <= now:
+        raise HTTPException(status_code=400, detail="Activation link has expired. Ask your college admin to resend it.")
+
+    user = db.query(User).filter(User.id == row.user_id).with_for_update().first()
+    if user is None or user.college_id != row.college_id:
+        raise HTTPException(status_code=400, detail="Account not found.")
+    if user.status != "pending_activation":
+        raise HTTPException(status_code=409, detail=f"Account is already {user.status}.")
+
+    policy = (
+        db.query(CollegeVerificationPolicy)
+        .filter(CollegeVerificationPolicy.college_id == user.college_id)
+        .first()
+    )
+    require_id = True if policy is None else bool(policy.require_id_verification_bulk)
+    user.password_hash = hash_password(body.password)
+    user.email_verified_at = now
+    user.status = "pending_id" if require_id else "active"
+    row.consumed_at = now
+
+    write_audit(
+        db,
+        action="user.account_activated",
+        entity_type="user",
+        entity_id=user.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+        metadata={"next_status": user.status},
+    )
+    tokens = _issue_session_tokens(db, user=user, device_label="bulk-activation")
+    db.commit()
+    return tokens

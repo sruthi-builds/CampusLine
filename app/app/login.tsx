@@ -84,6 +84,11 @@ export default function LoginScreen() {
             Forgot your password?
           </Text>
         </Pressable>
+        <Pressable onPress={() => router.push('/activate-account')} style={{ alignItems: 'center', paddingTop: 2 }}>
+          <Text style={{ color: t.textMuted, fontWeight: '600', fontSize: 12.5 }}>
+            Have a college activation token? Activate account
+          </Text>
+        </Pressable>
       </DestPanel>
     </DestinationScreen>
   );

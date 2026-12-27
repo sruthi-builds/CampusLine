@@ -14,6 +14,7 @@ from app.api import (
     health,
     manage_clubs,
     media,
+    onboarding,
     payments,
     safety,
     social_fests,
@@ -66,3 +67,4 @@ app.include_router(forums.router, prefix=prefix)
 app.include_router(social_fests.router, prefix=prefix)
 app.include_router(media.router, prefix=prefix)
 app.include_router(workflows.router, prefix=prefix)
+app.include_router(onboarding.router, prefix=prefix)
