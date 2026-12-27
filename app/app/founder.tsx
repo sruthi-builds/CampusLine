@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
+import { useLocalSearchParams } from 'expo-router';
 import { apiRequest, fetchAuthorizedImageDataUrl } from '@/api/client';
 import {
   DestBadge,
@@ -12,10 +13,27 @@ import {
   DestinationScreen,
   useDestination,
 } from '@/components/world/DestinationScreen';
+import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
 import { SERIF_FONT } from '@/theme/destinations';
+import {
+  type FounderTab,
+  type NotificationItem,
+  resolveNotificationTarget,
+} from '@/utils/notificationNavigation';
 
-type Tab = 'ID Queue' | 'Reports' | 'Domains' | 'College Admins' | 'Users' | 'Recovery' | 'Audit Log';
+type Tab = FounderTab;
+
+const FOUNDER_TABS: Tab[] = [
+  'ID Queue',
+  'Reports',
+  'Domains',
+  'College Admins',
+  'Users',
+  'Notifications',
+  'Recovery',
+  'Audit Log',
+];
 
 interface CollegeAdminReqItem {
   id: string;
@@ -98,9 +116,11 @@ interface AuditResp {
 }
 
 export default function FounderDashboardScreen() {
+  const params = useLocalSearchParams<{ tab?: string; id?: string; reportId?: string; requestId?: string }>();
   const { user, accessToken } = useAuth();
   const t = useDestination('observatory');
   const [tab, setTab] = useState<Tab>('ID Queue');
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -111,6 +131,10 @@ export default function FounderDashboardScreen() {
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [collegeAdminReqs, setCollegeAdminReqs] = useState<CollegeAdminReqItem[]>([]);
   const [users, setUsers] = useState<UserRow[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [readingIds, setReadingIds] = useState<Record<string, boolean>>({});
+  const readingIdsRef = useRef<Set<string>>(new Set());
+  const [markingAll, setMarkingAll] = useState(false);
   const [audit, setAudit] = useState<AuditResp | null>(null);
 
   const [previewMap, setPreviewMap] = useState<Record<string, { id?: string; selfie?: string }>>({});
@@ -161,6 +185,13 @@ export default function FounderDashboardScreen() {
           { token: accessToken }
         );
         setUsers(Array.isArray(rows) ? rows : []);
+      } else if (tab === 'Notifications') {
+        const [rows, uc] = await Promise.all([
+          apiRequest<NotificationItem[]>('/notifications?limit=100', { token: accessToken }),
+          apiRequest<{ unread_count: number }>('/notifications/unread-count', { token: accessToken }),
+        ]);
+        setNotifications(Array.isArray(rows) ? rows : []);
+        setUnreadCount(uc.unread_count);
       } else if (tab === 'Audit Log') {
         setAudit(await apiRequest<AuditResp>('/founder/audit-logs?limit=100', { token: accessToken }));
       }
@@ -175,11 +206,92 @@ export default function FounderDashboardScreen() {
     void loadTab();
   }, [loadTab]);
 
+  // Deep-link support when navigating from a founder notification
+  useEffect(() => {
+    const requestedTab = typeof params.tab === 'string' ? (params.tab as Tab) : null;
+    if (requestedTab && FOUNDER_TABS.includes(requestedTab)) {
+      setTab(requestedTab);
+    }
+    const targetId =
+      (typeof params.id === 'string' && params.id) ||
+      (typeof params.reportId === 'string' && params.reportId) ||
+      (typeof params.requestId === 'string' && params.requestId) ||
+      null;
+    if (targetId) {
+      setHighlightId(targetId);
+      if (requestedTab === 'ID Queue') setIdFilter('all');
+      if (requestedTab === 'Reports') setReportFilter('all');
+    }
+  }, [params.tab, params.id, params.reportId, params.requestId]);
+
   useFocusEffect(
     useCallback(() => {
       void loadUnread();
     }, [loadUnread])
   );
+
+  const markFounderNoteRead = async (id: string) => {
+    if (!accessToken || readingIdsRef.current.has(id)) return;
+    const targetItem = notifications.find((n) => n.id === id);
+    if (targetItem?.read_at) return;
+
+    const prevNotes = notifications;
+    const prevUnread = unreadCount;
+    readingIdsRef.current.add(id);
+    setReadingIds((prev) => ({ ...prev, [id]: true }));
+    setError(null);
+
+    const optimisticIso = new Date().toISOString();
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read_at: optimisticIso } : n)));
+    setUnreadCount((c) => Math.max(0, c - 1));
+
+    try {
+      const res = await apiRequest<{ id: string; read_at: string; unread_count: number }>(
+        `/notifications/${id}/read`,
+        { method: 'POST', token: accessToken }
+      );
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read_at: res.read_at } : n)));
+      setUnreadCount(res.unread_count);
+    } catch (err) {
+      setNotifications(prevNotes);
+      setUnreadCount(prevUnread);
+      setError(err instanceof Error ? err.message : 'Could not mark notification as read.');
+    } finally {
+      readingIdsRef.current.delete(id);
+      setReadingIds((prev) => ({ ...prev, [id]: false }));
+    }
+  };
+
+  const markAllFounderNotesRead = async () => {
+    if (!accessToken || markingAll) return;
+    setMarkingAll(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ marked_read: number; unread_count: number }>('/notifications/read-all', {
+        method: 'POST',
+        token: accessToken,
+      });
+      const nowIso = new Date().toISOString();
+      setNotifications((prev) => prev.map((n) => (n.read_at ? n : { ...n, read_at: nowIso })));
+      setUnreadCount(res.unread_count ?? 0);
+      setMsg(`Marked ${res.marked_read} founder alert(s) read.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to mark all read.');
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const openFounderNote = (n: NotificationItem) => {
+    if (!n.read_at) void markFounderNoteRead(n.id);
+    const target = resolveNotificationTarget(n, user?.role);
+    if (target?.founderTab) {
+      setTab(target.founderTab);
+      setHighlightId(target.highlightId || null);
+      if (target.founderTab === 'ID Queue') setIdFilter('all');
+      if (target.founderTab === 'Reports') setReportFilter('all');
+    }
+  };
 
   if (!user || user.role !== 'founder') {
     return (
@@ -305,9 +417,12 @@ export default function FounderDashboardScreen() {
     >
       <DestChipRow
         theme="observatory"
-        options={['ID Queue', 'Reports', 'Domains', 'College Admins', 'Users', 'Recovery', 'Audit Log']}
+        options={FOUNDER_TABS}
         value={tab}
-        onSelect={(v) => setTab(v as Tab)}
+        onSelect={(v) => {
+          setTab(v as Tab);
+          setHighlightId(null);
+        }}
       />
       {error ? <DestBanner theme="observatory" text={error} tone="error" /> : null}
       {msg ? <DestBanner theme="observatory" text={msg} tone="success" /> : null}
@@ -321,6 +436,9 @@ export default function FounderDashboardScreen() {
             value={idFilter}
             onSelect={(v) => setIdFilter(v as typeof idFilter)}
           />
+          {highlightId && !loading && queue.length > 0 && !queue.some((item) => item.id === highlightId) ? (
+            <DestBanner theme="observatory" tone="error" text="The linked ID verification item could not be found." />
+          ) : null}
           {queue.length === 0 ? (
             <DestPanel theme="observatory">
               <Text style={{ color: t.textMuted }}>No {idFilter} ID verifications.</Text>
@@ -329,7 +447,8 @@ export default function FounderDashboardScreen() {
             queue.map((item) => (
               <DestPanel key={item.id} theme="observatory">
                 <View style={styles.rowBetween}>
-                  <Text style={{ color: t.text, fontWeight: '800', fontSize: 15, flex: 1 }}>
+                  <Text style={{ color: item.id === highlightId ? t.accent : t.text, fontWeight: '800', fontSize: 15, flex: 1 }}>
+                    {item.id === highlightId ? '★ ' : ''}
                     {item.user.name}
                   </Text>
                   <View style={styles.btnRow}>
@@ -418,6 +537,9 @@ export default function FounderDashboardScreen() {
             value={reportFilter}
             onSelect={(v) => setReportFilter(v as typeof reportFilter)}
           />
+          {highlightId && !loading && reports.length > 0 && !reports.some((r) => r.id === highlightId) ? (
+            <DestBanner theme="observatory" tone="error" text="The linked report could not be found." />
+          ) : null}
           {reports.length === 0 ? (
             <DestPanel theme="observatory">
               <Text style={{ color: t.textMuted }}>No account reports.</Text>
@@ -428,7 +550,8 @@ export default function FounderDashboardScreen() {
               return (
               <DestPanel key={r.id} theme="observatory">
                 <View style={styles.rowBetween}>
-                  <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                  <Text style={{ color: r.id === highlightId ? t.accent : t.text, fontWeight: '800', flex: 1 }}>
+                    {r.id === highlightId ? '★ ' : ''}
                     {r.target_name || r.target_email || (r.target_type ? `Reported ${r.target_type.replace('_', ' ')}` : 'Reported Target')}
                   </Text>
                   <DestBadge theme="observatory" label={r.status} tone={r.status === 'actioned' ? 'danger' : 'secondary'} />
@@ -547,6 +670,9 @@ export default function FounderDashboardScreen() {
               rules, domains, and review queue. Founders retain emergency suspension oversight.
             </Text>
           </DestPanel>
+          {highlightId && !loading && collegeAdminReqs.length > 0 && !collegeAdminReqs.some((req) => req.id === highlightId) ? (
+            <DestBanner theme="observatory" tone="error" text="The linked college admin request could not be found." />
+          ) : null}
           {collegeAdminReqs.length === 0 ? (
             <DestPanel theme="observatory">
               <Text style={{ color: t.textMuted }}>No college administrator requests yet.</Text>
@@ -555,7 +681,8 @@ export default function FounderDashboardScreen() {
             collegeAdminReqs.map((req) => (
               <DestPanel key={req.id} theme="observatory">
                 <View style={styles.rowBetween}>
-                  <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                  <Text style={{ color: req.id === highlightId ? t.accent : t.text, fontWeight: '800', flex: 1 }}>
+                    {req.id === highlightId ? '★ ' : ''}
                     {req.user_name} ({req.college_name})
                   </Text>
                   <DestBadge
@@ -692,6 +819,78 @@ export default function FounderDashboardScreen() {
             </DestPanel>
           ))}
         </>
+      ) : null}
+
+      {tab === 'Notifications' ? (
+        <DestPanel theme="observatory">
+          <View style={styles.rowBetween}>
+            <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT, fontSize: 16, flex: 1 }}>
+              Founder Alerts ({notifications.length}{unreadCount > 0 ? ` · ${unreadCount} unread` : ''})
+            </Text>
+            {unreadCount > 0 ? (
+              <DestButton
+                theme="observatory"
+                title="Mark All Read"
+                variant="secondary"
+                loading={markingAll}
+                disabled={markingAll}
+                onPress={() => void markAllFounderNotesRead()}
+              />
+            ) : null}
+          </View>
+          {notifications.length === 0 ? (
+            <Text style={{ color: t.textMuted, fontSize: 13 }}>No founder alerts yet.</Text>
+          ) : (
+            notifications.map((n) => {
+              const target = resolveNotificationTarget(n, user?.role);
+              return (
+                <View
+                  key={n.id}
+                  style={[
+                    styles.snapBox,
+                    {
+                      borderColor: n.read_at ? t.border : t.accent,
+                      backgroundColor: n.read_at ? t.surfaceAlt : 'rgba(217, 178, 95, 0.12)',
+                    },
+                  ]}
+                >
+                  <Pressable
+                    onPress={() => openFounderNote(n)}
+                    accessibilityRole="button"
+                    accessibilityLabel={target ? `${n.title}. ${target.label}` : n.title}
+                    style={{ gap: 4 }}
+                  >
+                    <View style={styles.rowBetween}>
+                      <Text style={{ color: t.text, fontWeight: n.read_at ? '600' : '800', fontSize: 14, flex: 1 }}>
+                        {!n.read_at ? '● ' : ''}
+                        {n.title}
+                      </Text>
+                      {!n.read_at ? <DestBadge theme="observatory" label="Unread" tone="accent" /> : null}
+                    </View>
+                    <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{n.body}</Text>
+                    <Text style={{ color: t.textMuted, fontSize: 11 }}>
+                      {n.category} · {formatTimestampInCollegeTz(n.created_at, user?.college?.timezone)}
+                      {n.read_at ? ' · Read' : ''}
+                      {target ? ` · Tap to ${target.label.toLowerCase()}` : ''}
+                    </Text>
+                  </Pressable>
+                  {!n.read_at ? (
+                    <View style={{ marginTop: 6, alignSelf: 'flex-start' }}>
+                      <DestButton
+                        theme="observatory"
+                        title="Mark as Read"
+                        variant="secondary"
+                        loading={Boolean(readingIds[n.id])}
+                        disabled={Boolean(readingIds[n.id])}
+                        onPress={() => void markFounderNoteRead(n.id)}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </DestPanel>
       ) : null}
 
       {tab === 'Recovery' ? (
