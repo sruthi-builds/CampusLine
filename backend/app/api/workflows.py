@@ -292,6 +292,7 @@ def founder_decide_college_admin_request(
             category="college_admin_decision",
             title="College Admin Access Approved",
             body="You can now configure your college's verification rules, domains, and review queue.",
+            data={"request_id": str(req.id), "decision": "approved"},
         )
     else:
         notify_user(
@@ -301,6 +302,7 @@ def founder_decide_college_admin_request(
             category="college_admin_decision",
             title="College Admin Request Rejected",
             body=req.review_note or "Your college administrator request was not approved.",
+            data={"request_id": str(req.id), "decision": "rejected"},
         )
     write_audit(
         db,
@@ -362,6 +364,7 @@ def founder_revoke_college_admin(
             category="college_admin_decision",
             title="College Admin Access Revoked",
             body=body.reason.strip() or "A platform founder has revoked your college administrator permissions.",
+            data={"decision": "revoked"},
         )
         write_audit(
             db,
@@ -515,6 +518,7 @@ def college_admin_decide_id(
         category="id_decision",
         title=title,
         body=idv.review_reason or "Your college administrator has verified your account.",
+        data={"id_verification_id": str(idv.id), "decision": body.decision},
     )
     write_audit(
         db,
@@ -834,6 +838,7 @@ def cancel_club_role_invitation(
         category="club_role_invite",
         title=f"Invitation Cancelled: {club.name}",
         body=f"The {inv.role.replace('_', ' ')} invitation for {club.name} was cancelled.",
+        data={"club_id": str(club.id), "invitation_id": str(inv.id), "status": "cancelled"},
     )
     write_audit(
         db,
@@ -954,6 +959,7 @@ def respond_club_role_invitation(
         category="club_role_invite",
         title=f"Invitation {body.decision.title()}",
         body=f"{user.name} {body.decision} the {inv.role.replace('_', ' ')} role invitation.",
+        data={"club_id": str(inv.club_id), "invitation_id": str(inv.id), "status": body.decision},
     )
     write_audit(
         db,

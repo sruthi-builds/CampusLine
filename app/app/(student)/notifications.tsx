@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { router } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { apiRequest } from '@/api/client';
@@ -14,6 +15,11 @@ import {
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
 import { SERIF_FONT } from '@/theme/destinations';
+import {
+  type NotificationItem,
+  resolveNotificationTarget,
+  verifyNotificationTargetAccessible,
+} from '@/utils/notificationNavigation';
 
 interface NotificationRow {
   id: string;
@@ -45,7 +51,7 @@ export default function NotificationsScreen() {
   const { user, accessToken } = useAuth();
   const t = useDestination('notifications');
 
-  const [items, setItems] = useState<NotificationRow[]>([]);
+  const [items, setItems] = useState<NotificationItem[]>([]);
   const [serverUnreadCount, setServerUnreadCount] = useState(0);
   const [prefs, setPrefs] = useState<NotificationPrefs>({
     in_app_enabled: true,
@@ -103,7 +109,7 @@ export default function NotificationsScreen() {
     setError(null);
     try {
       const [notes, p, uc] = await Promise.all([
-        apiRequest<NotificationRow[]>('/notifications?limit=100', { token: accessToken }),
+        apiRequest<NotificationItem[]>('/notifications?limit=100', { token: accessToken }),
         apiRequest<NotificationPrefs>('/notifications/preferences', { token: accessToken }),
         apiRequest<{ unread_count: number }>('/notifications/unread-count', { token: accessToken }),
       ]);
@@ -122,11 +128,24 @@ export default function NotificationsScreen() {
   }, [load]);
 
   const [readingIds, setReadingIds] = useState<Record<string, boolean>>({});
+  const readingIdsRef = useRef<Set<string>>(new Set());
 
   const markRead = async (id: string) => {
-    if (!accessToken || readingIds[id]) return;
+    if (!accessToken || readingIdsRef.current.has(id)) return;
+    const prevItems = items;
+    const prevUnread = serverUnreadCount;
+    const targetItem = items.find((n) => n.id === id);
+    if (targetItem?.read_at) return;
+
+    readingIdsRef.current.add(id);
     setReadingIds((prev) => ({ ...prev, [id]: true }));
     setError(null);
+
+    // Immediate optimistic UI update so the unread indicator & button respond instantly.
+    const optimisticIso = new Date().toISOString();
+    setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read_at: optimisticIso } : n)));
+    setServerUnreadCount((c) => Math.max(0, c - 1));
+
     try {
       const res = await apiRequest<{ id: string; read_at: string; unread_count: number }>(
         `/notifications/${id}/read`,
@@ -135,10 +154,34 @@ export default function NotificationsScreen() {
       setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read_at: res.read_at } : n)));
       setServerUnreadCount(res.unread_count);
     } catch (err) {
+      // Roll back cleanly if persistence failed.
+      setItems(prevItems);
+      setServerUnreadCount(prevUnread);
       setError(err instanceof Error ? err.message : 'Could not mark read.');
     } finally {
+      readingIdsRef.current.delete(id);
       setReadingIds((prev) => ({ ...prev, [id]: false }));
     }
+  };
+
+  const openNotification = async (n: NotificationItem) => {
+    setError(null);
+    const target = resolveNotificationTarget(n, user?.role);
+    if (!n.read_at) {
+      void markRead(n.id);
+    }
+    if (!target) {
+      return;
+    }
+    const check = await verifyNotificationTargetAccessible(target, accessToken);
+    if (!check.ok) {
+      setError(check.reason || 'This notification destination is no longer available.');
+      return;
+    }
+    router.push({
+      pathname: target.pathname,
+      params: target.params,
+    } as Parameters<typeof router.push>[0]);
   };
 
   const markAllRead = async () => {
@@ -253,45 +296,54 @@ export default function NotificationsScreen() {
         {items.length === 0 ? (
           <Text style={{ color: t.textMuted, fontSize: 13 }}>No official notices posted yet.</Text>
         ) : (
-          items.map((n) => (
-            <Pressable
-              key={n.id}
-              onPress={() => {
-                if (!n.read_at) void markRead(n.id);
-              }}
-              style={[
-                styles.noteBox,
-                {
-                  borderColor: n.read_at ? t.border : t.accent,
-                  backgroundColor: n.read_at ? t.surfaceAlt : 'rgba(155, 58, 58, 0.08)',
-                },
-              ]}
-            >
-              <View style={styles.headerRow}>
-                <Text style={{ color: t.text, fontWeight: n.read_at ? '600' : '800', fontSize: 14, flex: 1 }}>
-                  {!n.read_at ? '● ' : ''}
-                  {n.title}
-                </Text>
-                {!n.read_at ? <DestBadge theme="notifications" label="Unread" tone="accent" /> : null}
+          items.map((n) => {
+            const target = resolveNotificationTarget(n, user?.role);
+            return (
+              <View
+                key={n.id}
+                style={[
+                  styles.noteBox,
+                  {
+                    borderColor: n.read_at ? t.border : t.accent,
+                    backgroundColor: n.read_at ? t.surfaceAlt : 'rgba(155, 58, 58, 0.08)',
+                  },
+                ]}
+              >
+                <Pressable
+                  onPress={() => void openNotification(n)}
+                  accessibilityRole="button"
+                  accessibilityLabel={target ? `${n.title}. ${target.label}` : n.title}
+                  style={{ gap: 4 }}
+                >
+                  <View style={styles.headerRow}>
+                    <Text style={{ color: t.text, fontWeight: n.read_at ? '600' : '800', fontSize: 14, flex: 1 }}>
+                      {!n.read_at ? '● ' : ''}
+                      {n.title}
+                    </Text>
+                    {!n.read_at ? <DestBadge theme="notifications" label="Unread" tone="accent" /> : null}
+                  </View>
+                  <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{n.body}</Text>
+                  <Text style={{ color: t.textMuted, fontSize: 11 }}>
+                    {n.category} · {formatTimestampInCollegeTz(n.created_at, user?.college?.timezone)}
+                    {n.read_at ? ' · Read' : ''}
+                    {target ? ` · Tap to ${target.label.toLowerCase()}` : ''}
+                  </Text>
+                </Pressable>
+                {!n.read_at ? (
+                  <View style={{ marginTop: 6, alignSelf: 'flex-start' }}>
+                    <DestButton
+                      theme="notifications"
+                      title="Mark as Read"
+                      variant="secondary"
+                      loading={Boolean(readingIds[n.id])}
+                      disabled={Boolean(readingIds[n.id])}
+                      onPress={() => void markRead(n.id)}
+                    />
+                  </View>
+                ) : null}
               </View>
-              <Text style={{ color: t.textMuted, fontSize: 12.5 }}>{n.body}</Text>
-              <Text style={{ color: t.textMuted, fontSize: 11 }}>
-                {n.category} · {formatTimestampInCollegeTz(n.created_at, user?.college?.timezone)}
-                {n.read_at ? ' · Read' : ''}
-              </Text>
-              {!n.read_at ? (
-                <View style={{ marginTop: 4, alignSelf: 'flex-start' }}>
-                  <DestButton
-                    theme="notifications"
-                    title="Mark as Read"
-                    variant="secondary"
-                    loading={Boolean(readingIds[n.id])}
-                    onPress={() => void markRead(n.id)}
-                  />
-                </View>
-              ) : null}
-            </Pressable>
-          ))
+            );
+          })
         )}
       </DestPanel>
     </DestinationScreen>

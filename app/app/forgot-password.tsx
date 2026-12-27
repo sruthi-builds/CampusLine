@@ -18,11 +18,16 @@ export default function ForgotPasswordScreen() {
   const onSubmit = async () => {
     setError(null);
     setMsg(null);
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !trimmed.includes('@') || !trimmed.includes('.')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiRequest<{ message: string }>('/auth/password-reset/request', {
         method: 'POST',
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: trimmed }),
       });
       setMsg(res.message);
     } catch (err) {

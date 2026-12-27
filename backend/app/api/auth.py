@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import smtplib
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -48,6 +50,7 @@ from app.services.audit import write_audit
 from app.services.email_service import send_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -581,16 +584,33 @@ def request_password_reset(request: Request, body: PasswordResetRequest, db: Ses
         )
         db.commit()
 
-        reset_url, _ = _build_action_urls("reset-password", raw_token)
-        send_email(
-            to_email=user.email,
-            subject="Reset your CampusLine password",
-            body_text=(
-                f"Use this single-use link to reset your password "
-                f"(expires in {settings.password_reset_ttl_minutes} minutes):\n{reset_url}"
-            ),
-            action_url=reset_url,
-        )
+        reset_url, deep_link = _build_action_urls("reset-password", raw_token)
+        body_lines = [
+            "We received a request to reset your CampusLine password.",
+            "",
+            f"Open this single-use link to choose a new password (expires in {settings.password_reset_ttl_minutes} minutes):",
+            reset_url,
+        ]
+        if deep_link and deep_link != reset_url:
+            body_lines.extend(["", f"Or open directly in the CampusLine mobile app:\n{deep_link}"])
+        body_lines.extend([
+            "",
+            "If the link does not open on your phone, paste this reset token in the Reset Password screen:",
+            raw_token,
+            "",
+            "If you did not request a password reset, you can safely ignore this email.",
+        ])
+        try:
+            send_email(
+                to_email=user.email,
+                subject="Reset your CampusLine password",
+                body_text="\n".join(body_lines),
+                action_url=reset_url,
+            )
+        except (OSError, smtplib.SMTPException, RuntimeError) as exc:
+            # Never log SMTP credentials, email addresses, or reset tokens, and never leak delivery
+            # errors differently for registered vs unregistered emails.
+            logger.warning("Password reset email delivery failed (%s)", type(exc).__name__)
 
     return {"message": "If an account exists for that email, a reset link has been sent."}
 
@@ -609,8 +629,8 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
         raise HTTPException(status_code=400, detail="Invalid or expired password reset link")
 
     user = db.query(User).filter(User.id == row.user_id).first()
-    if user is None:
-        raise HTTPException(status_code=400, detail="Account not found")
+    if user is None or user.status in ("disabled", "graduated"):
+        raise HTTPException(status_code=400, detail="Account unavailable")
 
     user.password_hash = hash_password(body.new_password)
     row.consumed_at = now
