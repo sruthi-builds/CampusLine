@@ -51,6 +51,7 @@ class Settings(BaseSettings):
 
     email_verify_ttl_minutes: int = 60
     password_reset_ttl_minutes: int = 30
+    account_activation_ttl_hours: int = 72
 
     # Seeded founder accounts (never registerable through public API)
     founder_neel_email: str = "neel@campusline.app"

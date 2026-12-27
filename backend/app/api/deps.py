@@ -67,7 +67,7 @@ def get_current_user(
     if user is None:
         raise _unauthorized("Account not found")
 
-    if user.status in ("disabled", "graduated"):
+    if user.status in ("disabled", "graduated", "pending_activation"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Account is {user.status}. Please contact CampusLine support.",
