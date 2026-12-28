@@ -74,13 +74,13 @@ def onb_env(tmp_path, monkeypatch):
         db.flush()
         db.add_all([
             CollegeDomain(college_id=c1.id, domain="student.alphau.edu.in", allowed_role="student", is_active=True),
-            CollegeDomain(college_id=c1.id, domain="faculty.alphau.edu.in", allowed_role="faculty_mgmt", is_active=True),
+            CollegeDomain(college_id=c1.id, domain="faculty.alphau.edu.in", allowed_role="faculty", is_active=True),
             CollegeDomain(college_id=c2.id, domain="betau.edu.in", allowed_role="both", is_active=True),
         ])
         pwd = hash_password("Pass#2026")
-        admin1 = User(college_id=c1.id, email="admin@faculty.alphau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Admin A", is_college_admin=True)
-        plain_fac = User(college_id=c1.id, email="fac@faculty.alphau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Plain Fac", is_college_admin=False)
-        admin2 = User(college_id=c2.id, email="admin@betau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Admin B", is_college_admin=True)
+        admin1 = User(college_id=c1.id, email="admin@faculty.alphau.edu.in", password_hash=pwd, role="college_admin", status="active", name="Admin A", is_college_admin=True)
+        plain_fac = User(college_id=c1.id, email="fac@faculty.alphau.edu.in", password_hash=pwd, role="faculty", status="active", name="Plain Fac", is_college_admin=False)
+        admin2 = User(college_id=c2.id, email="admin@betau.edu.in", password_hash=pwd, role="college_admin", status="active", name="Admin B", is_college_admin=True)
         existing_s = User(college_id=c1.id, email="exists@student.alphau.edu.in", password_hash=pwd, role="student", status="active", name="Existing Stu", email_verified_at=datetime.now(UTC))
         founder = User(college_id=None, email="founder@campusline.app", password_hash=pwd, role="founder", status="active", name="Founder")
         db.add_all([admin1, plain_fac, admin2, existing_s, founder])
@@ -331,8 +331,8 @@ def test_college_onboarding_postgres_rls_and_concurrent_commit(monkeypatch, tmp_
         c2 = College(name="OB Beta", slug=f"ob-b-{os.urandom(3).hex()}", timezone="Asia/Kolkata")
         db.add_all([c1, c2])
         db.flush()
-        adm1 = User(college_id=c1.id, email=f"adm@{c1.slug}.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Adm 1", is_college_admin=True)
-        adm2 = User(college_id=c2.id, email=f"adm@{c2.slug}.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Adm 2", is_college_admin=True)
+        adm1 = User(college_id=c1.id, email=f"adm@{c1.slug}.edu.in", password_hash=pwd, role="college_admin", status="active", name="Adm 1", is_college_admin=True)
+        adm2 = User(college_id=c2.id, email=f"adm@{c2.slug}.edu.in", password_hash=pwd, role="college_admin", status="active", name="Adm 2", is_college_admin=True)
         db.add_all([adm1, adm2])
         db.flush()
         batch = BulkImportBatch(college_id=c1.id, uploaded_by_user_id=adm1.id, filename="pg.csv", file_format="csv", status="previewed", total_rows=1, valid_rows=1, invalid_rows=0)

@@ -83,14 +83,14 @@ def sqlite_ctx():
 
         founder = mk_user(None, "founder@campusline.app", "founder")
         founder_disabled = mk_user(None, "founder2@campusline.app", "founder", status="disabled")
-        fac1 = mk_user(c1.id, "fac1@alpha.edu", "faculty_mgmt")
-        fac1_b = mk_user(c1.id, "fac1b@alpha.edu", "faculty_mgmt")
-        adv1 = mk_user(c1.id, "adv1@alpha.edu", "faculty_mgmt")
+        fac1 = mk_user(c1.id, "fac1@alpha.edu", "faculty")
+        fac1_b = mk_user(c1.id, "fac1b@alpha.edu", "faculty")
+        adv1 = mk_user(c1.id, "adv1@alpha.edu", "faculty")
         scoord1 = mk_user(c1.id, "scoord1@alpha.edu", "student")
         mem1 = mk_user(c1.id, "mem1@alpha.edu", "student")
         outsider1 = mk_user(c1.id, "out1@alpha.edu", "student")
         inactive_stu = mk_user(c1.id, "idrev@alpha.edu", "student", status="id_review")
-        fac2 = mk_user(c2.id, "fac2@beta.edu", "faculty_mgmt")
+        fac2 = mk_user(c2.id, "fac2@beta.edu", "faculty")
         stu2 = mk_user(c2.id, "stu2@beta.edu", "student")
 
         club1 = Club(
@@ -123,14 +123,14 @@ def sqlite_ctx():
                     college_id=c1.id,
                     club_id=club1.id,
                     user_id=adv1.id,
-                    role="advisor",
+                    role="faculty_advisor",
                     custom_title="Senior Advisor",
                 ),
                 ClubRole(
                     college_id=c1.id,
                     club_id=club1.id,
                     user_id=scoord1.id,
-                    role="student_coordinator",
+                    role="club_head",
                     custom_title="Faculty Coordinator",  # deceptive title MUST NOT escalate!
                 ),
                 ClubRole(
@@ -145,7 +145,7 @@ def sqlite_ctx():
                     college_id=c1.id,
                     club_id=club1.id,
                     user_id=outsider1.id,
-                    role="student_coordinator",
+                    role="club_head",
                     removed_at=now,
                     removal_reason="Term ended",
                 ),
@@ -214,11 +214,20 @@ def test_capability_matrix_and_advisor_read_only(sqlite_ctx):
     db = sqlite_ctx["db"]
     club1 = sqlite_ctx["club1"]
 
-    # Faculty coordinator holds every club capability.
+    # Faculty coordinator holds every club capability EXCEPT manage_faculty_roles
+    # and scan_qr (which requires explicit event scanner duty).
     for cap in ClubCapability:
+        if cap in (ClubCapability.MANAGE_FACULTY_ROLES, ClubCapability.SCAN_QR):
+            with pytest.raises(HTTPException) as exc:
+                require_club_capability(db, club1.id, sqlite_ctx["fac1"], cap)
+            assert exc.value.status_code == 403
+            continue
         c, roles = require_club_capability(db, club1.id, sqlite_ctx["fac1"], cap)
         assert c.id == club1.id
         assert "faculty_coordinator" in roles
+
+    # Club Head does NOT receive default scan_qr either.
+    assert ClubCapability.SCAN_QR not in ROLE_CAPABILITIES["club_head"]
 
     # Advisor is strictly read-only: VIEW_PRIVATE allowed, every other capability 403.
     require_club_read_private(db, club1.id, sqlite_ctx["adv1"])
@@ -230,7 +239,7 @@ def test_capability_matrix_and_advisor_read_only(sqlite_ctx):
         assert exc.value.status_code == 403
 
     # Student coordinator gets ONLY explicitly approved capabilities — NO faculty-only ones.
-    approved = ROLE_CAPABILITIES["student_coordinator"]
+    approved = ROLE_CAPABILITIES["club_head"]
     assert approved.isdisjoint(FACULTY_ONLY_CAPABILITIES)
     for cap in approved:
         require_club_capability(db, club1.id, sqlite_ctx["scoord1"], cap)
@@ -268,15 +277,21 @@ def test_permissions_json_strict_empty_allowlist():
             assert_empty_permissions_json(bad)
         assert exc.value.status_code == 403
 
-    ok = ClubRoleAppointRequest(user_id=uuid.uuid4(), role="student_coordinator", permissions_json={})
+    ok = ClubRoleAppointRequest(user_id=uuid.uuid4(), role="club_head", permissions_json={})
     assert ok.permissions_json == {}
 
-    with pytest.raises(ValidationError):
-        ClubRoleAppointRequest(
-            user_id=uuid.uuid4(),
-            role="student_coordinator",
-            permissions_json={"can_edit_club": True},
-        )
+    # Phase 2: student delegated allowlist accepts non-faculty capability flags and rejects faculty-only / unknown keys.
+    allowed = ClubRoleAppointRequest(
+        user_id=uuid.uuid4(),
+        role="club_head",
+        permissions_json={"create_activity": True},
+    )
+    assert allowed.permissions_json == {"create_activity": True}
+    from app.services.club_authz import validate_delegated_permissions
+
+    with pytest.raises(HTTPException) as exc2:
+        validate_delegated_permissions("club_head", {"edit_club": True})
+    assert exc2.value.status_code == 403
 
 
 def test_founder_override_boundaries(sqlite_ctx):
@@ -384,9 +399,9 @@ def test_mismatched_user_and_club_roles_never_grant_capabilities(sqlite_ctx):
     db.add_all(
         [
             ClubRole(college_id=c1.id, club_id=club1.id, user_id=mem1.id, role="faculty_coordinator"),
-            ClubRole(college_id=c1.id, club_id=club1.id, user_id=mem1.id, role="advisor"),
+            ClubRole(college_id=c1.id, club_id=club1.id, user_id=mem1.id, role="faculty_advisor"),
             # Faculty erroneously assigned student_coordinator & member rows MUST NOT gain those roles.
-            ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="student_coordinator"),
+            ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="club_head"),
             ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1_b.id, role="member"),
         ]
     )
@@ -401,11 +416,11 @@ def test_mismatched_user_and_club_roles_never_grant_capabilities(sqlite_ctx):
         assert exc.value.status_code == 403
 
     with pytest.raises(HTTPException) as exc:
-        require_club_roles(db, club1.id, mem1, {"faculty_coordinator", "advisor"})
+        require_club_roles(db, club1.id, mem1, {"faculty_coordinator", "faculty_advisor"})
     assert exc.value.status_code == 403
 
     with pytest.raises(HTTPException) as exc:
-        require_club_roles(db, club1.id, fac1_b, {"student_coordinator", "member"})
+        require_club_roles(db, club1.id, fac1_b, {"club_head", "member"})
     assert exc.value.status_code == 403
 
     # Disabled faculty user holding a valid faculty_coordinator row gets zero active roles.
@@ -509,7 +524,7 @@ def test_phase0_authz_under_restricted_postgres_rls():
                 college_id=c1.id,
                 email=f"f1.{tag}@p0a.edu",
                 password_hash=pw,
-                role="faculty_mgmt",
+                role="faculty",
                 status="active",
                 name="Fac1",
                 email_verified_at=now,
@@ -518,7 +533,7 @@ def test_phase0_authz_under_restricted_postgres_rls():
                 college_id=c2.id,
                 email=f"f2.{tag}@p0b.edu",
                 password_hash=pw,
-                role="faculty_mgmt",
+                role="faculty",
                 status="active",
                 name="Fac2",
                 email_verified_at=now,
@@ -527,7 +542,7 @@ def test_phase0_authz_under_restricted_postgres_rls():
                 college_id=c1.id,
                 email=f"f1b.{tag}@p0a.edu",
                 password_hash=pw,
-                role="faculty_mgmt",
+                role="faculty",
                 status="active",
                 name="Fac1B",
                 email_verified_at=now,

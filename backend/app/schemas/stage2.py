@@ -9,9 +9,24 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
-ClubRoleName = Literal["faculty_coordinator", "advisor", "student_coordinator", "member"]
+ClubRoleName = Literal[
+    "faculty_coordinator",
+    "faculty_advisor",
+    "club_head",
+    "senior_core",
+    "junior_core",
+    "custom",
+    "member",
+]
 ClubJoiningMode = Literal["open", "application"]
-AppointableClubRole = Literal["faculty_coordinator", "advisor", "student_coordinator"]
+AppointableClubRole = Literal[
+    "faculty_coordinator",
+    "faculty_advisor",
+    "club_head",
+    "senior_core",
+    "junior_core",
+    "custom",
+]
 ApplicationStatus = Literal["pending", "approved", "rejected", "withdrawn"]
 ApplicationDecision = Literal["approved", "rejected"]
 HandoverStatus = Literal["pending", "accepted", "declined", "cancelled"]
@@ -102,13 +117,16 @@ class ClubDetailOut(ClubSummaryOut):
 
 class ClubCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=160)
-    slug: str = Field(min_length=2, max_length=100, pattern=r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+    slug: str | None = Field(default=None, min_length=2, max_length=100, pattern=r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
     short_tagline: str | None = Field(default=None, max_length=200)
     description: str = Field(default="", max_length=4000)
     category: str = Field(default="General", min_length=2, max_length=64)
     ticket_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
     joining_mode: ClubJoiningMode = "application"
     application_form_json: list[dict] = Field(default_factory=list)
+    faculty_coordinator_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    faculty_advisor_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    coordinator_note: str | None = Field(default=None, max_length=500)
 
     @field_validator("application_form_json")
     @classmethod
@@ -197,14 +215,30 @@ class ClubRoleAppointRequest(BaseModel):
 
     @field_validator("permissions_json")
     @classmethod
-    def validate_empty_permissions(cls, value: dict) -> dict:
-        if len(value) != 0:
-            raise ValueError("permissions_json must be an empty object {}")
+    def validate_permissions_dict(cls, value: dict) -> dict:
+        if not isinstance(value, dict):
+            raise TypeError("permissions_json must be a JSON object")
+        for k, v in value.items():
+            if not isinstance(k, str) or not isinstance(v, bool):
+                raise TypeError("permissions_json entries must map string capability names to booleans")
         return value
 
 
 class ClubRoleTitleUpdateRequest(BaseModel):
     custom_title: str | None = Field(default=None, max_length=80)
+    permissions_json: dict | None = None
+
+    @field_validator("permissions_json")
+    @classmethod
+    def validate_optional_permissions_dict(cls, value: dict | None) -> dict | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise TypeError("permissions_json must be a JSON object")
+        for k, v in value.items():
+            if not isinstance(k, str) or not isinstance(v, bool):
+                raise TypeError("permissions_json entries must map string capability names to booleans")
+        return value
 
 
 class ClubRoleRemoveRequest(BaseModel):

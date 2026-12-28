@@ -53,11 +53,12 @@ def feat_env(tmp_path, monkeypatch):
         db.flush()
         db.add(CollegeDomain(college_id=c.id, domain="testc.edu.in", is_active=True))
         pwd = hash_password("TestPass#2026")
-        fac = User(college_id=c.id, email="fac@testc.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Dr. Fac")
+        fac = User(college_id=c.id, email="fac@testc.edu.in", password_hash=pwd, role="college_admin", status="active", name="Dr. Fac")
+        coord = User(college_id=c.id, email="coord@testc.edu.in", password_hash=pwd, role="faculty", status="active", name="Prof. Coord")
         s1 = User(college_id=c.id, email="s1@testc.edu.in", password_hash=pwd, role="student", status="active", name="Student One")
         s2 = User(college_id=c.id, email="s2@testc.edu.in", password_hash=pwd, role="student", status="active", name="Student Two")
         founder = User(college_id=None, email="founder@campusline.app", password_hash=pwd, role="founder", status="active", name="Founder")
-        db.add_all([fac, s1, s2, founder])
+        db.add_all([fac, coord, s1, s2, founder])
         db.flush()
         db.add(StudentProfile(user_id=s1.id, college_id=c.id, reg_number="T001", batch="2024-2028", grad_year=2028, stream="CSE"))
         db.add(StudentProfile(user_id=s2.id, college_id=c.id, reg_number="T002", batch="2024-2028", grad_year=2028, stream="CSE"))
@@ -65,6 +66,7 @@ def feat_env(tmp_path, monkeypatch):
         db.add(club)
         db.flush()
         db.add(ClubRole(college_id=c.id, club_id=club.id, user_id=fac.id, role="faculty_coordinator", permissions_json={}))
+        db.add(ClubRole(college_id=c.id, club_id=club.id, user_id=coord.id, role="faculty_coordinator", permissions_json={}))
         db.commit()
         ids = {"college_id": str(c.id), "club_id": str(club.id), "fac_id": str(fac.id), "s1_id": str(s1.id), "s2_id": str(s2.id)}
 
@@ -158,9 +160,17 @@ def test_new_endpoints_wallet_reports_xlsx_drafts_calendar_and_blocks(feat_env):
         sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
         assert "Student One" in sheet_xml
 
-    # Close attendance session
-    sess = client.post(f"/api/v1/events/{ev_id}/attendance/sessions", headers=fac_h, json={"name": "Gate 1"}).json()
-    closed = client.patch(f"/api/v1/events/{ev_id}/attendance/sessions/{sess['id']}/close", headers=fac_h)
+    # Close attendance session (college_admin AND unassigned faculty coordinator blocked; explicit scanner allowed)
+    coord_h = login("coord@testc.edu.in")
+    assert client.post(f"/api/v1/events/{ev_id}/attendance/sessions", headers=fac_h, json={"name": "Admin Blocked"}).status_code == 403
+    assert client.post(f"/api/v1/events/{ev_id}/attendance/sessions", headers=coord_h, json={"name": "Default Blocked"}).status_code == 403
+    coord_uid = client.get("/api/v1/auth/me", headers=coord_h).json()["id"]
+    assert client.post(f"/api/v1/events/{ev_id}/scanners", headers=coord_h, json={"user_id": coord_uid}).status_code == 201
+    sess_resp = client.post(f"/api/v1/events/{ev_id}/attendance/sessions", headers=coord_h, json={"name": "Gate 1"})
+    assert sess_resp.status_code == 201, sess_resp.text
+    sess = sess_resp.json()
+    assert client.patch(f"/api/v1/events/{ev_id}/attendance/sessions/{sess['id']}/close", headers=fac_h).status_code == 403
+    closed = client.patch(f"/api/v1/events/{ev_id}/attendance/sessions/{sess['id']}/close", headers=coord_h)
     assert closed.status_code == 200 and closed.json()["is_open"] is False
 
     # 3. Forum members, invites, message report snapshot & blocks list
@@ -169,6 +179,7 @@ def test_new_endpoints_wallet_reports_xlsx_drafts_calendar_and_blocks(feat_env):
     client.post(f"/api/v1/forums/{fid}/invites", headers=fac_h, json={"ttl_hours": 12})
     assert len(client.get(f"/api/v1/forums/{fid}/invites", headers=fac_h).json()) == 1
     assert len(client.get(f"/api/v1/forums/{fid}/members", headers=fac_h).json()) >= 1
+    client.post(f"/api/v1/forums/{fid}/join", headers=s2_h)
     msg = client.post(f"/api/v1/forums/{fid}/messages", headers=s2_h, json={"body": "suspicious test text"}).json()
     rep = client.post("/api/v1/reports/message", headers=s1_h, json={"message_id": msg["id"], "reason": "Spam check"})
     assert rep.status_code == 201, rep.text

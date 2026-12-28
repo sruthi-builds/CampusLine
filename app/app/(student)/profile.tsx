@@ -18,6 +18,14 @@ interface ProfileResp {
   name: string;
   email: string;
   role: string;
+  primary_role?: string;
+  college?: { id: string; name: string; slug: string } | null;
+  active_appointments?: { id: string; position: string; status: string }[];
+  historical_appointments?: { id: string; position: string; status: string; revoked_at?: string | null; reason?: string | null }[];
+  club_positions?: { club_id: string; club_name: string; role: string; custom_title?: string | null; permissions: string[]; delegated_permissions?: string[] }[];
+  historical_club_positions?: { club_id: string; club_name: string; role: string; custom_title?: string | null; removed_at?: string | null; removal_reason?: string | null }[];
+  vertical_memberships?: { vertical_id: string; vertical_name: string; club_name: string; position: string; permissions?: Record<string, boolean> }[];
+  historical_vertical_memberships?: { vertical_id: string; vertical_name: string; club_name: string; position: string; status: string; ended_at?: string | null }[];
   headline: string;
   bio: string;
   skills: string[];
@@ -25,6 +33,7 @@ interface ProfileResp {
   experience: string[];
   internships?: string[];
   has_avatar?: boolean;
+  id_photo_locked?: boolean;
   events_participated: number;
 }
 
@@ -36,7 +45,8 @@ const splitLines = (raw: string) =>
 
 /** Student Library & Passport Office — passport blue, cream, terracotta & embossed gold. */
 export default function ProfileScreen() {
-  const { accessToken } = useAuth();
+  const { user, accessToken } = useAuth();
+  const isCollegeAdmin = user?.role === 'college_admin';
   const t = useDestination('profile');
 
   const [profile, setProfile] = useState<ProfileResp | null>(null);
@@ -97,7 +107,7 @@ export default function ProfileScreen() {
           skills: splitLines(skills),
           certifications: splitLines(certs),
           experience: splitLines(exp),
-          internships: splitLines(internships),
+          ...(isCollegeAdmin ? {} : { internships: splitLines(internships) }),
         }),
       });
       setFeedback('Passport updated!');
@@ -148,9 +158,16 @@ export default function ProfileScreen() {
               <DestBadge theme="profile" label={`${profile.events_participated} Stamps`} tone="secondary" />
             </View>
           </View>
+          {profile.id_photo_locked ? (
+            <DestBanner
+              theme="profile"
+              tone="info"
+              text="Your college ID card remains encrypted, private, and unchanged. Uploading a profile photo below sets a separate avatar visible in the app."
+            />
+          ) : null}
           <DestButton
             theme="profile"
-            title="Upload Profile Photo"
+            title={avatarUri ? 'Change Profile Photo' : 'Upload Profile Photo'}
             variant="secondary"
             loading={saving}
             onPress={async () => {
@@ -160,7 +177,7 @@ export default function ProfileScreen() {
               try {
                 const up = await pickAndUploadImage('/profile/avatar', accessToken, [1, 1]);
                 if (up) {
-                  setFeedback('Profile photo updated (EXIF stripped & encrypted).');
+                  setFeedback('Profile photo updated separately (your encrypted ID document is unchanged).');
                   await load();
                 }
               } catch (err) {
@@ -173,6 +190,73 @@ export default function ProfileScreen() {
           <Text style={{ color: t.accent, fontWeight: '700', fontSize: 14 }}>
             {profile.headline || 'Add a headline to stand out for teams'}
           </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+            <DestBadge theme="profile" label={`Account: ${profile.primary_role || profile.role}`} tone="accent" />
+            {profile.college ? <DestBadge theme="profile" label={profile.college.name} tone="secondary" /> : null}
+          </View>
+          {(profile.active_appointments || []).length > 0 ? (
+            <View style={{ gap: 4, marginTop: 6 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>INSTITUTIONAL APPOINTMENTS</Text>
+              {(profile.active_appointments || []).map((a) => (
+                <Text key={a.id} style={{ color: t.text, fontSize: 12.5 }}>
+                  • {a.position.replace(/_/g, ' ')} ({a.status})
+                </Text>
+              ))}
+            </View>
+          ) : null}
+          {(profile.club_positions || []).length > 0 ? (
+            <View style={{ gap: 6, marginTop: 6 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>ACTIVE CLUB POSITIONS & PERMISSIONS</Text>
+              {(profile.club_positions || []).map((cp) => (
+                <View key={`${cp.club_id}-${cp.role}`} style={{ gap: 2 }}>
+                  <Text style={{ color: t.text, fontSize: 12.5, fontWeight: '700' }}>
+                    • {cp.club_name}: {cp.custom_title || cp.role.replace(/_/g, ' ')}
+                  </Text>
+                  {cp.permissions.length > 0 ? (
+                    <Text style={{ color: t.textMuted, fontSize: 11.5, paddingLeft: 10 }}>
+                      Permissions: {cp.permissions.map((p) => p.replace(/_/g, ' ')).join(', ')}
+                    </Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
+          {(profile.vertical_memberships || []).length > 0 ? (
+            <View style={{ gap: 4, marginTop: 6 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>VERTICAL MEMBERSHIPS</Text>
+              {(profile.vertical_memberships || []).map((vm) => {
+                const vperms = Object.entries(vm.permissions || {})
+                  .filter(([, v]) => v)
+                  .map(([k]) => k.replace(/_/g, ' '));
+                return (
+                  <Text key={vm.vertical_id} style={{ color: t.text, fontSize: 12.5 }}>
+                    • {vm.club_name} / {vm.vertical_name} ({vm.position.replace(/_/g, ' ')})
+                    {vperms.length > 0 ? ` — ${vperms.join(', ')}` : ''}
+                  </Text>
+                );
+              })}
+            </View>
+          ) : null}
+          {((profile.historical_club_positions || []).length > 0 || (profile.historical_vertical_memberships || []).length > 0 || (profile.historical_appointments || []).length > 0) ? (
+            <View style={{ gap: 4, marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderColor: t.border }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>PAST POSITIONS & HISTORY</Text>
+              {(profile.historical_appointments || []).map((ha) => (
+                <Text key={ha.id} style={{ color: t.textMuted, fontSize: 12 }}>
+                  • {ha.position.replace(/_/g, ' ')} ({ha.status})
+                </Text>
+              ))}
+              {(profile.historical_club_positions || []).map((hp, i) => (
+                <Text key={`hp-${hp.club_id}-${hp.role}-${i}`} style={{ color: t.textMuted, fontSize: 12 }}>
+                  • {hp.club_name}: {hp.custom_title || hp.role.replace(/_/g, ' ')} (ended{hp.removal_reason ? ` — ${hp.removal_reason}` : ''})
+                </Text>
+              ))}
+              {(profile.historical_vertical_memberships || []).map((hv) => (
+                <Text key={`hv-${hv.vertical_id}`} style={{ color: t.textMuted, fontSize: 12 }}>
+                  • {hv.club_name} / {hv.vertical_name} ({hv.position.replace(/_/g, ' ')}, {hv.status})
+                </Text>
+              ))}
+            </View>
+          ) : null}
           <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
             {profile.email} · {profile.role}
           </Text>
@@ -228,15 +312,19 @@ export default function ProfileScreen() {
           style={[styles.input, styles.multiline, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
         />
 
-        <Text style={[styles.label, { color: t.accent }]}>Internships (one per line)</Text>
-        <TextInput
-          value={internships}
-          onChangeText={setInternships}
-          multiline
-          placeholder="Software Engineering Intern — Acme Corp (Summer 2026)"
-          placeholderTextColor={t.textMuted}
-          style={[styles.input, styles.multiline, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-        />
+        {!isCollegeAdmin ? (
+          <>
+            <Text style={[styles.label, { color: t.accent }]}>Internships (one per line)</Text>
+            <TextInput
+              value={internships}
+              onChangeText={setInternships}
+              multiline
+              placeholder="Software Engineering Intern — Acme Corp (Summer 2026)"
+              placeholderTextColor={t.textMuted}
+              style={[styles.input, styles.multiline, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+            />
+          </>
+        ) : null}
 
         <DestButton theme="profile" title="Save Passport" loading={saving} onPress={() => void save()} />
       </DestPanel>

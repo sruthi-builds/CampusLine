@@ -36,6 +36,9 @@ export default function ManageClubDetailScreen() {
 
   const [club, setClub] = useState<ClubDetail | null>(null);
   const [members, setMembers] = useState<ClubRole[]>([]);
+  const [invitations, setInvitations] = useState<
+    { id: string; to_name: string; to_email: string; role: string; status: string; custom_title?: string | null; permissions_json?: Record<string, boolean> }[]
+  >([]);
   const [applications, setApplications] = useState<ClubApplication[]>([]);
   const [handovers, setHandovers] = useState<ClubHandover[]>([]);
   const [loading, setLoading] = useState(true);
@@ -50,7 +53,7 @@ export default function ManageClubDetailScreen() {
 
   // Role appoint draft
   const [appointUserId, setAppointUserId] = useState('');
-  const [appointRole, setAppointRole] = useState<AppointableClubRole>('student_coordinator');
+  const [appointRole, setAppointRole] = useState<AppointableClubRole>('club_head');
   const [appointTitle, setAppointTitle] = useState('');
   const [dirQuery, setDirQuery] = useState('');
   const [dirMatches, setDirMatches] = useState<{ id: string; name: string; email: string; role: string }[]>([]);
@@ -77,11 +80,12 @@ export default function ManageClubDetailScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [detail, mems, apps, hos] = await Promise.all([
+      const [detail, mems, apps, hos, invs] = await Promise.all([
         apiRequest<ClubDetail>(`/clubs/${clubId}`, { token: accessToken }),
         apiRequest<PageOut<ClubRole>>(`/manage/clubs/${clubId}/members?limit=100`, { token: accessToken }),
         apiRequest<PageOut<ClubApplication>>(`/manage/clubs/${clubId}/applications?limit=100`, { token: accessToken }),
         apiRequest<ClubHandover[]>(`/manage/clubs/${clubId}/handovers`, { token: accessToken }),
+        apiRequest<typeof invitations>(`/manage/clubs/${clubId}/invitations`, { token: accessToken }).catch(() => []),
       ]);
       setClub(detail);
       setNameDraft(detail.name);
@@ -90,6 +94,7 @@ export default function ManageClubDetailScreen() {
       setMembers(mems.items);
       setApplications(apps.items);
       setHandovers(hos);
+      setInvitations(Array.isArray(invs) ? invs : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load club governance data.');
     } finally {
@@ -101,7 +106,35 @@ export default function ManageClubDetailScreen() {
     void load();
   }, [load]);
 
+  const isCollegeAdmin = user?.role === 'college_admin';
   const isFacultyCoord = Boolean(club?.my_roles.includes('faculty_coordinator'));
+  const canManageFacultyRoles = isCollegeAdmin;
+  const canManageStudentRoles = isFacultyCoord;
+  const roleChoices: AppointableClubRole[] = isCollegeAdmin
+    ? isFacultyCoord
+      ? ['faculty_coordinator', 'faculty_advisor', 'club_head', 'senior_core', 'junior_core', 'custom']
+      : ['faculty_coordinator', 'faculty_advisor']
+    : ['club_head', 'senior_core', 'junior_core', 'custom'];
+
+  useEffect(() => {
+    if (!roleChoices.includes(appointRole)) {
+      setAppointRole(roleChoices[0]);
+    }
+  }, [appointRole, isCollegeAdmin, isFacultyCoord]);
+
+  const toggleRolePermission = async (m: ClubRole, flag: string) => {
+    const current: Record<string, boolean> = { ...(m.permissions_json || {}) };
+    const nextVal = !current[flag];
+    if (nextVal) current[flag] = true;
+    else delete current[flag];
+    await runAction(async () => {
+      await apiRequest(`/manage/clubs/${club!.id}/roles/${m.id}`, {
+        method: 'PATCH',
+        token: accessToken || undefined,
+        body: JSON.stringify({ permissions_json: current }),
+      });
+    }, `${nextVal ? 'Granted' : 'Revoked'} "${flag.replace(/_/g, ' ')}" for ${m.user_name || 'member'}.`);
+  };
 
   const runAction = async (fn: () => Promise<void>, okMsg: string) => {
     if (busy) return;
@@ -159,9 +192,11 @@ export default function ManageClubDetailScreen() {
     >
       {error ? <DestBanner theme="clubs" tone="error" text={error} /> : null}
       {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
-      {!isFacultyCoord ? (
-        <DestBanner theme="clubs" tone="info" text="Advisor mode: you have read-only access to members, applications, and handovers." />
-      ) : null}
+        {!isFacultyCoord && !isCollegeAdmin ? (
+          <DestBanner theme="clubs" tone="info" text="Advisor mode: you have read-only access to members, applications, and handovers." />
+        ) : isCollegeAdmin && !isFacultyCoord ? (
+          <DestBanner theme="clubs" tone="info" text="College Administrator view: manage Faculty Coordinator & Advisor invitations and leadership oversight." />
+        ) : null}
 
       <DestPanel theme="clubs">
         <View style={styles.rowWrap}>
@@ -357,35 +392,116 @@ export default function ManageClubDetailScreen() {
         <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
           Members & Roles ({members.length})
         </Text>
-        {members.map((m) => (
-          <View key={m.id} style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
-            <Text style={{ color: t.text, fontWeight: '700' }}>
-              {m.user_name || m.user_email || m.user_id} — {formatRoleLabel(m.role)}
-            </Text>
-            {m.custom_title ? (
-              <Text style={{ color: t.textMuted, fontSize: 12 }}>Title (display only): {m.custom_title}</Text>
-            ) : null}
-            {isFacultyCoord ? (
-              <DestButton
-                theme="clubs"
-                title="Remove Role"
-                variant="danger"
-                loading={busy}
-                onPress={() =>
-                  void runAction(async () => {
-                    await apiRequest(`/manage/clubs/${club.id}/roles/${m.id}`, {
-                      method: 'DELETE',
-                      token: accessToken || undefined,
-                      body: JSON.stringify({ removal_reason: 'Removed via management workspace' }),
-                    });
-                  }, 'Role removed.')
-                }
-              />
-            ) : null}
-          </View>
-        ))}
+        {members.map((m) => {
+          const isFacRole = m.role === 'faculty_coordinator' || m.role === 'faculty_advisor';
+          const canManageThis = isFacRole ? canManageFacultyRoles : canManageStudentRoles;
+          const delegatableFlags =
+            m.role === 'faculty_coordinator'
+              ? ['manage_faculty_roles']
+              : m.role === 'faculty_advisor'
+                ? ['manage_events', 'create_activity', 'review_applications']
+                : m.role === 'senior_core' || m.role === 'junior_core' || m.role === 'custom'
+                  ? ['create_activity', 'manage_events', 'scan_qr', 'review_applications', 'manage_verticals']
+                  : [];
+          const activePerms = Object.entries(m.permissions_json || {})
+            .filter(([, v]) => v)
+            .map(([k]) => k);
+          return (
+            <View key={m.id} style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+              <Text style={{ color: t.text, fontWeight: '700' }}>
+                {m.user_name || m.user_email || m.user_id} — {formatRoleLabel(m.role)}
+              </Text>
+              {m.custom_title ? (
+                <Text style={{ color: t.textMuted, fontSize: 12 }}>Title (display only): {m.custom_title}</Text>
+              ) : null}
+              {activePerms.length > 0 ? (
+                <Text style={{ color: t.accentSecondary, fontSize: 11.5 }}>
+                  Delegated: {activePerms.map((p) => p.replace(/_/g, ' ')).join(', ')}
+                </Text>
+              ) : null}
+              {canManageThis && m.user_id !== user?.id && delegatableFlags.length > 0 ? (
+                <View style={styles.rowWrap}>
+                  {delegatableFlags.map((flag) => {
+                    const hasFlag = Boolean((m.permissions_json || {})[flag]);
+                    return (
+                      <Pressable
+                        key={`${m.id}-${flag}`}
+                        onPress={() => void toggleRolePermission(m, flag)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: hasFlag ? t.accent : t.surface,
+                            borderColor: hasFlag ? t.accent : t.border,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: hasFlag ? t.onAccent : t.text, fontSize: 11, fontWeight: '700' }}>
+                          {hasFlag ? `✓ ${flag.replace(/_/g, ' ')}` : `+ ${flag.replace(/_/g, ' ')}`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+              {canManageThis ? (
+                <DestButton
+                  theme="clubs"
+                  title="Remove Role"
+                  variant="danger"
+                  loading={busy}
+                  onPress={() =>
+                    void runAction(async () => {
+                      await apiRequest(`/manage/clubs/${club.id}/roles/${m.id}`, {
+                        method: 'DELETE',
+                        token: accessToken || undefined,
+                        body: JSON.stringify({ removal_reason: 'Removed via management workspace' }),
+                      });
+                    }, 'Role removed.')
+                  }
+                />
+              ) : null}
+            </View>
+          );
+        })}
 
-        {isFacultyCoord ? (
+        {invitations.length > 0 ? (
+          <View style={{ gap: 6, marginTop: 8 }}>
+            <Text style={[styles.subTitle, { color: t.accentSecondary }]}>Role Invitations ({invitations.length})</Text>
+            {invitations.map((inv) => {
+              const isFacInv = inv.role === 'faculty_coordinator' || inv.role === 'faculty_advisor';
+              const canCancel = inv.status === 'pending' && (isFacInv ? canManageFacultyRoles : canManageStudentRoles);
+              return (
+                <View key={inv.id} style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+                  <Text style={{ color: t.text, fontWeight: '700', fontSize: 13 }}>
+                    {inv.to_name} ({inv.to_email}) — {formatRoleLabel(inv.role as AppointableClubRole)}
+                  </Text>
+                  <Text style={{ color: t.textMuted, fontSize: 11.5 }}>
+                    Status: {inv.status.toUpperCase()}
+                    {inv.custom_title ? ` · Title: ${inv.custom_title}` : ''}
+                  </Text>
+                  {canCancel ? (
+                    <DestButton
+                      theme="clubs"
+                      title="Cancel Invitation"
+                      variant="danger"
+                      loading={busy}
+                      onPress={() =>
+                        void runAction(async () => {
+                          await apiRequest(`/manage/clubs/${club.id}/invitations/${inv.id}/cancel`, {
+                            method: 'POST',
+                            token: accessToken || undefined,
+                          });
+                        }, 'Pending invitation cancelled.')
+                      }
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {canManageFacultyRoles || canManageStudentRoles ? (
           <View style={{ gap: 8, marginTop: 8 }}>
             <Text style={[styles.subTitle, { color: t.accentSecondary }]}>Appoint Role (Search Directory or Paste UUID)</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -403,7 +519,7 @@ export default function ManageClubDetailScreen() {
                 key={u.id}
                 onPress={() => {
                   setAppointUserId(u.id);
-                  if (u.role === 'faculty_mgmt') setHandoverToUserId(u.id);
+                  if (u.role === 'faculty' || u.role === 'college_admin') setHandoverToUserId(u.id);
                 }}
                 style={[styles.itemBox, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}
               >
@@ -422,7 +538,7 @@ export default function ManageClubDetailScreen() {
               style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
             <View style={styles.rowWrap}>
-              {(['student_coordinator', 'advisor', 'faculty_coordinator'] as const).map((r) => (
+              {roleChoices.map((r) => (
                 <Pressable
                   key={r}
                   onPress={() => setAppointRole(r)}

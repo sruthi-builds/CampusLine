@@ -17,9 +17,75 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal, set_rls_context
-from app.models.stage1 import StudentProfile, User, UserSession
-from app.models.stage2 import STUDENT_GRADUATION_REVOKED_ROLES, ClubRole
+from app.models.stage1 import Notification, StudentProfile, User, UserSession
+from app.models.stage2 import (
+    STUDENT_GRADUATION_REVOKED_ROLES,
+    ClubRole,
+    ClubRoleInvitation,
+    ClubTeamMember,
+)
 from app.services.audit import write_audit
+
+
+def send_upcoming_graduation_reminders(db: Session, *, as_of: datetime | None = None, lead_days: int = 30) -> int:
+    """Send advance in-app notifications to students graduating within `lead_days` of the next cutoff."""
+    settings = get_settings()
+    now = as_of or datetime.now(UTC)
+    set_rls_context(db, is_system=True)
+
+    try:
+        cutoff_this_year = datetime(
+            now.year,
+            settings.graduation_cutoff_month,
+            settings.graduation_cutoff_day,
+            tzinfo=UTC,
+        )
+    except ValueError:
+        cutoff_this_year = datetime(now.year, settings.graduation_cutoff_month, 28, tzinfo=UTC)
+
+    days_left = (cutoff_this_year.date() - now.date()).days
+    if days_left < 0 or days_left > lead_days:
+        return 0
+
+    candidates = (
+        db.query(User, StudentProfile)
+        .join(StudentProfile, StudentProfile.user_id == User.id)
+        .filter(
+            User.role == "student",
+            User.status == "active",
+            StudentProfile.grad_year == now.year,
+        )
+        .all()
+    )
+    sent = 0
+    for user, profile in candidates:
+        already = (
+            db.query(Notification.id)
+            .filter(
+                Notification.user_id == user.id,
+                Notification.category == "graduation_reminder",
+            )
+            .first()
+        )
+        if already is not None:
+            continue
+        db.add(
+            Notification(
+                college_id=user.college_id,
+                user_id=user.id,
+                category="graduation_reminder",
+                title="Upcoming Graduation Account Transition",
+                body=(
+                    f"Your class of {profile.grad_year} graduation cutoff is in {days_left} day(s). "
+                    "Contact your college administrator if your graduation year needs correction."
+                ),
+                data_json={"grad_year": profile.grad_year, "days_left": days_left},
+            )
+        )
+        sent += 1
+    if sent > 0:
+        db.commit()
+    return sent
 
 
 def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
@@ -47,7 +113,11 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
         .all()
     )
 
-    has_club_roles = inspect(db.get_bind()).has_table("club_roles")
+    inspector = inspect(db.get_bind())
+    has_club_roles = inspector.has_table("club_roles")
+    has_team_members = inspector.has_table("club_team_members")
+    has_role_invites = inspector.has_table("club_role_invitations")
+    has_forums = inspector.has_table("forums") and inspector.has_table("forum_members")
 
     count = 0
     for user, profile in candidates:
@@ -76,6 +146,51 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
                 )
             )
 
+        cancelled_invites = 0
+        if has_role_invites:
+            cancelled_invites = (
+                db.query(ClubRoleInvitation)
+                .filter(
+                    ClubRoleInvitation.to_user_id == user.id,
+                    ClubRoleInvitation.status == "pending",
+                )
+                .update({"status": "cancelled", "responded_at": now}, synchronize_session=False)
+            )
+
+        removed_teams = 0
+        if has_team_members:
+            removed_teams = (
+                db.query(ClubTeamMember)
+                .filter(
+                    ClubTeamMember.user_id == user.id,
+                    ClubTeamMember.status.in_(("invited", "accepted")),
+                )
+                .update({"status": "removed", "responded_at": now}, synchronize_session=False)
+            )
+
+        removed_restricted_forums = 0
+        if has_forums and user.college_id is not None:
+            from app.models.stage4 import Forum, ForumMember
+
+            restricted_fids = [
+                row[0]
+                for row in db.query(Forum.id)
+                .filter(
+                    Forum.college_id == user.college_id,
+                    (Forum.visibility != "public") | (Forum.forum_type != "general"),
+                )
+                .all()
+            ]
+            if restricted_fids:
+                removed_restricted_forums = (
+                    db.query(ForumMember)
+                    .filter(
+                        ForumMember.user_id == user.id,
+                        ForumMember.forum_id.in_(restricted_fids),
+                    )
+                    .delete(synchronize_session=False)
+                )
+
         write_audit(
             db,
             action="worker.student_graduated_disabled",
@@ -86,6 +201,9 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
                 "grad_year": profile.grad_year,
                 "cutoff_year": max_graduated_year,
                 "club_roles_revoked": revoked_roles,
+                "invitations_cancelled": cancelled_invites,
+                "team_memberships_removed": removed_teams,
+                "restricted_forums_removed": removed_restricted_forums,
             },
         )
         count += 1
@@ -227,6 +345,9 @@ def main() -> None:
             disabled = run_graduation_sweep(db)
             if disabled:
                 print(f"[{datetime.now(UTC).isoformat()}] Disabled {disabled} graduated student(s).")
+            grad_warned = send_upcoming_graduation_reminders(db)
+            if grad_warned:
+                print(f"[{datetime.now(UTC).isoformat()}] Sent {grad_warned} graduation reminder(s).")
             released = release_expired_reservations_and_waitlist(db)
             if released:
                 print(f"[{datetime.now(UTC).isoformat()}] Released {released} expired reservation(s).")

@@ -74,7 +74,7 @@ def s4_env():
             db.flush()
             return u
 
-        fac1 = mk(c1.id, "fac1@a.edu", "faculty_mgmt")
+        fac1 = mk(c1.id, "fac1@a.edu", "college_admin")
         s1 = mk(c1.id, "s1@a.edu", "student")
         s2 = mk(c1.id, "s2@a.edu", "student")
         sb = mk(c2.id, "sb@b.edu", "student")
@@ -176,11 +176,23 @@ def test_forums_visibility_invites_revocation_and_chat_dedup(s4_env):
     assert client.get(f"/api/v1/forums/{pv_id}/messages", headers=ctx["hdr_s1"]).status_code == 403
     assert client.get(f"/api/v1/forums/{pub_id}/messages", headers=ctx["hdr_sb"]).status_code == 404
 
-    # Invite flow: create -> join -> revoke blocks future join -> expired returns 409
-    inv = client.post(f"/api/v1/forums/{pv_id}/invites", headers=ctx["hdr_fac1"], json={"ttl_hours": 2})
+    # Legacy shareable invite codes are disabled (410 Gone); use recipient-specific forum invitations
+    inv = client.post(
+        f"/api/v1/forums/{pv_id}/invitations",
+        headers=ctx["hdr_fac1"],
+        json={"target_user_id": str(ctx["s1"].id), "ttl_hours": 2},
+    )
     assert inv.status_code == 201
-    inv_id, inv_code = inv.json()["id"], inv.json()["code"]
-    assert client.post(f"/api/v1/forums/join-by-invite?code={inv_code}", headers=ctx["hdr_s1"]).status_code == 200
+    inv_id = inv.json()["id"]
+    assert client.post("/api/v1/forums/join-by-invite?code=ANYCODE", headers=ctx["hdr_s1"]).status_code == 410
+    assert (
+        client.post(
+            f"/api/v1/forums/invitations/{inv_id}/respond",
+            headers=ctx["hdr_s1"],
+            json={"decision": "accepted"},
+        ).status_code
+        == 200
+    )
     assert client.get(f"/api/v1/forums/{pv_id}/messages", headers=ctx["hdr_s1"]).status_code == 200
 
     # admins_only policy blocks member posting
@@ -191,22 +203,44 @@ def test_forums_visibility_invites_revocation_and_chat_dedup(s4_env):
     assert client.delete(f"/api/v1/forums/{pv_id}/members/{ctx['s1'].id}", headers=ctx["hdr_fac1"]).status_code == 200
     assert client.get(f"/api/v1/forums/{pv_id}/messages", headers=ctx["hdr_s1"]).status_code == 403
 
-    # Revoked invite cannot be reused
+    # Revoked invite cannot be accepted
     assert client.post(f"/api/v1/forums/invites/{inv_id}/revoke", headers=ctx["hdr_fac1"]).status_code == 200
-    assert client.post(f"/api/v1/forums/join-by-invite?code={inv_code}", headers=ctx["hdr_s2"]).status_code == 404
+    assert (
+        client.post(
+            f"/api/v1/forums/invitations/{inv_id}/respond",
+            headers=ctx["hdr_s1"],
+            json={"decision": "accepted"},
+        ).status_code
+        == 404
+    )
 
-    # Expired invite returns 409
+    # Expired recipient invitation returns 409
     with ctx["SessionLocal"]() as db:
         exp_inv = ForumInvite(
             college_id=ctx["c1"].id,
             forum_id=uuid.UUID(hid_id),
             code="expiredcode99",
+            target_user_id=ctx["s2"].id,
+            status="pending",
             expires_at=datetime.now(UTC) - timedelta(hours=1),
             created_by_user_id=ctx["fac1"].id,
         )
         db.add(exp_inv)
         db.commit()
-    assert client.post("/api/v1/forums/join-by-invite?code=expiredcode99", headers=ctx["hdr_s2"]).status_code == 409
+        exp_id = str(exp_inv.id)
+    assert (
+        client.post(
+            f"/api/v1/forums/invitations/{exp_id}/respond",
+            headers=ctx["hdr_s2"],
+            json={"decision": "accepted"},
+        ).status_code
+        == 409
+    )
+
+    # Open Club Forum requires explicit student join before reading/posting/WebSocket
+    assert client.get(f"/api/v1/forums/{pub_id}/messages", headers=ctx["hdr_s1"]).status_code == 403
+    assert client.post(f"/api/v1/forums/{pub_id}/join", headers=ctx["hdr_s1"]).status_code == 200
+    assert client.post(f"/api/v1/forums/{pub_id}/join", headers=ctx["hdr_s2"]).status_code == 200
 
     # Offline-retry client_msg_id deduplication
     m1 = client.post(f"/api/v1/forums/{pub_id}/messages", headers=ctx["hdr_s1"], json={"body": "Hello!", "client_msg_id": "retry-1"})
@@ -227,30 +261,12 @@ def test_forums_visibility_invites_revocation_and_chat_dedup(s4_env):
 def test_dm_blocking_profile_calendar_teammates_and_fest_clashes(s4_env):
     client, ctx = s4_env
 
-    # DM & Blocking
-    dm = client.post("/api/v1/social/dm", headers=ctx["hdr_s1"], json={"target_user_id": str(ctx["s2"].id)})
-    assert dm.status_code == 200
-    thread_id = dm.json()["id"]
-    # Cross-college DM start rejected
-    assert client.post("/api/v1/social/dm", headers=ctx["hdr_s1"], json={"target_user_id": str(ctx["sb"].id)}).status_code == 404
-
-    sent1 = client.post(
-        f"/api/v1/social/dm/{thread_id}/messages",
-        headers=ctx["hdr_s1"],
-        json={"body": "Pair up?", "client_msg_id": "dm-retry-1"},
-    )
-    sent2 = client.post(
-        f"/api/v1/social/dm/{thread_id}/messages",
-        headers=ctx["hdr_s1"],
-        json={"body": "Pair up?", "client_msg_id": "dm-retry-1"},
-    )
-    assert sent1.status_code == 201 and sent2.json()["id"] == sent1.json()["id"] and sent2.json()["sender_name"] == "s1"
-
+    # 1:1 Direct Messaging was removed in Phase 2 (returns 404); user blocking remains active
+    assert client.post("/api/v1/social/dm", headers=ctx["hdr_s1"], json={"target_user_id": str(ctx["s2"].id)}).status_code == 404
+    assert client.get("/api/v1/social/dm", headers=ctx["hdr_s1"]).status_code == 404
     assert client.post(f"/api/v1/social/blocks/{ctx['s1'].id}", headers=ctx["hdr_s2"]).status_code == 200
-    assert (
-        client.post(f"/api/v1/social/dm/{thread_id}/messages", headers=ctx["hdr_s1"], json={"body": "Blocked?"}).status_code
-        == 403
-    )
+    blocked_rows = client.get("/api/v1/social/blocks", headers=ctx["hdr_s2"]).json()
+    assert any(r["blocked_user_id"] == str(ctx["s1"].id) for r in blocked_rows)
 
     # Profile GET/PUT
     assert client.put(
@@ -329,7 +345,7 @@ def test_stage4_rls_college_isolation_postgres():
         db.add_all([c1, c2])
         db.flush()
         now = datetime.now(UTC)
-        u1 = User(college_id=c1.id, email=f"u1-{uuid.uuid4().hex[:6]}@a.edu", password_hash="x", role="faculty_mgmt", status="active", name="U1", email_verified_at=now)
+        u1 = User(college_id=c1.id, email=f"u1-{uuid.uuid4().hex[:6]}@a.edu", password_hash="x", role="faculty", status="active", name="U1", email_verified_at=now)
         db.add(u1)
         db.flush()
         club = Club(college_id=c1.id, name="PG Club", slug=f"pg-club-{uuid.uuid4().hex[:6]}", category="Tech", created_by_user_id=u1.id)

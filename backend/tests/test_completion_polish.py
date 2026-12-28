@@ -63,7 +63,7 @@ def env_ctx():
         now = datetime.now(UTC)
 
         founder = User(college_id=None, email="founder@campusline.test", password_hash=pw, role="founder", status="active", name="Founder", email_verified_at=now)
-        fac = User(college_id=c1.id, email="fac@alpha-p.edu", password_hash=pw, role="faculty_mgmt", status="active", name="Fac", email_verified_at=now)
+        fac = User(college_id=c1.id, email="fac@alpha-p.edu", password_hash=pw, role="faculty", status="active", name="Fac", email_verified_at=now)
         s1 = User(college_id=c1.id, email="s1@alpha-p.edu", password_hash=pw, role="student", status="active", name="S1", email_verified_at=now)
         s2 = User(college_id=c1.id, email="s2@alpha-p.edu", password_hash=pw, role="student", status="active", name="S2", email_verified_at=now)
         db.add_all([founder, fac, s1, s2])

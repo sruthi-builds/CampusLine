@@ -2,7 +2,9 @@ import React from 'react';
 import {
   ActivityIndicator,
   ImageBackground,
+  Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -56,6 +58,21 @@ export function DestinationScreen({
 }: DestinationScreenProps) {
   const t = DESTINATION_THEMES[themeId];
   const headingStyle = t.serifHeading ? { fontFamily: SERIF_FONT } : undefined;
+  const [androidKeyboardPad, setAndroidKeyboardPad] = React.useState(0);
+
+  React.useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
+      setAndroidKeyboardPad(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setAndroidKeyboardPad(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const headerBlock = title ? (
     <View
@@ -93,9 +110,14 @@ export function DestinationScreen({
           >
             {scroll ? (
               <ScrollView
-                contentContainerStyle={styles.scrollContent}
+                contentContainerStyle={[
+                  styles.scrollContent,
+                  Platform.OS === 'android' && androidKeyboardPad > 0
+                    ? { paddingBottom: androidKeyboardPad + 48 }
+                    : null,
+                ]}
                 keyboardShouldPersistTaps="handled"
-                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'none'}
                 refreshControl={
                   onRefresh ? (
                     <RefreshControl
@@ -192,10 +214,21 @@ export function DestButton({
       ? '#FFFFFF'
       : t.text;
 
+  const isDisabled = Boolean(disabled || loading);
+
   return (
     <Pressable
       onPress={onPress}
-      disabled={disabled || loading}
+      disabled={isDisabled}
+      hitSlop={6}
+      pressRetentionOffset={16}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: isDisabled, busy: Boolean(loading) }}
+      android_ripple={
+        !isDisabled
+          ? { color: t.isLightSurface ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.16)' }
+          : undefined
+      }
       style={({ pressed }) => [
         styles.btn,
         {
@@ -203,7 +236,7 @@ export function DestButton({
           borderColor: variant === 'secondary' ? t.border : 'transparent',
           borderWidth: variant === 'secondary' ? 1.2 : 0,
           borderRadius: t.motif === 'editorial' ? 6 : 12,
-          opacity: disabled || loading ? 0.58 : pressed ? 0.85 : 1,
+          opacity: isDisabled ? 0.58 : pressed ? 0.85 : 1,
         },
       ]}
     >
@@ -238,6 +271,219 @@ export function DestInput({
         ]}
         {...props}
       />
+    </View>
+  );
+}
+
+export function DestSelect({
+  theme: themeId,
+  label,
+  placeholder,
+  options,
+  value,
+  onSelect,
+  allowClear = false,
+  disabled = false,
+  emptyText = 'No options available',
+}: {
+  theme: DestinationId;
+  label?: string;
+  placeholder: string;
+  options: readonly string[];
+  value: string;
+  onSelect: (v: string) => void;
+  allowClear?: boolean;
+  disabled?: boolean;
+  emptyText?: string;
+}) {
+  const t = DESTINATION_THEMES[themeId];
+  const [open, setOpen] = React.useState(false);
+  const keyboardVisibleRef = React.useRef(false);
+  const openTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  React.useEffect(() => {
+    const showSub = Keyboard.addListener('keyboardDidShow', () => {
+      keyboardVisibleRef.current = true;
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardVisibleRef.current = false;
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+      if (openTimerRef.current) clearTimeout(openTimerRef.current);
+    };
+  }, []);
+
+  const handleOpen = () => {
+    if (disabled) return;
+    if (openTimerRef.current) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (keyboardVisibleRef.current && Platform.OS === 'android') {
+      Keyboard.dismiss();
+      openTimerRef.current = setTimeout(() => {
+        setOpen(true);
+        openTimerRef.current = null;
+      }, 120);
+      return;
+    }
+    Keyboard.dismiss();
+    setOpen(true);
+  };
+
+  const handleChoose = (opt: string) => {
+    onSelect(opt);
+    setOpen(false);
+  };
+
+  return (
+    <View style={{ gap: 5 }}>
+      {label ? <Text style={[styles.label, { color: t.textMuted }]}>{label}</Text> : null}
+      <Pressable
+        onPress={handleOpen}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={label || placeholder}
+        accessibilityState={{ expanded: open, disabled }}
+        style={({ pressed }) => [
+          styles.selectTrigger,
+          {
+            backgroundColor: t.surfaceAlt,
+            borderColor: open ? t.accent : t.border,
+            borderRadius: t.motif === 'editorial' ? 6 : 12,
+            opacity: disabled ? 0.58 : pressed ? 0.85 : 1,
+          },
+        ]}
+      >
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.selectTriggerText,
+            { color: value ? t.text : t.textMuted },
+          ]}
+        >
+          {value || placeholder}
+        </Text>
+        <Text style={[styles.selectChevron, { color: t.textMuted }]}>▾</Text>
+      </Pressable>
+
+      <Modal
+        visible={open}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setOpen(false)}
+      >
+        <View style={styles.modalRoot}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setOpen(false)}
+            accessibilityLabel="Close selection dialog"
+          />
+          <View
+            style={[
+              styles.modalSheet,
+              {
+                backgroundColor: t.surface,
+                borderColor: t.border,
+                borderTopColor: t.accent,
+              },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: t.text }]}>
+                {label || placeholder}
+              </Text>
+              <Pressable
+                onPress={() => setOpen(false)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                style={({ pressed }) => [
+                  styles.modalCloseBtn,
+                  {
+                    backgroundColor: t.surfaceAlt,
+                    borderColor: t.border,
+                    opacity: pressed ? 0.78 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.modalCloseText, { color: t.text }]}>Close</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={styles.modalScroll}
+              contentContainerStyle={styles.modalScrollContent}
+              keyboardShouldPersistTaps="always"
+              nestedScrollEnabled
+            >
+              {allowClear && value ? (
+                <Pressable
+                  onPress={() => handleChoose('')}
+                  hitSlop={4}
+                  android_ripple={{ color: 'rgba(255,255,255,0.14)' }}
+                  style={({ pressed }) => [
+                    styles.modalOption,
+                    {
+                      backgroundColor: t.surfaceAlt,
+                      borderColor: t.border,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.modalOptionText, { color: t.textMuted }]}>
+                    Clear selection
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {options.length === 0 ? (
+                <Text style={[styles.modalEmpty, { color: t.textMuted }]}>{emptyText}</Text>
+              ) : (
+                options.map((opt) => {
+                  const selected = value === opt;
+                  return (
+                    <Pressable
+                      key={opt}
+                      onPress={() => handleChoose(opt)}
+                      hitSlop={4}
+                      android_ripple={{ color: t.isLightSurface ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.14)' }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      style={({ pressed }) => [
+                        styles.modalOption,
+                        {
+                          backgroundColor: selected ? t.accent : t.surfaceAlt,
+                          borderColor: selected ? t.accent : t.border,
+                          opacity: pressed ? 0.85 : 1,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.modalOptionText,
+                          {
+                            color: selected ? t.onAccent : t.text,
+                            fontWeight: selected ? '800' : '600',
+                          },
+                        ]}
+                      >
+                        {opt}
+                      </Text>
+                      {selected ? (
+                        <Text style={[styles.modalCheck, { color: t.onAccent }]}>✓</Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -376,7 +622,7 @@ const styles = StyleSheet.create({
   scrim: { flex: 1 },
   safe: { flex: 1 },
   flex: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 40 },
+  scrollContent: { padding: 16, paddingBottom: 64 },
   fixedPad: { padding: 12 },
   inner: { width: '100%', maxWidth: 690, alignSelf: 'center', gap: 13 },
   headerPlate: {
@@ -397,6 +643,7 @@ const styles = StyleSheet.create({
     gap: 11,
   },
   btn: {
+    minHeight: 48,
     paddingVertical: 12,
     paddingHorizontal: 15,
     alignItems: 'center',
@@ -405,11 +652,78 @@ const styles = StyleSheet.create({
   btnText: { fontSize: 14.5, fontWeight: '800', letterSpacing: 0.2 },
   label: { fontSize: 12, fontWeight: '700', letterSpacing: 0.2 },
   input: {
+    minHeight: 46,
     borderWidth: 1.1,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
   },
+  selectTrigger: {
+    minHeight: 48,
+    borderWidth: 1.1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  selectTriggerText: { flex: 1, fontSize: 14 },
+  selectChevron: { fontSize: 14, fontWeight: '800' },
+  modalRoot: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(6, 8, 22, 0.72)',
+    zIndex: 1,
+  },
+  modalSheet: {
+    maxHeight: '72%',
+    width: '100%',
+    maxWidth: 460,
+    alignSelf: 'center',
+    borderRadius: 16,
+    borderWidth: 1.2,
+    borderTopWidth: 3,
+    overflow: 'hidden',
+    zIndex: 10,
+    elevation: 24,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 12,
+  },
+  modalTitle: { flex: 1, fontSize: 15.5, fontWeight: '800' },
+  modalCloseBtn: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  modalCloseText: { fontSize: 12, fontWeight: '700' },
+  modalScroll: { flexGrow: 0 },
+  modalScrollContent: { paddingHorizontal: 14, paddingBottom: 16, gap: 8 },
+  modalOption: {
+    minHeight: 46,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  modalOptionText: { flex: 1, fontSize: 14 },
+  modalCheck: { fontSize: 15, fontWeight: '900' },
+  modalEmpty: { fontSize: 13, paddingVertical: 12, textAlign: 'center' },
   badge: {
     borderWidth: 1,
     borderRadius: 999,

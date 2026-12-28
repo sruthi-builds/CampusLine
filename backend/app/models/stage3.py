@@ -52,6 +52,7 @@ class Event(Base):
         CheckConstraint("price_paise >= 0", name="ck_events_price_nonneg"),
         CheckConstraint("team_min_size >= 1 AND team_max_size >= team_min_size", name="ck_events_team_sizes"),
         CheckConstraint("end_at > start_at", name="ck_events_time_order"),
+        CheckConstraint("delivery_mode IN ('offline', 'online', 'hybrid')", name="ck_events_delivery_mode"),
         ForeignKeyConstraint(
             ["college_id", "club_id"],
             ["clubs.college_id", "clubs.id"],
@@ -73,10 +74,14 @@ class Event(Base):
         ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     club_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    parent_event_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("events.id", ondelete="SET NULL"), index=True)
     title: Mapped[str] = mapped_column(String(180), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     category: Mapped[str] = mapped_column(String(64), nullable=False, default="General")
     venue: Mapped[str] = mapped_column(String(200), nullable=False, default="TBD")
+    delivery_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="offline")
+    eligibility_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    conflict_override_reason: Mapped[str | None] = mapped_column(Text)
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     capacity: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
@@ -477,3 +482,25 @@ class AttendanceRejection(Base):
     scanned_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     reason: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class EventScanner(Base):
+    """Explicit event-level QR scanning duty assignment (never auto-granted to vertical members or college_admin)."""
+
+    __tablename__ = "event_scanners"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assigned_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

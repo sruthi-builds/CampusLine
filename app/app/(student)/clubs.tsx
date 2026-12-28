@@ -154,7 +154,7 @@ export default function ClubsTicketCounterScreen() {
     }
   };
 
-  const isFaculty = user?.role === 'faculty_mgmt';
+  const isFaculty = user?.role === 'faculty' || user?.role === 'college_admin';
   const hasActiveFilters = Boolean(
     debouncedQuery || category !== 'All' || followingOnly || memberOnly
   );

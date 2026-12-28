@@ -10,14 +10,19 @@ from pydantic import BaseModel, Field
 
 HEX_COLOR_PATTERN = r"^#[0-9A-Fa-f]{6}$"
 EventTimeFilter = Literal["all", "today", "this_week", "later"]
+EventDeliveryMode = Literal["offline", "online", "hybrid"]
 
 
 class EventCreateRequest(BaseModel):
     club_id: UUID
+    parent_event_id: UUID | None = None
     title: str = Field(min_length=2, max_length=180)
     description: str = Field(default="", max_length=4000)
     category: str = Field(default="General", min_length=2, max_length=64)
     venue: str = Field(default="TBD", min_length=2, max_length=200)
+    delivery_mode: EventDeliveryMode = "offline"
+    eligibility_text: str = Field(default="", max_length=1000)
+    conflict_override_reason: str | None = Field(default=None, max_length=500)
     start_at: datetime
     end_at: datetime
     capacity: int = Field(ge=1, le=50000)
@@ -40,10 +45,14 @@ class EventCreateRequest(BaseModel):
 
 
 class EventUpdateRequest(BaseModel):
+    parent_event_id: UUID | None = None
     title: str | None = Field(default=None, min_length=2, max_length=180)
     description: str | None = Field(default=None, max_length=4000)
     category: str | None = Field(default=None, min_length=2, max_length=64)
     venue: str | None = Field(default=None, min_length=2, max_length=200)
+    delivery_mode: EventDeliveryMode | None = None
+    eligibility_text: str | None = Field(default=None, max_length=1000)
+    conflict_override_reason: str | None = Field(default=None, max_length=500)
     start_at: datetime | None = None
     end_at: datetime | None = None
     capacity: int | None = Field(default=None, ge=1, le=50000)
@@ -66,10 +75,14 @@ class EventOut(BaseModel):
     college_id: UUID
     club_id: UUID
     club_name: str | None = None
+    parent_event_id: UUID | None = None
     title: str
     description: str
     category: str
     venue: str
+    delivery_mode: EventDeliveryMode = "offline"
+    eligibility_text: str = ""
+    conflict_override_reason: str | None = None
     start_at: datetime
     end_at: datetime
     capacity: int
@@ -204,6 +217,11 @@ class AttendanceRecordOut(BaseModel):
     registration_id: UUID
     user_name: str | None = None
     user_email: str | None = None
+    student_reg_number: str | None = None
+    student_stream: str | None = None
+    student_batch: str | None = None
+    has_id_image: bool = False
+    id_image_path: str | None = None
     method: str
     scanned_at: datetime
 

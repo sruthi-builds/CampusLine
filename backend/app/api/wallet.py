@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_college_member
+from app.api.deps import require_student
 from app.core.database import get_db
 from app.models.stage1 import User
 from app.models.stage2 import Club
@@ -28,7 +28,7 @@ def _compute_ticket_state(reg_status: str, *, attended: bool, is_revoked: bool) 
 @router.get("/tickets", response_model=list[WalletTicketOut])
 def list_wallet_tickets(
     include_inactive: bool = Query(default=False),
-    user: User = Depends(require_college_member),
+    user: User = Depends(require_student),
     db: Session = Depends(get_db),
 ):
     q = (
@@ -82,7 +82,7 @@ def list_wallet_tickets(
 
 @router.get("/transactions", response_model=list[PaymentTransactionOut])
 def list_my_transactions(
-    user: User = Depends(require_college_member),
+    user: User = Depends(require_student),
     db: Session = Depends(get_db),
 ):
     """Return payment order ledger for the authenticated college member."""
@@ -121,7 +121,7 @@ def list_my_transactions(
 
 @router.get("/my-registrations", response_model=list[RegistrationOut])
 def list_my_registrations(
-    user: User = Depends(require_college_member),
+    user: User = Depends(require_student),
     db: Session = Depends(get_db),
 ):
     rows = (

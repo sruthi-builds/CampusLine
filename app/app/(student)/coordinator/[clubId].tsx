@@ -21,8 +21,26 @@ import {
 import { ApplicationFormEditor } from '@/components/clubs/ApplicationFormEditor';
 import { formatStatusLabel, formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
+import { useSyncRefetch } from '@/context/SyncContext';
 import { SERIF_FONT } from '@/theme/destinations';
 import type { ApplicationStatus, ClubApplication, ClubDetail, PageOut } from '@/types/clubs';
+import type { EventItem } from '@/types/events';
+
+interface ScannerRow {
+  id: string;
+  event_id: string;
+  user_id: string;
+  user_name: string;
+  user_email: string;
+  user_role: string;
+}
+
+interface DirUser {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+}
 
 const STATUS_FILTERS: readonly ('all' | ApplicationStatus)[] = [
   'pending',
@@ -57,6 +75,12 @@ export default function StudentCoordinatorDeskScreen() {
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [clubEvents, setClubEvents] = useState<EventItem[]>([]);
+  const [scannerEventId, setScannerEventId] = useState<string>('');
+  const [eventScanners, setEventScanners] = useState<ScannerRow[]>([]);
+  const [dirQuery, setDirQuery] = useState('');
+  const [dirMatches, setDirMatches] = useState<DirUser[]>([]);
+  const [scannerBusy, setScannerBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!accessToken || !clubId) return;
@@ -65,17 +89,23 @@ export default function StudentCoordinatorDeskScreen() {
     try {
       const detail = await apiRequest<ClubDetail>(`/clubs/${clubId}`, { token: accessToken });
       setClub(detail);
-      if (!detail.my_roles.includes('student_coordinator')) {
+      if (!detail.my_roles.includes('club_head')) {
         setApplications([]);
         return;
       }
       const params = new URLSearchParams({ limit: '100', offset: '0' });
       if (statusFilter !== 'all') params.set('status_filter', statusFilter);
-      const appsResp = await apiRequest<PageOut<ClubApplication>>(
-        `/manage/clubs/${clubId}/applications?${params.toString()}`,
-        { token: accessToken }
-      );
+      const [appsResp, evRows] = await Promise.all([
+        apiRequest<PageOut<ClubApplication>>(
+          `/manage/clubs/${clubId}/applications?${params.toString()}`,
+          { token: accessToken }
+        ),
+        apiRequest<EventItem[]>(`/events?club_id=${clubId}&include_drafts=true`, { token: accessToken }).catch(
+          () => [] as EventItem[]
+        ),
+      ]);
       setApplications(appsResp.items);
+      setClubEvents(Array.isArray(evRows) ? evRows : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load coordinator desk.');
     } finally {
@@ -86,6 +116,75 @@ export default function StudentCoordinatorDeskScreen() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useSyncRefetch(['clubs', 'appointments', 'events', 'responsibilities'], load);
+
+  const loadScanners = async (evId: string) => {
+    if (!accessToken) return;
+    setScannerEventId(evId);
+    setError(null);
+    try {
+      const rows = await apiRequest<ScannerRow[]>(`/events/${evId}/scanners`, { token: accessToken });
+      setEventScanners(Array.isArray(rows) ? rows : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load event scanners.');
+    }
+  };
+
+  const searchMembersForScanner = async () => {
+    if (!accessToken || !dirQuery.trim()) return;
+    setError(null);
+    try {
+      const rows = await apiRequest<DirUser[]>(
+        `/directory?q=${encodeURIComponent(dirQuery.trim())}`,
+        { token: accessToken }
+      );
+      setDirMatches(Array.isArray(rows) ? rows.filter((u) => u.role !== 'college_admin') : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Directory search failed.');
+    }
+  };
+
+  const assignScanner = async (targetUser: DirUser) => {
+    if (!accessToken || !scannerEventId || scannerBusy) return;
+    setScannerBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiRequest(`/events/${scannerEventId}/scanners`, {
+        method: 'POST',
+        token: accessToken,
+        body: JSON.stringify({ user_id: targetUser.id }),
+      });
+      setFeedback(`Assigned QR scanning duty to ${targetUser.name}.`);
+      setDirMatches([]);
+      setDirQuery('');
+      await loadScanners(scannerEventId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not assign scanner duty.');
+    } finally {
+      setScannerBusy(false);
+    }
+  };
+
+  const revokeScanner = async (sc: ScannerRow) => {
+    if (!accessToken || !scannerEventId || scannerBusy) return;
+    setScannerBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiRequest(`/events/${scannerEventId}/scanners/${sc.id}`, {
+        method: 'DELETE',
+        token: accessToken,
+      });
+      setFeedback(`Revoked QR scanning duty for ${sc.user_name}.`);
+      await loadScanners(scannerEventId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not revoke scanner duty.');
+    } finally {
+      setScannerBusy(false);
+    }
+  };
 
   const handleSaveForm = async (formJson: Record<string, unknown>[]) => {
     if (!accessToken || !club || savingForm) return;
@@ -150,7 +249,7 @@ export default function StudentCoordinatorDeskScreen() {
     );
   }
 
-  if (!club || user?.role !== 'student' || !club.my_roles.includes('student_coordinator')) {
+  if (!club || user?.role !== 'student' || !club.my_roles.includes('club_head')) {
     return (
       <DestinationScreen theme="clubs" kicker="Railway Station" title="Coordinator Desk">
         <DestPanel theme="clubs">
@@ -291,6 +390,111 @@ export default function StudentCoordinatorDeskScreen() {
               </View>
             );
           })
+        )}
+      </DestPanel>
+
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+          Verticals, Forums & Coordination
+        </Text>
+        <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
+          Manage this club&apos;s verticals, appoint Vertical Members, and open the Faculty Coordination Forum.
+        </Text>
+        <DestButton
+          theme="clubs"
+          title="Open Verticals & Forums"
+          variant="secondary"
+          onPress={() => router.push({ pathname: '/(student)/forums/[clubId]', params: { clubId: club.id } })}
+        />
+      </DestPanel>
+
+      <DestPanel theme="clubs">
+        <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+          Club Events & QR Scanner Duty ({clubEvents.length})
+        </Text>
+        <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
+          Create authorised activities and events for {club.name}, view registrations, and assign event-specific QR scanners.
+        </Text>
+        <DestButton
+          theme="clubs"
+          title="Create & Manage Club Events"
+          onPress={() => router.push({ pathname: '/(student)/club-events/[clubId]' as never, params: { clubId: club.id } })}
+        />
+        {clubEvents.length === 0 ? (
+          <Text style={{ color: t.textMuted, fontSize: 13 }}>No events created for this club yet.</Text>
+        ) : (
+          clubEvents.map((ev) => (
+            <View
+              key={ev.id}
+              style={[styles.appBox, { backgroundColor: t.surfaceAlt, borderColor: scannerEventId === ev.id ? t.accent : t.border }]}
+            >
+              <View style={styles.headerRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: t.text, fontWeight: '800', fontSize: 14 }}>{ev.title}</Text>
+                  <Text style={{ color: t.textMuted, fontSize: 11.5 }}>
+                    {ev.venue} · {formatTimestampInCollegeTz(ev.start_at, user?.college?.timezone)}
+                  </Text>
+                </View>
+                <DestButton
+                  theme="clubs"
+                  title={scannerEventId === ev.id ? 'Selected' : 'Manage Scanners'}
+                  variant={scannerEventId === ev.id ? 'primary' : 'secondary'}
+                  onPress={() => void loadScanners(ev.id)}
+                />
+              </View>
+              {scannerEventId === ev.id ? (
+                <View style={{ gap: 8, paddingTop: 6 }}>
+                  <Text style={{ color: t.accentSecondary, fontWeight: '700', fontSize: 12.5 }}>
+                    Active Scanners ({eventScanners.length})
+                  </Text>
+                  {eventScanners.length === 0 ? (
+                    <Text style={{ color: t.textMuted, fontSize: 12 }}>No scanners assigned to this event.</Text>
+                  ) : (
+                    eventScanners.map((sc) => (
+                      <View key={sc.id} style={styles.headerRow}>
+                        <Text style={{ color: t.text, fontSize: 12.5, flex: 1 }}>
+                          {sc.user_name} ({sc.user_email})
+                        </Text>
+                        <DestButton
+                          theme="clubs"
+                          title="Revoke"
+                          variant="danger"
+                          loading={scannerBusy}
+                          onPress={() => void revokeScanner(sc)}
+                        />
+                      </View>
+                    ))
+                  )}
+                  <TextInput
+                    value={dirQuery}
+                    onChangeText={setDirQuery}
+                    placeholder="Search Vertical Member by name or email"
+                    placeholderTextColor={t.textMuted}
+                    style={[styles.input, { backgroundColor: t.surface, borderColor: t.border, color: t.text }]}
+                  />
+                  <DestButton
+                    theme="clubs"
+                    title="Search Users"
+                    variant="secondary"
+                    onPress={() => void searchMembersForScanner()}
+                  />
+                  {dirMatches.map((m) => (
+                    <View key={m.id} style={styles.headerRow}>
+                      <Text style={{ color: t.text, fontSize: 12.5, flex: 1 }}>
+                        {m.name} ({m.role}) · {m.email}
+                      </Text>
+                      <DestButton
+                        theme="clubs"
+                        title="Assign"
+                        loading={scannerBusy}
+                        onPress={() => void assignScanner(m)}
+                      />
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          ))
         )}
       </DestPanel>
 

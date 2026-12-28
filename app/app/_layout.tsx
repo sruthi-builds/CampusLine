@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider } from '@/context/AuthContext';
+import { SyncProvider } from '@/context/SyncContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 
 function RootNavigator() {
@@ -21,11 +22,13 @@ function RootNavigator() {
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ title: 'Log In' }} />
         <Stack.Screen name="register" options={{ title: 'Create Account' }} />
+        <Stack.Screen name="institution-apply" options={{ title: 'Register Institution' }} />
         <Stack.Screen name="verify-email" options={{ title: 'Verify College Email' }} />
         <Stack.Screen name="activate-account" options={{ title: 'Activate Account' }} />
         <Stack.Screen name="forgot-password" options={{ title: 'Forgot Password' }} />
         <Stack.Screen name="reset-password" options={{ title: 'Reset Password' }} />
         <Stack.Screen name="id-check" options={{ title: 'Live ID Verification' }} />
+        <Stack.Screen name="college-pending" options={{ title: 'College Verification Pending' }} />
         <Stack.Screen name="status" options={{ title: 'Verification Status' }} />
         <Stack.Screen name="home" options={{ title: 'CampusLine', headerShown: false, headerBackVisible: false }} />
         <Stack.Screen name="founder" options={{ title: 'Founder Dashboard' }} />
@@ -43,7 +46,9 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <ThemeProvider>
         <AuthProvider>
-          <RootNavigator />
+          <SyncProvider>
+            <RootNavigator />
+          </SyncProvider>
         </AuthProvider>
       </ThemeProvider>
     </SafeAreaProvider>

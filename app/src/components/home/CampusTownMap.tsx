@@ -53,12 +53,14 @@ interface CampusTownMapProps {
   isDark?: boolean;
   fullScreen?: boolean;
   showHotspots?: boolean;
+  hiddenIds?: readonly TownDestinationId[];
+  labelOverrides?: Partial<Record<TownDestinationId, { label: string; building: string; dotColor?: string }>>;
   onSelect: (destination: TownDestinationId) => void;
 }
 
 /**
  * Full-screen interactive dusk/twilight illustrated university town.
- * Computes exact resizeMode="cover" crop offsets so all 9 building hotspots stay
+ * Computes exact resizeMode="cover" crop offsets so all building hotspots stay
  * pixel-locked to their corresponding architecture on any phone, tablet, or web ratio.
  */
 export function CampusTownMap({
@@ -66,6 +68,8 @@ export function CampusTownMap({
   isDark = false,
   fullScreen = true,
   showHotspots = true,
+  hiddenIds,
+  labelOverrides,
   onSelect,
 }: CampusTownMapProps) {
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -109,7 +113,11 @@ export function CampusTownMap({
       />
 
       {showHotspots && size.width > 0 && size.height > 0
-        ? TOWN_HOTSPOTS.map((spot) => {
+        ? TOWN_HOTSPOTS.filter((spot) => !hiddenIds?.includes(spot.id)).map((spot) => {
+            const override = labelOverrides?.[spot.id];
+            const spotLabel = override?.label ?? spot.label;
+            const spotBuilding = override?.building ?? spot.building;
+            const spotDot = override?.dotColor ?? spot.dotColor;
             const rawX = offsetX + spot.x * drawW;
             const rawY = offsetY + spot.y * drawH;
 
@@ -130,7 +138,7 @@ export function CampusTownMap({
                 onPress={() => onSelect(spot.id)}
                 hitSlop={10}
                 accessibilityRole="button"
-                accessibilityLabel={`${spot.building}: open ${spot.label}`}
+                accessibilityLabel={`${spotBuilding}: open ${spotLabel}`}
                 style={({ pressed }) => [
                   styles.pin,
                   {
@@ -140,13 +148,13 @@ export function CampusTownMap({
                     height: estPinH,
                     opacity: pressed ? 0.8 : 1,
                     transform: [{ scale: pressed ? 0.93 : 1 }],
-                    borderColor: `${spot.dotColor}CC`,
+                    borderColor: `${spotDot}CC`,
                   },
                 ]}
               >
-                <View style={[styles.dot, { backgroundColor: spot.dotColor }]} />
+                <View style={[styles.dot, { backgroundColor: spotDot }]} />
                 <Text style={[styles.pinText, compact && styles.pinTextCompact]} numberOfLines={1}>
-                  {spot.label}
+                  {spotLabel}
                 </Text>
                 {showBadge ? (
                   <View style={styles.badge}>

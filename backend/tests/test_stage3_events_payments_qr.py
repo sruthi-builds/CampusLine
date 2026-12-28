@@ -80,8 +80,8 @@ def s3_env():
             db.flush()
             return u
 
-        fac1 = mk(c1.id, "f1@a.edu", "faculty_mgmt")
-        fac2 = mk(c2.id, "f2@b.edu", "faculty_mgmt")
+        fac1 = mk(c1.id, "f1@a.edu", "faculty")
+        fac2 = mk(c2.id, "f2@b.edu", "faculty")
         s1 = mk(c1.id, "s1@a.edu", "student")
         s2 = mk(c1.id, "s2@a.edu", "student")
         s3 = mk(c1.id, "s3@a.edu", "student")
@@ -94,7 +94,7 @@ def s3_env():
         db.flush()
         db.add_all([
             ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1.id, role="faculty_coordinator"),
-            ClubRole(college_id=c1.id, club_id=club2.id, user_id=fac2.id if False else fac1.id, role="advisor"),
+            ClubRole(college_id=c1.id, club_id=club2.id, user_id=fac2.id if False else fac1.id, role="faculty_advisor"),
             ClubRole(college_id=c2.id, club_id=club_b.id, user_id=fac2.id, role="faculty_coordinator"),
         ])
         headers = {
@@ -191,6 +191,10 @@ def test_events_payments_webhooks_waitlist_qr_and_sheet_restore(s3_env):
     assert w1.status_code == 200 and w1.json()["status"] == "processed"
     assert w2.status_code == 200 and w2.json()["status"] == "duplicate_ignored"
 
+    # Faculty coordinator CANNOT scan by default; must be explicitly assigned to the event.
+    assert client.post(f"/api/v1/events/{ev_id}/attendance/sessions", headers=headers["fac1"], json={"name": "Default Blocked"}).status_code == 403
+    fac1_uid = client.get("/api/v1/auth/me", headers=headers["fac1"]).json()["id"]
+    assert client.post(f"/api/v1/events/{ev_id}/scanners", headers=headers["fac1"], json={"user_id": fac1_uid}).status_code == 201
     # QR attendance scan: valid -> 201 + OD marked; duplicate -> 409; tampered -> 400.
     sess = client.post(f"/api/v1/events/{ev_id}/attendance/sessions", headers=headers["fac1"], json={"name": "Day 1 Check-in"})
     assert sess.status_code == 201
@@ -306,7 +310,7 @@ def test_two_users_competing_for_last_seat_postgres_rls():
             db.flush()
             pw = hash_password("TestPass#123")
             now = datetime.now(UTC)
-            fac = User(college_id=c.id, email=f"f.{tag}@s3.edu", password_hash=pw, role="faculty_mgmt", status="active", name="F", email_verified_at=now)
+            fac = User(college_id=c.id, email=f"f.{tag}@s3.edu", password_hash=pw, role="faculty", status="active", name="F", email_verified_at=now)
             s1 = User(college_id=c.id, email=f"s1.{tag}@s3.edu", password_hash=pw, role="student", status="active", name="S1", email_verified_at=now)
             s2 = User(college_id=c.id, email=f"s2.{tag}@s3.edu", password_hash=pw, role="student", status="active", name="S2", email_verified_at=now)
             db.add_all([fac, s1, s2])

@@ -45,3 +45,25 @@ def enforce_rate_limit(request: Request, bucket_prefix: str, max_requests: int |
                 detail="Too many requests. Please wait a minute and try again.",
             )
         dq.append(now)
+
+
+def enforce_user_rate_limit(user_id: str, bucket_prefix: str, max_requests: int = 30, window_seconds: float = 60.0) -> None:
+    """Per-user sliding-window rate limiter for DM requests, messages, and abuse protection."""
+    settings = get_settings()
+    if settings.app_env.strip().lower() == "test":
+        return
+    if max_requests <= 0:
+        return
+    key = f"{bucket_prefix}:u:{user_id}"
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _LOCK:
+        dq = _BUCKETS[key]
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= max_requests:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit reached. Please slow down and try again shortly.",
+            )
+        dq.append(now)

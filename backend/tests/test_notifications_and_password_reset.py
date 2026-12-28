@@ -57,7 +57,7 @@ def npr_env(tmp_path, monkeypatch):
         db.flush()
         db.add(CollegeDomain(college_id=c1.id, domain="alphau.edu.in", is_active=True))
         pwd = hash_password("OldPass#2026")
-        fac = User(college_id=c1.id, email="fac@alphau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Dr. Alpha")
+        fac = User(college_id=c1.id, email="fac@alphau.edu.in", password_hash=pwd, role="faculty", status="active", name="Dr. Alpha")
         s1 = User(college_id=c1.id, email="s1@alphau.edu.in", password_hash=pwd, role="student", status="active", name="Stu One")
         s2 = User(college_id=c1.id, email="s2@alphau.edu.in", password_hash=pwd, role="student", status="active", name="Stu Two")
         dis = User(college_id=c1.id, email="dis@alphau.edu.in", password_hash=pwd, role="student", status="disabled", name="Disabled")
@@ -108,7 +108,7 @@ def test_notification_payloads_mark_read_and_founder_isolation(npr_env):
     inv = client.post(
         f"/api/v1/manage/clubs/{ids['club_id']}/invitations",
         headers=fac_h,
-        json={"to_user_id": ids["s1_id"], "role": "student_coordinator"},
+        json={"to_user_id": ids["s1_id"], "role": "club_head"},
     )
     assert inv.status_code == 201, inv.text
     inv_id = inv.json()["id"]
@@ -202,11 +202,17 @@ def test_password_reset_full_lifecycle_and_security_guards(npr_env, caplog):
 
     import json
 
-    raw_token = json.loads(mail_text)["action_url"].split("token=", 1)[1]
-    assert raw_token in json.loads(mail_text)["body_text"]
+    mail_payload = json.loads(mail_text)
+    raw_token = mail_payload["action_url"].split("token=", 1)[1]
+    assert raw_token in mail_payload["body_text"]
+    assert mail_payload["body_html"] is not None
+    assert "Reset Password" in mail_payload["body_html"]
+    assert f'href="{mail_payload["action_url"]}"' in mail_payload["body_html"]
 
-    # 4. Invalid token rejected (400).
-    assert client.post("/api/v1/auth/password-reset/confirm", json={"token": "not-a-valid-token-xyz", "new_password": "NewPassword#2026"}).status_code == 400
+    # 4. Invalid token rejected (400) with clear message.
+    bad_resp = client.post("/api/v1/auth/password-reset/confirm", json={"token": "not-a-valid-token-xyz", "new_password": "NewPassword#2026"})
+    assert bad_resp.status_code == 400
+    assert "invalid" in bad_resp.json()["detail"].lower()
 
     # 5. Confirm with valid token -> Argon2id hash updated, old session revoked, old password rejected, new password works.
     conf = client.post("/api/v1/auth/password-reset/confirm", json={"token": raw_token, "new_password": "NewPassword#2026"})
@@ -221,14 +227,22 @@ def test_password_reset_full_lifecycle_and_security_guards(npr_env, caplog):
     new_h = login("s1@alphau.edu.in", "NewPassword#2026")
     assert client.get("/api/v1/auth/me", headers=new_h).status_code == 200
 
-    # 6. Reused token rejected (400).
-    assert client.post("/api/v1/auth/password-reset/confirm", json={"token": raw_token, "new_password": "AnotherPassword#1"}).status_code == 400
+    # 6. Reused token rejected (400) with clear message.
+    reuse_resp = client.post("/api/v1/auth/password-reset/confirm", json={"token": raw_token, "new_password": "AnotherPassword#1"})
+    assert reuse_resp.status_code == 400
+    assert "already been used" in reuse_resp.json()["detail"].lower()
 
-    # 7. Expired token rejected (400).
+    # 7. Expired token rejected (400) with clear message.
+    before_mail = set((tmp_path / "mail").glob("*.json"))
     assert client.post("/api/v1/auth/password-reset/request", json={"email": "s1@alphau.edu.in"}).status_code == 200
-    exp_token = json.loads(max((tmp_path / "mail").glob("*.json")).read_text(encoding="utf-8"))["action_url"].split("token=", 1)[1]
+    after_mail = set((tmp_path / "mail").glob("*.json"))
+    new_mail_files = after_mail - before_mail
+    assert len(new_mail_files) == 1
+    exp_token = json.loads(next(iter(new_mail_files)).read_text(encoding="utf-8"))["action_url"].split("token=", 1)[1]
     with Local() as db:
         row = db.query(PasswordReset).filter(PasswordReset.consumed_at.is_(None)).one()
         row.expires_at = datetime.now(UTC) - timedelta(minutes=5)
         db.commit()
-    assert client.post("/api/v1/auth/password-reset/confirm", json={"token": exp_token, "new_password": "ExpiredTry#2026"}).status_code == 400
+    exp_resp = client.post("/api/v1/auth/password-reset/confirm", json={"token": exp_token, "new_password": "ExpiredTry#2026"})
+    assert exp_resp.status_code == 400
+    assert "expired" in exp_resp.json()["detail"].lower()

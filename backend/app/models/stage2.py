@@ -45,9 +45,17 @@ from app.core.database import Base
 # Use native JSONB on PostgreSQL (enables key-check constraints) and JSON on SQLite unit harnesses.
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 
-CLUB_ROLES = ("faculty_coordinator", "advisor", "student_coordinator", "member")
+CLUB_ROLES = (
+    "faculty_coordinator",
+    "faculty_advisor",
+    "club_head",
+    "senior_core",
+    "junior_core",
+    "custom",
+    "member",
+)
 CLUB_JOINING_MODES = ("open", "application")
-STUDENT_GRADUATION_REVOKED_ROLES = ("student_coordinator", "member")
+STUDENT_GRADUATION_REVOKED_ROLES = ("club_head", "senior_core", "junior_core", "custom", "member")
 APPLICATION_STATUSES = ("pending", "approved", "rejected", "withdrawn")
 HANDOVER_STATUSES = ("pending", "accepted", "declined", "cancelled")
 
@@ -108,7 +116,7 @@ class ClubRole(Base):
     __tablename__ = "club_roles"
     __table_args__ = (
         CheckConstraint(
-            "role IN ('faculty_coordinator', 'advisor', 'student_coordinator', 'member')",
+            "role IN ('faculty_coordinator', 'faculty_advisor', 'club_head', 'senior_core', 'junior_core', 'custom', 'member')",
             name="ck_club_roles_role",
         ),
         CheckConstraint(
@@ -348,7 +356,10 @@ class ClubVisit(Base):
 class ClubRoleInvitation(Base):
     __tablename__ = "club_role_invitations"
     __table_args__ = (
-        CheckConstraint("role IN ('faculty_coordinator', 'advisor', 'student_coordinator')", name="ck_club_role_inv_role"),
+        CheckConstraint(
+            "role IN ('faculty_coordinator', 'faculty_advisor', 'club_head', 'senior_core', 'junior_core', 'custom')",
+            name="ck_club_role_inv_role",
+        ),
         CheckConstraint("status IN ('pending', 'accepted', 'declined', 'cancelled')", name="ck_club_role_inv_status"),
     )
 
@@ -360,6 +371,7 @@ class ClubRoleInvitation(Base):
     role: Mapped[str] = mapped_column(String(24), nullable=False)
     custom_title: Mapped[str | None] = mapped_column(String(80))
     note: Mapped[str | None] = mapped_column(Text)
+    permissions_json: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -378,6 +390,7 @@ class ClubTeam(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     forum_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("forums.id", ondelete="SET NULL"))
+    parent_vertical_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("club_teams.id", ondelete="SET NULL"))
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -392,6 +405,8 @@ class ClubTeamMember(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="invited")
+    position: Mapped[str] = mapped_column(String(64), nullable=False, default="vertical_member")
+    permissions_json: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     invited_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

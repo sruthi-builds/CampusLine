@@ -203,7 +203,7 @@ def test_seed_skips_student_reg_number_and_faculty_employee_id_collisions():
                 college_id=snuc.id,
                 email="real.faculty@snuchennai.edu.in",
                 password_hash=hash_password("RealPass#123"),
-                role="faculty_mgmt",
+                role="faculty",
                 status="active",
                 name="Real Faculty",
             )

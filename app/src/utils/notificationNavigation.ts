@@ -12,6 +12,7 @@ export interface NotificationItem {
 
 export type FounderTab =
   | 'ID Queue'
+  | 'Institutions'
   | 'Reports'
   | 'Domains'
   | 'College Admins'
@@ -44,7 +45,7 @@ export function resolveNotificationTarget(
 ): NotificationTarget | null {
   const d = note.data && typeof note.data === 'object' ? note.data : {};
   const category = (note.category || '').toLowerCase();
-  const isFaculty = userRole === 'faculty_mgmt';
+  const isFaculty = userRole === 'faculty' || userRole === 'college_admin';
   const isFounder = userRole === 'founder';
 
   const eventId = asId(d.event_id);
@@ -59,7 +60,17 @@ export function resolveNotificationTarget(
   const statusStr = typeof d.status === 'string' ? d.status.toLowerCase() : '';
 
   // Founder dashboard destinations
-  if (isFounder || category === 'id_review' || category === 'account_report' || category === 'message_report' || category === 'college_admin_request') {
+  if (isFounder || category === 'id_review' || category === 'account_report' || category === 'message_report' || category === 'college_admin_request' || category === 'institution_application') {
+    if (category === 'institution_application') {
+      const applicationId = asId(d.application_id);
+      return {
+        pathname: '/founder',
+        params: { tab: 'Institutions', ...(applicationId ? { requestId: applicationId } : {}) },
+        label: 'Review Institution Application',
+        founderTab: 'Institutions',
+        highlightId: applicationId || undefined,
+      };
+    }
     if (category === 'id_review') {
       return {
         pathname: '/founder',
@@ -87,6 +98,14 @@ export function resolveNotificationTarget(
         highlightId: requestId || undefined,
       };
     }
+  }
+
+  // Direct messaging notifications
+  if (category === 'dm_request' || category === 'dm_message') {
+    return {
+      pathname: '/(student)/messages',
+      label: category === 'dm_request' ? 'View Message Request' : 'Open Conversation',
+    };
   }
 
   // Event & fest registration / payment notifications

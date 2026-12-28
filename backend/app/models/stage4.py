@@ -38,7 +38,7 @@ class Forum(Base):
         CheckConstraint("visibility IN ('public', 'private_visible', 'private_hidden')", name="ck_forums_visibility"),
         CheckConstraint("posting_policy IN ('everyone', 'admins_only')", name="ck_forums_posting"),
         CheckConstraint(
-            "forum_type IN ('general', 'faculty_coordinators', 'student_coordinators', 'organizing', 'team', 'college_faculty')",
+            "forum_type IN ('general', 'club_members', 'faculty_coordinators', 'student_coordinators', 'organizing', 'team', 'college_faculty')",
             name="ck_forums_forum_type",
         ),
         ForeignKeyConstraint(["college_id", "club_id"], ["clubs.college_id", "clubs.id"], name="fk_forums_college_club", ondelete="CASCADE"),
@@ -73,9 +73,29 @@ class ForumMember(Base):
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class ForumModerator(Base):
+    """Explicit, college-scoped, revocable, audited moderation grant for Open Club Forums."""
+
+    __tablename__ = "forum_moderators"
+    __table_args__ = (
+        ForeignKeyConstraint(["college_id", "forum_id"], ["forums.college_id", "forums.id"], name="fk_forum_mod_college_forum", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_forum_mod_college_user", ondelete="CASCADE"),
+    )
+
+    forum_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    granted_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class ForumInvite(Base):
     __tablename__ = "forum_invites"
     __table_args__ = (
+        CheckConstraint("status IN ('pending', 'accepted', 'declined', 'revoked')", name="ck_forum_invites_status"),
         ForeignKeyConstraint(["college_id", "forum_id"], ["forums.college_id", "forums.id"], name="fk_forum_invites_college_forum", ondelete="CASCADE"),
         ForeignKeyConstraint(["college_id", "created_by_user_id"], ["users.college_id", "users.id"], name="fk_forum_invites_college_creator", ondelete="RESTRICT"),
     )
@@ -84,10 +104,15 @@ class ForumInvite(Base):
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
     forum_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    target_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    club_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("clubs.id", ondelete="CASCADE"))
+    vertical_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("club_teams.id", ondelete="CASCADE"))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     is_revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ChatMessage(Base):
@@ -106,8 +131,31 @@ class ChatMessage(Base):
     sender_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     client_msg_id: Mapped[str | None] = mapped_column(String(80))
     body: Mapped[str] = mapped_column(Text, nullable=False)
+    attachments_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DmRequest(Base):
+    """Email-style DM request before a 1:1 conversation is activated."""
+
+    __tablename__ = "dm_requests"
+    __table_args__ = (
+        CheckConstraint("sender_user_id <> recipient_user_id", name="ck_dm_requests_distinct_users"),
+        CheckConstraint("status IN ('pending', 'accepted', 'rejected', 'cancelled')", name="ck_dm_requests_status"),
+        ForeignKeyConstraint(["college_id", "sender_user_id"], ["users.college_id", "users.id"], name="fk_dm_requests_college_sender", ondelete="CASCADE"),
+        ForeignKeyConstraint(["college_id", "recipient_user_id"], ["users.college_id", "users.id"], name="fk_dm_requests_college_recipient", ondelete="CASCADE"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    sender_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    recipient_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    initial_message: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("dm_threads.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DmThread(Base):
@@ -115,6 +163,7 @@ class DmThread(Base):
     __table_args__ = (
         UniqueConstraint("college_id", "user_low_id", "user_high_id", name="uq_dm_threads_pair"),
         CheckConstraint("user_low_id < user_high_id", name="ck_dm_threads_ordered"),
+        CheckConstraint("status IN ('active', 'closed')", name="ck_dm_threads_status"),
         ForeignKeyConstraint(["college_id", "user_low_id"], ["users.college_id", "users.id"], name="fk_dm_threads_college_low", ondelete="CASCADE"),
         ForeignKeyConstraint(["college_id", "user_high_id"], ["users.college_id", "users.id"], name="fk_dm_threads_college_high", ondelete="CASCADE"),
     )
@@ -123,7 +172,10 @@ class DmThread(Base):
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
     user_low_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     user_high_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    accepted_request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("dm_requests.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
 class UserBlock(Base):
@@ -199,6 +251,7 @@ class Fest(Base):
     __table_args__ = (
         UniqueConstraint("college_id", "id", name="uq_fests_college_id_id"),
         CheckConstraint("end_at > start_at", name="ck_fests_time_order"),
+        CheckConstraint("reg_close_at IS NULL OR reg_close_at <= end_at", name="ck_fests_reg_close_order"),
         ForeignKeyConstraint(["college_id", "created_by_user_id"], ["users.college_id", "users.id"], name="fk_fests_college_creator", ondelete="RESTRICT"),
     )
 
@@ -208,6 +261,7 @@ class Fest(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reg_close_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     od_per_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     max_sub_events_per_club: Mapped[int | None] = mapped_column(Integer)
     is_paid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -333,4 +387,28 @@ class NotificationPreference(Base):
     event_reminders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     club_updates_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     forum_mentions_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class AdminCalendarEntry(Base):
+    """General-purpose personal calendar entries owned by a College Administrator.
+
+    Distinct from published college events/fests — adding an entry NEVER publishes an event to students.
+    """
+
+    __tablename__ = "admin_calendar_entries"
+    __table_args__ = (
+        CheckConstraint("end_at >= start_at", name="ck_admin_cal_time_order"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    location: Mapped[str | None] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(48), nullable=False, default="general")
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

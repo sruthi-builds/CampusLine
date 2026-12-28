@@ -8,20 +8,21 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_college_member, require_student
+from app.api.deps import require_college_member, require_faculty_or_admin, require_student
 from app.core.config import get_settings
 from app.core.database import (
     configure_mutation_timeouts,
     get_db,
     handle_pg_concurrency_error,
 )
-from app.models.stage1 import User
+from app.models.stage1 import EncryptedFile, IDVerification, StudentProfile, User
 from app.models.stage2 import Club
 from app.models.stage3 import (
     AttendanceRecord,
@@ -30,6 +31,7 @@ from app.models.stage3 import (
     Event,
     EventBookmark,
     EventRegistration,
+    EventScanner,
     EventTeam,
     EventTeamMember,
     PaymentOrder,
@@ -59,15 +61,18 @@ from app.schemas.stage3 import (
 from app.services.audit import notify_user, write_audit
 from app.services.club_authz import (
     ClubCapability,
+    get_effective_capabilities,
     require_club_capability,
     require_club_read_private,
 )
+from app.services.file_storage import read_encrypted_file_with_audit
 from app.services.qr_signing import sign_ticket_payload, verify_ticket_payload
 from app.services.razorpay_service import (
     RazorpayProviderError,
     create_razorpay_order,
     create_razorpay_refund,
 )
+from app.services.sync_hub import emit_sync
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -228,10 +233,14 @@ def _serialize_event(
         college_id=event.college_id,
         club_id=event.club_id,
         club_name=club_name,
+        parent_event_id=event.parent_event_id,
         title=event.title,
         description=event.description,
         category=event.category,
         venue=event.venue,
+        delivery_mode=event.delivery_mode,  # type: ignore[arg-type]
+        eligibility_text=event.eligibility_text or "",
+        conflict_override_reason=event.conflict_override_reason,
         start_at=event.start_at,
         end_at=event.end_at,
         capacity=event.capacity,
@@ -348,7 +357,7 @@ def list_events(
                 ClubRole.college_id == user.college_id,
                 ClubRole.user_id == user.id,
                 ClubRole.removed_at.is_(None),
-                ClubRole.role.in_(("faculty_coordinator", "student_coordinator", "advisor")),
+                ClubRole.role.in_(("faculty_coordinator", "faculty_advisor", "club_head", "senior_core", "junior_core", "custom")),
             )
             .all()
         ]
@@ -397,26 +406,51 @@ def list_events(
     return [_serialize_event(db, ev, club_name=cname, user=user, now=now) for ev, cname in rows]
 
 
-@router.get("/check-conflicts")
-def check_event_conflicts(
-    club_id: UUID = Query(...),
-    venue: str = Query(..., min_length=1, max_length=160),
-    start_at: datetime = Query(...),
-    end_at: datetime = Query(...),
-    exclude_event_id: UUID | None = Query(default=None),
-    user: User = Depends(require_college_member),
-    db: Session = Depends(get_db),
-):
-    """Non-blocking conflict checker for overlapping time, same venue, or same club events."""
-    require_club_capability(db, club_id, user, ClubCapability.MANAGE_EVENTS)
-    if end_at <= start_at:
-        raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+def _find_event_conflicts(
+    db: Session,
+    *,
+    college_id: UUID,
+    club_id: UUID,
+    venue: str,
+    start_at: datetime,
+    end_at: datetime,
+    exclude_event_id: UUID | None = None,
+    parent_event_id: UUID | None = None,
+) -> list[dict]:
+    """Detect overlapping events by venue, club, shared faculty coordinator, or main event."""
+    from app.models.stage2 import ClubRole
+
+    club_faculty_ids = {
+        r[0]
+        for r in db.query(ClubRole.user_id)
+        .filter(
+            ClubRole.college_id == college_id,
+            ClubRole.club_id == club_id,
+            ClubRole.role.in_(("faculty_coordinator", "faculty_advisor")),
+            ClubRole.removed_at.is_(None),
+        )
+        .all()
+    }
+    shared_faculty_club_ids: set[UUID] = set()
+    if club_faculty_ids:
+        shared_faculty_club_ids = {
+            r[0]
+            for r in db.query(ClubRole.club_id)
+            .filter(
+                ClubRole.college_id == college_id,
+                ClubRole.user_id.in_(club_faculty_ids),
+                ClubRole.role.in_(("faculty_coordinator", "faculty_advisor")),
+                ClubRole.removed_at.is_(None),
+                ClubRole.club_id != club_id,
+            )
+            .all()
+        }
 
     q = (
         db.query(Event, Club.name)
         .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
         .filter(
-            Event.college_id == user.college_id,
+            Event.college_id == college_id,
             Event.is_cancelled.is_(False),
             Event.start_at < end_at,
             Event.end_at > start_at,
@@ -426,13 +460,19 @@ def check_event_conflicts(
         q = q.filter(Event.id != exclude_event_id)
 
     venue_norm = venue.strip().lower()
-    conflicts = []
+    conflicts: list[dict] = []
     for ev, cname in q.order_by(Event.start_at.asc()).all():
         reasons = []
-        if ev.venue.strip().lower() == venue_norm:
+        if ev.venue.strip().lower() == venue_norm and venue_norm != "online":
             reasons.append("same_venue")
         if ev.club_id == club_id:
             reasons.append("same_club")
+        if ev.club_id in shared_faculty_club_ids:
+            reasons.append("same_faculty_coordinator")
+        if parent_event_id is not None and ev.id == parent_event_id:
+            reasons.append("main_event_overlap")
+        elif ev.parent_event_id is None and ev.club_id == club_id:
+            reasons.append("main_event")
         if not reasons:
             reasons.append("overlapping_college_time")
         conflicts.append(
@@ -446,7 +486,452 @@ def check_event_conflicts(
                 "reasons": reasons,
             }
         )
+
+    from app.models.stage4 import Fest
+
+    overlapping_fests = (
+        db.query(Fest)
+        .filter(
+            Fest.college_id == college_id,
+            Fest.start_at < end_at,
+            Fest.end_at > start_at,
+        )
+        .order_by(Fest.start_at.asc())
+        .all()
+    )
+    for fest in overlapping_fests:
+        conflicts.append(
+            {
+                "event_id": str(fest.id),
+                "title": f"Fest: {fest.name}",
+                "club_name": "College Fest",
+                "venue": "Campus-wide",
+                "start_at": fest.start_at.isoformat(),
+                "end_at": fest.end_at.isoformat(),
+                "reasons": ["overlapping_fest"],
+            }
+        )
+    return conflicts
+
+
+@router.get("/check-conflicts")
+def check_event_conflicts(
+    club_id: UUID = Query(...),
+    venue: str = Query(..., min_length=1, max_length=160),
+    start_at: datetime = Query(...),
+    end_at: datetime = Query(...),
+    exclude_event_id: UUID | None = Query(default=None),
+    parent_event_id: UUID | None = Query(default=None),
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Non-blocking conflict checker for club, venue, faculty coordinator, and main event overlaps."""
+    _club, caps = get_effective_capabilities(db, club_id, user.college_id, user.id, user_role=user.role)
+    if user.role != "college_admin" and not (caps & {ClubCapability.MANAGE_EVENTS, ClubCapability.CREATE_ACTIVITY}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing required club capability: manage_events or create_activity",
+        )
+    if end_at <= start_at:
+        raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+
+    conflicts = _find_event_conflicts(
+        db,
+        college_id=user.college_id,
+        club_id=club_id,
+        venue=venue,
+        start_at=start_at,
+        end_at=end_at,
+        exclude_event_id=exclude_event_id,
+        parent_event_id=parent_event_id,
+    )
     return {"has_conflicts": len(conflicts) > 0, "conflicts": conflicts}
+
+
+def _has_active_event_scanner(db: Session, ev: Event, user: User) -> bool:
+    if user.role == "college_admin" or user.status != "active":
+        return False
+    return (
+        db.query(EventScanner.id)
+        .filter(
+            EventScanner.college_id == ev.college_id,
+            EventScanner.event_id == ev.id,
+            EventScanner.user_id == user.id,
+            EventScanner.revoked_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+
+
+def _require_qr_scanner(db: Session, ev: Event, user: User) -> None:
+    """Authorised event scanners only: explicit active `event_scanners` duty or explicit delegated `scan_qr`.
+
+    College Administrators, Faculty Coordinators, Club Heads, and Vertical Members CANNOT scan
+    or manually check in attendees by default.
+    """
+    if user.role == "college_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "College Administrators cannot scan QR tickets or perform event check-in. "
+                "Only explicitly assigned event scanners may check in attendees."
+            ),
+        )
+    if _has_active_event_scanner(db, ev, user):
+        return
+    require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+
+
+@router.get("/my-scannable", response_model=list[EventOut])
+def list_my_scannable_events(
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Return events the caller is explicitly authorised to scan QR tickets for (never college_admin)."""
+    if user.role == "college_admin" or user.college_id is None:
+        return []
+    now = datetime.now(UTC)
+    assigned_ids = {
+        eid
+        for (eid,) in db.query(EventScanner.event_id)
+        .filter(
+            EventScanner.college_id == user.college_id,
+            EventScanner.user_id == user.id,
+            EventScanner.revoked_at.is_(None),
+        )
+        .all()
+    }
+    from app.models.stage2 import ClubRole
+
+    candidate_club_ids = {
+        cid
+        for (cid,) in db.query(ClubRole.club_id)
+        .filter(
+            ClubRole.college_id == user.college_id,
+            ClubRole.user_id == user.id,
+            ClubRole.removed_at.is_(None),
+        )
+        .all()
+    }
+    scan_club_ids: set[UUID] = set()
+    for cid in candidate_club_ids:
+        _, caps = get_effective_capabilities(db, cid, user.college_id, user.id, user_role=user.role)
+        if ClubCapability.SCAN_QR in caps:
+            scan_club_ids.add(cid)
+
+    if not assigned_ids and not scan_club_ids:
+        return []
+    conds = []
+    if assigned_ids:
+        conds.append(Event.id.in_(assigned_ids))
+    if scan_club_ids:
+        conds.append(Event.club_id.in_(scan_club_ids))
+    rows = (
+        db.query(Event, Club.name)
+        .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
+        .filter(Event.college_id == user.college_id, Event.is_cancelled.is_(False), or_(*conds))
+        .order_by(Event.start_at.asc())
+        .all()
+    )
+    return [_serialize_event(db, ev, club_name=cname, user=user, now=now) for ev, cname in rows]
+
+
+def _event_attendance_count(db: Session, event_id: UUID, college_id: UUID) -> int:
+    return (
+        db.query(func.count(func.distinct(AttendanceRecord.registration_id)))
+        .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
+        .filter(
+            AttendanceSession.event_id == event_id,
+            AttendanceSession.college_id == college_id,
+            AttendanceRecord.college_id == college_id,
+        )
+        .scalar()
+        or 0
+    )
+
+
+@router.get("/faculty/activity-overview")
+def get_faculty_activity_overview(
+    user: User = Depends(require_faculty_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Club Activity Overview for Faculty Coordinators & Advisors (replaces Wallet for staff).
+
+    Strictly scoped to the faculty member's actively coordinated/advised clubs.
+    Never exposes personal wallet balances, payment IDs, amounts collected, or unrelated clubs' private data.
+    """
+    from app.models.stage2 import ClubRole
+    from app.models.stage4 import Fest, FestPass, FestPassPurchase, FestSubEvent
+
+    now = datetime.now(UTC)
+    assert user.college_id is not None
+
+    if user.role == "college_admin":
+        club_rows = (
+            db.query(Club)
+            .filter(Club.college_id == user.college_id, Club.is_active.is_(True))
+            .order_by(Club.name.asc())
+            .all()
+        )
+        club_role_map: dict[UUID, list[str]] = {c.id: ["college_admin"] for c in club_rows}
+    else:
+        role_rows = (
+            db.query(Club, ClubRole.role)
+            .join(ClubRole, (ClubRole.club_id == Club.id) & (ClubRole.college_id == Club.college_id))
+            .filter(
+                Club.college_id == user.college_id,
+                ClubRole.user_id == user.id,
+                ClubRole.removed_at.is_(None),
+                ClubRole.role.in_(("faculty_coordinator", "faculty_advisor")),
+            )
+            .order_by(Club.name.asc())
+            .all()
+        )
+        seen_clubs: dict[UUID, Club] = {}
+        club_role_map = {}
+        for c, rname in role_rows:
+            seen_clubs[c.id] = c
+            club_role_map.setdefault(c.id, []).append(rname)
+        club_rows = list(seen_clubs.values())
+
+    managed_ids = [c.id for c in club_rows]
+    events_out: list[dict] = []
+    club_event_counts: dict[UUID, int] = {cid: 0 for cid in managed_ids}
+    club_confirmed_counts: dict[UUID, int] = {cid: 0 for cid in managed_ids}
+    club_upcoming_counts: dict[UUID, int] = {cid: 0 for cid in managed_ids}
+
+    tot_confirmed = 0
+    tot_pending_pay = 0
+    tot_wl_offered = 0
+    tot_waitlisted = 0
+    tot_cancelled = 0
+    tot_refunded = 0
+    tot_attended = 0
+    tot_records = 0
+
+    if managed_ids:
+        ev_rows = (
+            db.query(Event, Club.name)
+            .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
+            .filter(
+                Event.college_id == user.college_id,
+                Event.club_id.in_(managed_ids),
+                Event.is_cancelled.is_(False),
+            )
+            .order_by(Event.start_at.asc())
+            .limit(200)
+            .all()
+        )
+        for ev, cname in ev_rows:
+            statuses = [
+                st
+                for (st,) in db.query(EventRegistration.status)
+                .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
+                .all()
+            ]
+            confirmed = sum(1 for st in statuses if st == "confirmed")
+            pending_pay = sum(1 for st in statuses if st == "pending_payment")
+            wl_offered = sum(1 for st in statuses if st == "waitlist_offered")
+            waitlisted = sum(1 for st in statuses if st == "waitlisted")
+            cancelled = sum(1 for st in statuses if st in ("cancelled", "expired"))
+            refunded = sum(1 for st in statuses if st == "refunded")
+            attended = _event_attendance_count(db, ev.id, ev.college_id)
+            ev_end = ev.end_at.replace(tzinfo=UTC) if ev.end_at.tzinfo is None else ev.end_at
+            is_upcoming = ev_end >= now
+
+            club_event_counts[ev.club_id] = club_event_counts.get(ev.club_id, 0) + 1
+            club_confirmed_counts[ev.club_id] = club_confirmed_counts.get(ev.club_id, 0) + confirmed
+            if is_upcoming:
+                club_upcoming_counts[ev.club_id] = club_upcoming_counts.get(ev.club_id, 0) + 1
+
+            tot_confirmed += confirmed
+            tot_pending_pay += pending_pay
+            tot_wl_offered += wl_offered
+            tot_waitlisted += waitlisted
+            tot_cancelled += cancelled
+            tot_refunded += refunded
+            tot_attended += attended
+            tot_records += len(statuses)
+
+            events_out.append(
+                {
+                    "id": str(ev.id),
+                    "title": ev.title,
+                    "category": ev.category,
+                    "club_id": str(ev.club_id),
+                    "club_name": cname,
+                    "venue": ev.venue,
+                    "start_at": ev.start_at.isoformat(),
+                    "end_at": ev.end_at.isoformat(),
+                    "is_upcoming": is_upcoming,
+                    "is_published": ev.is_published,
+                    "is_paid": ev.price_paise > 0,
+                    "capacity": ev.capacity,
+                    "confirmed_registrations": confirmed,
+                    "attended_count": attended,
+                    "pending_payment_registrations": pending_pay,
+                    "waitlist_offered_registrations": wl_offered,
+                    "waitlisted_registrations": waitlisted,
+                    "cancelled_registrations": cancelled,
+                    "refunded_registrations": refunded,
+                    "total_registration_records": len(statuses),
+                }
+            )
+
+    # College-wide published fests (aggregate pass counts only; zero payment amounts/student PII).
+    fest_rows = (
+        db.query(Fest)
+        .filter(Fest.college_id == user.college_id, Fest.is_published.is_(True))
+        .order_by(Fest.start_at.asc())
+        .limit(50)
+        .all()
+    )
+    fests_out: list[dict] = []
+    for f in fest_rows:
+        sub_ev_count = (
+            db.query(func.count(FestSubEvent.event_id))
+            .filter(FestSubEvent.college_id == f.college_id, FestSubEvent.fest_id == f.id)
+            .scalar()
+            or 0
+        )
+        pass_ids = [
+            pid
+            for (pid,) in db.query(FestPass.id)
+            .filter(FestPass.college_id == f.college_id, FestPass.fest_id == f.id)
+            .all()
+        ]
+        p_statuses: list[str] = []
+        if pass_ids:
+            p_statuses = [
+                st
+                for (st,) in db.query(FestPassPurchase.status)
+                .filter(
+                    FestPassPurchase.college_id == f.college_id,
+                    FestPassPurchase.pass_id.in_(pass_ids),
+                )
+                .all()
+            ]
+        f_end = f.end_at.replace(tzinfo=UTC) if f.end_at.tzinfo is None else f.end_at
+        fests_out.append(
+            {
+                "id": str(f.id),
+                "name": f.name,
+                "start_at": f.start_at.isoformat(),
+                "end_at": f.end_at.isoformat(),
+                "reg_close_at": f.reg_close_at.isoformat() if f.reg_close_at else None,
+                "is_upcoming": f_end >= now,
+                "is_published": f.is_published,
+                "sub_event_count": sub_ev_count,
+                "pass_confirmed": sum(1 for st in p_statuses if st == "confirmed"),
+                "pass_pending_payment": sum(1 for st in p_statuses if st == "pending_payment"),
+                "pass_cancelled": sum(1 for st in p_statuses if st in ("cancelled", "expired")),
+                "pass_refunded": sum(1 for st in p_statuses if st == "refunded"),
+            }
+        )
+
+    return {
+        "coordinated_clubs": [
+            {
+                "id": str(c.id),
+                "name": c.name,
+                "category": c.category,
+                "roles": sorted(set(club_role_map.get(c.id, []))),
+                "event_count": club_event_counts.get(c.id, 0),
+                "upcoming_event_count": club_upcoming_counts.get(c.id, 0),
+                "confirmed_registrations": club_confirmed_counts.get(c.id, 0),
+            }
+            for c in club_rows
+        ],
+        "totals": {
+            "clubs_count": len(club_rows),
+            "events_count": len(events_out),
+            "upcoming_events_count": sum(1 for e in events_out if e["is_upcoming"]),
+            "fests_count": len(fests_out),
+            "confirmed_registrations": tot_confirmed,
+            "pending_payment_registrations": tot_pending_pay,
+            "waitlist_offered_registrations": tot_wl_offered,
+            "waitlisted_registrations": tot_waitlisted,
+            "cancelled_registrations": tot_cancelled,
+            "refunded_registrations": tot_refunded,
+            "attended_count": tot_attended,
+            "total_registration_records": tot_records,
+        },
+        "events": events_out,
+        "fests": fests_out,
+    }
+
+
+@router.get("/admin/overview")
+def list_events_registration_overview(
+    user: User = Depends(require_faculty_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Aggregate registration & attendance counts for college events (no amounts collected or student payment details)."""
+    from app.models.stage2 import ClubRole
+
+    q = (
+        db.query(Event, Club.name)
+        .join(Club, (Club.id == Event.club_id) & (Club.college_id == Event.college_id))
+        .filter(Event.college_id == user.college_id, Event.is_cancelled.is_(False))
+    )
+    if user.role != "college_admin":
+        managed_club_ids = [
+            cid
+            for (cid,) in db.query(ClubRole.club_id)
+            .filter(
+                ClubRole.college_id == user.college_id,
+                ClubRole.user_id == user.id,
+                ClubRole.removed_at.is_(None),
+                ClubRole.role.in_(("faculty_coordinator", "faculty_advisor")),
+            )
+            .all()
+        ]
+        if not managed_club_ids:
+            return []
+        q = q.filter(Event.club_id.in_(managed_club_ids))
+
+    rows = q.order_by(Event.start_at.asc()).limit(100).all()
+    out = []
+    for ev, club_name in rows:
+        statuses = [
+            s
+            for (s,) in db.query(EventRegistration.status)
+            .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
+            .all()
+        ]
+        confirmed = sum(1 for st in statuses if st == "confirmed")
+        pending_payment = sum(1 for st in statuses if st == "pending_payment")
+        waitlist_offered = sum(1 for st in statuses if st == "waitlist_offered")
+        waitlisted = sum(1 for st in statuses if st == "waitlisted")
+        cancelled = sum(1 for st in statuses if st in ("cancelled", "expired"))
+        refunded = sum(1 for st in statuses if st == "refunded")
+        attended = _event_attendance_count(db, ev.id, ev.college_id)
+        out.append(
+            {
+                "id": str(ev.id),
+                "title": ev.title,
+                "club_id": str(ev.club_id),
+                "club_name": club_name,
+                "venue": ev.venue,
+                "start_at": ev.start_at.isoformat(),
+                "end_at": ev.end_at.isoformat(),
+                "capacity": ev.capacity,
+                "is_paid": ev.price_paise > 0,
+                "is_published": ev.is_published,
+                "confirmed_registrations": confirmed,
+                "attended_count": attended,
+                "pending_payment_registrations": pending_payment,
+                "waitlist_offered_registrations": waitlist_offered,
+                "pending_registrations": pending_payment + waitlist_offered,
+                "waitlisted_registrations": waitlisted,
+                "cancelled_registrations": cancelled,
+                "refunded_registrations": refunded,
+                "total_registration_records": len(statuses),
+                "total_registrations": len(statuses),
+            }
+        )
+    return out
 
 
 @router.get("/{event_id}/analytics")
@@ -455,44 +940,36 @@ def get_event_analytics(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    """Authorized coordinator/advisor payment & registration analytics (never leaks secrets)."""
+    """Authorized registration & attendance count analytics only (never exposes amounts collected or student payment details)."""
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
 
     regs = (
         db.query(EventRegistration)
         .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
         .all()
     )
-    reg_ids = [r.id for r in regs]
-    orders = (
-        db.query(PaymentOrder)
-        .filter(PaymentOrder.college_id == ev.college_id, PaymentOrder.registration_id.in_(reg_ids))
-        .all()
-        if reg_ids
-        else []
-    )
+    pending_payment = sum(1 for r in regs if r.status == "pending_payment")
+    waitlist_offered = sum(1 for r in regs if r.status == "waitlist_offered")
     status_counts = {
         "total_applications": len(regs),
-        "pending_applications": sum(1 for r in regs if r.status in ("pending_payment", "waitlist_offered")),
+        "total_registration_records": len(regs),
+        "pending_payment_registrations": pending_payment,
+        "waitlist_offered_registrations": waitlist_offered,
+        "pending_applications": pending_payment + waitlist_offered,
         "confirmed_registrations": sum(1 for r in regs if r.status == "confirmed"),
+        "attended_count": _event_attendance_count(db, ev.id, ev.college_id),
         "cancelled_registrations": sum(1 for r in regs if r.status in ("cancelled", "expired")),
         "waitlisted_registrations": sum(1 for r in regs if r.status == "waitlisted"),
         "refunded_registrations": sum(1 for r in regs if r.status == "refunded"),
     }
-    paid_orders = [o for o in orders if o.status == "paid"]
-    refunded_orders = [o for o in orders if o.status == "refunded"]
     return {
         "event_id": str(ev.id),
         "title": ev.title,
         "capacity": ev.capacity,
-        "price_paise": ev.price_paise,
-        "currency": ev.currency,
+        "is_paid": ev.price_paise > 0,
         **status_counts,
-        "successful_payments": len(paid_orders),
-        "amount_collected_paise": sum(o.amount_paise for o in paid_orders),
-        "refunded_count": len(refunded_orders),
-        "refunded_amount_paise": sum(o.amount_paise for o in refunded_orders),
     }
 
 
@@ -513,20 +990,100 @@ def create_event(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    """Create an event (requires `MANAGE_EVENTS`: faculty coordinator or student coordinator)."""
+    """Create an event or nested sub-event/activity (MANAGE_EVENTS, or CREATE_ACTIVITY for sub-events/activities)."""
     if body.end_at <= body.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    if body.reg_close_at is not None:
+        rc_utc = body.reg_close_at.replace(tzinfo=UTC) if body.reg_close_at.tzinfo is None else body.reg_close_at.astimezone(UTC)
+        end_utc = body.end_at.replace(tzinfo=UTC) if body.end_at.tzinfo is None else body.end_at.astimezone(UTC)
+        if rc_utc > end_utc:
+            raise HTTPException(status_code=422, detail="reg_close_at must be on or before end_at.")
+        if body.reg_open_at is not None:
+            ro_utc = body.reg_open_at.replace(tzinfo=UTC) if body.reg_open_at.tzinfo is None else body.reg_open_at.astimezone(UTC)
+            if rc_utc < ro_utc:
+                raise HTTPException(status_code=422, detail="reg_close_at must be after reg_open_at.")
     if body.team_max_size < body.team_min_size:
         raise HTTPException(status_code=422, detail="team_max_size must be >= team_min_size.")
+    cat_norm = body.category.strip().lower()
+    if user.role == "student" and cat_norm in (
+        "college_wide",
+        "college-wide",
+        "college wide",
+        "fest",
+        "main_fest",
+        "main fest",
+        "college_fest",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student Club Heads cannot create college-wide main events or fests.",
+        )
 
-    club, _ = require_club_capability(db, body.club_id, user, ClubCapability.MANAGE_EVENTS)
+    club = db.query(Club).filter(Club.id == body.club_id, Club.college_id == user.college_id).first()
+    if club is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Club not found")
+    _, caps = get_effective_capabilities(db, club.id, club.college_id, user.id, user_role=user.role)
+    is_activity = cat_norm == "activity"
+    if user.role != "college_admin" and ClubCapability.MANAGE_EVENTS not in caps and not (
+        (is_activity or body.parent_event_id is not None) and ClubCapability.CREATE_ACTIVITY in caps
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing required club capability: manage_events",
+        )
+    if body.parent_event_id is not None:
+        parent = (
+            db.query(Event)
+            .filter(Event.id == body.parent_event_id, Event.college_id == club.college_id)
+            .first()
+        )
+        if parent is None:
+            raise HTTPException(status_code=404, detail="Parent event not found in your college.")
+        if user.role == "student" and parent.club_id != club.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Student Club Heads cannot attach events under another club's event.",
+            )
+    # Detect hard schedule conflicts (venue, club, faculty coordinator, main event).
+    # Require an explicit audit reason before overriding actual conflicts.
+    raw_conflicts = _find_event_conflicts(
+        db,
+        college_id=club.college_id,
+        club_id=club.id,
+        venue=body.venue,
+        start_at=body.start_at,
+        end_at=body.end_at,
+        parent_event_id=body.parent_event_id,
+    )
+    # Nested sub-events legitimately occur inside their own parent event's window;
+    # still warn in /check-conflicts, but don't force an override against the event's own parent.
+    own_parent_str = str(body.parent_event_id) if body.parent_event_id is not None else None
+    blocking_conflicts = [
+        c
+        for c in raw_conflicts
+        if c["event_id"] != own_parent_str
+        and any(r in ("same_venue", "same_club", "same_faculty_coordinator", "main_event_overlap", "main_event") for r in c["reasons"])
+    ]
+    override_reason = body.conflict_override_reason.strip() if body.conflict_override_reason else None
+    if blocking_conflicts and not override_reason:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Scheduling conflict detected with {len(blocking_conflicts)} event(s) "
+                f"(e.g. '{blocking_conflicts[0]['title']}'). Provide conflict_override_reason to override."
+            ),
+        )
     ev = Event(
         college_id=club.college_id,
         club_id=club.id,
+        parent_event_id=body.parent_event_id,
         title=body.title.strip(),
         description=body.description,
         category=body.category.strip(),
         venue=body.venue.strip(),
+        delivery_mode=body.delivery_mode,
+        eligibility_text=body.eligibility_text.strip(),
+        conflict_override_reason=body.conflict_override_reason.strip() if body.conflict_override_reason else None,
         start_at=body.start_at,
         end_at=body.end_at,
         capacity=body.capacity,
@@ -550,6 +1107,20 @@ def create_event(
     )
     db.add(ev)
     db.flush()
+    if ev.conflict_override_reason:
+        write_audit(
+            db,
+            action="event.conflict_overridden",
+            entity_type="event",
+            entity_id=ev.id,
+            actor_user_id=user.id,
+            college_id=club.college_id,
+            metadata={
+                "club_id": str(club.id),
+                "reason": ev.conflict_override_reason,
+                "conflict_count": len(blocking_conflicts),
+            },
+        )
     write_audit(
         db,
         action="event.created",
@@ -560,7 +1131,9 @@ def create_event(
         metadata={"club_id": str(club.id), "price_paise": ev.price_paise},
     )
     out = _serialize_event(db, ev, club_name=club.name, user=user, now=datetime.now(UTC))
+    _cid, _club_id, _ev_id = club.college_id, club.id, ev.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events",), club_id=_club_id, event_id=_ev_id)
     return out
 
 
@@ -572,12 +1145,44 @@ def update_event(
     db: Session = Depends(get_db),
 ):
     ev = _get_event_in_college(db, event_id, user, lock=True)
-    club, _ = require_club_capability(db, ev.club_id, user, ClubCapability.MANAGE_EVENTS)
+    if user.role == "college_admin":
+        club = db.query(Club).filter(Club.id == ev.club_id, Club.college_id == ev.college_id).first()
+        if club is None:
+            raise HTTPException(status_code=404, detail="Club not found.")
+    else:
+        club, _ = require_club_capability(db, ev.club_id, user, ClubCapability.MANAGE_EVENTS)
+    if body.parent_event_id is not None:
+        if body.parent_event_id == ev.id:
+            raise HTTPException(status_code=422, detail="An event cannot be its own parent.")
+        parent = (
+            db.query(Event)
+            .filter(Event.id == body.parent_event_id, Event.college_id == ev.college_id)
+            .first()
+        )
+        if parent is None:
+            raise HTTPException(status_code=404, detail="Parent event not found in your college.")
+        if user.role == "student" and parent.club_id != ev.club_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Student Club Heads cannot attach events under another club's event.",
+            )
+        # Walk ancestors to prevent cycles in unlimited nesting
+        cur_id: UUID | None = parent.parent_event_id
+        seen = {ev.id, parent.id}
+        while cur_id is not None:
+            if cur_id in seen:
+                raise HTTPException(status_code=422, detail="Parent event link would create a cycle.")
+            seen.add(cur_id)
+            cur_id = db.query(Event.parent_event_id).filter(Event.id == cur_id).scalar()
+        ev.parent_event_id = body.parent_event_id
     for field in (
         "title",
         "description",
         "category",
         "venue",
+        "delivery_mode",
+        "eligibility_text",
+        "conflict_override_reason",
         "start_at",
         "end_at",
         "capacity",
@@ -595,11 +1200,48 @@ def update_event(
     ):
         val = getattr(body, field)
         if val is not None:
-            setattr(ev, field, val.strip() if isinstance(val, str) and field in ("title", "category", "venue", "external_reg_url") else val)
+            setattr(ev, field, val.strip() if isinstance(val, str) and field in ("title", "category", "venue", "external_reg_url", "eligibility_text", "conflict_override_reason") else val)
+    if body.conflict_override_reason:
+        write_audit(
+            db,
+            action="event.conflict_overridden",
+            entity_type="event",
+            entity_id=ev.id,
+            actor_user_id=user.id,
+            college_id=ev.college_id,
+            metadata={"club_id": str(ev.club_id), "reason": body.conflict_override_reason.strip()},
+        )
     if body.tags is not None:
         ev.tags_json = [t.strip() for t in body.tags if t.strip()]
+    if (
+        body.category is not None
+        and user.role == "student"
+        and body.category.strip().lower()
+        in (
+            "college_wide",
+            "college-wide",
+            "college wide",
+            "fest",
+            "main_fest",
+            "main fest",
+            "college_fest",
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student Club Heads cannot convert club events into college-wide main events or fests.",
+        )
     if ev.end_at <= ev.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    if ev.reg_close_at is not None:
+        rc_utc = ev.reg_close_at.replace(tzinfo=UTC) if ev.reg_close_at.tzinfo is None else ev.reg_close_at.astimezone(UTC)
+        end_utc = ev.end_at.replace(tzinfo=UTC) if ev.end_at.tzinfo is None else ev.end_at.astimezone(UTC)
+        if rc_utc > end_utc:
+            raise HTTPException(status_code=422, detail="reg_close_at must be on or before end_at.")
+        if ev.reg_open_at is not None:
+            ro_utc = ev.reg_open_at.replace(tzinfo=UTC) if ev.reg_open_at.tzinfo is None else ev.reg_open_at.astimezone(UTC)
+            if rc_utc < ro_utc:
+                raise HTTPException(status_code=422, detail="reg_close_at must be after reg_open_at.")
     write_audit(
         db,
         action="event.updated",
@@ -610,8 +1252,45 @@ def update_event(
     )
     db.flush()
     out = _serialize_event(db, ev, club_name=club.name, user=user, now=datetime.now(UTC))
+    _cid, _club_id, _ev_id = club.college_id, club.id, ev.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events",), club_id=_club_id, event_id=_ev_id)
     return out
+
+
+@router.delete("/{event_id}")
+def delete_or_cancel_event(
+    event_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Remove an event within authority (delete if 0 registrations, else soft-cancel to preserve history)."""
+    ev = _get_event_in_college(db, event_id, user, lock=True)
+    if user.role != "college_admin":
+        require_club_capability(db, ev.club_id, user, ClubCapability.MANAGE_EVENTS)
+    reg_count = (
+        db.query(EventRegistration.id)
+        .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
+        .count()
+    )
+    if reg_count == 0:
+        db.delete(ev)
+        mode = "deleted"
+    else:
+        ev.is_cancelled = True
+        ev.is_published = False
+        mode = "cancelled"
+    write_audit(
+        db,
+        action=f"event.{mode}",
+        entity_type="event",
+        entity_id=event_id,
+        actor_user_id=user.id,
+        college_id=ev.college_id,
+        metadata={"registration_count": reg_count},
+    )
+    db.commit()
+    return {"id": str(event_id), "result": mode}
 
 
 @router.post("/{event_id}/bookmark")
@@ -910,7 +1589,14 @@ def register_for_event(
         )
         db.flush()
         out = _serialize_reg(reg, event_title=ev.title, member=user, qr_payload=qr_payload, order=order)
+        _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
         db.commit()
+        emit_sync(
+            college_id=_cid,
+            domains=("events", "wallet", "notifications"),
+            club_id=_club_id,
+            event_id=_ev_id,
+        )
         return out
     except OperationalError as exc:
         handle_pg_concurrency_error(db, exc)
@@ -1003,7 +1689,14 @@ def cancel_registration(
             metadata={"event_id": str(ev.id), "status": reg.status},
         )
         out = _serialize_reg(reg, event_title=ev.title, member=user)
+        _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
         db.commit()
+        emit_sync(
+            college_id=_cid,
+            domains=("events", "wallet", "notifications"),
+            club_id=_club_id,
+            event_id=_ev_id,
+        )
         return out
     except OperationalError as exc:
         handle_pg_concurrency_error(db, exc)
@@ -1085,7 +1778,14 @@ def accept_waitlist_offer(
             qr_payload = _issue_qr_ticket(db, reg).qr_payload
 
         out = _serialize_reg(reg, event_title=ev.title, member=user, qr_payload=qr_payload, order=order)
+        _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
         db.commit()
+        emit_sync(
+            college_id=_cid,
+            domains=("events", "wallet", "notifications"),
+            club_id=_club_id,
+            event_id=_ev_id,
+        )
         return out
     except OperationalError as exc:
         handle_pg_concurrency_error(db, exc)
@@ -1138,7 +1838,14 @@ def edit_sheet_row(
     member = db.query(User).filter(User.id == reg.user_id).one()
     db.flush()
     out = _serialize_reg(reg, event_title=ev.title, member=member)
+    _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("events", "wallet"),
+        club_id=_club_id,
+        event_id=_ev_id,
+    )
     return out
 
 
@@ -1314,21 +2021,24 @@ def create_attendance_session(
     db: Session = Depends(get_db),
 ):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+    _require_qr_scanner(db, ev, user)
     sess = AttendanceSession(
         college_id=ev.college_id, event_id=ev.id, name=body.name.strip(), created_by_user_id=user.id
     )
     db.add(sess)
     db.flush()
     out = AttendanceSessionOut(id=sess.id, event_id=sess.event_id, name=sess.name, is_open=sess.is_open, created_at=sess.created_at)
+    _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events",), club_id=_club_id, event_id=_ev_id)
     return out
 
 
 @router.get("/{event_id}/attendance/sessions", response_model=list[AttendanceSessionOut])
 def list_attendance_sessions(event_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin" and not _has_active_event_scanner(db, ev, user):
+        require_club_read_private(db, ev.club_id, user)
     rows = db.query(AttendanceSession).filter(AttendanceSession.event_id == ev.id, AttendanceSession.college_id == ev.college_id).order_by(AttendanceSession.created_at.desc()).all()
     return [AttendanceSessionOut(id=s.id, event_id=s.event_id, name=s.name, is_open=s.is_open, created_at=s.created_at) for s in rows]
 
@@ -1341,7 +2051,7 @@ def close_attendance_session(
     db: Session = Depends(get_db),
 ):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+    _require_qr_scanner(db, ev, user)
     sess = (
         db.query(AttendanceSession)
         .filter(AttendanceSession.id == session_id, AttendanceSession.event_id == ev.id, AttendanceSession.college_id == ev.college_id)
@@ -1353,7 +2063,9 @@ def close_attendance_session(
     sess.closed_at = datetime.now(UTC)
     db.flush()
     out = AttendanceSessionOut(id=sess.id, event_id=sess.event_id, name=sess.name, is_open=sess.is_open, created_at=sess.created_at)
+    _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events",), club_id=_club_id, event_id=_ev_id)
     return out
 
 
@@ -1365,7 +2077,7 @@ def scan_qr_attendance(
     db: Session = Depends(get_db),
 ):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+    _require_qr_scanner(db, ev, user)
     def _log_rejection(reason: str) -> None:
         db.add(
             AttendanceRejection(
@@ -1423,8 +2135,39 @@ def scan_qr_attendance(
     if ev.od_eligible:
         reg.od_marked = True
     attendee = db.query(User).filter(User.id == reg.user_id).one()
-    out = AttendanceRecordOut(id=rec.id, session_id=rec.session_id, registration_id=rec.registration_id, user_name=attendee.name, user_email=attendee.email, method=rec.method, scanned_at=rec.scanned_at)
+    sp = (
+        db.query(StudentProfile)
+        .filter(StudentProfile.user_id == attendee.id, StudentProfile.college_id == ev.college_id)
+        .first()
+    )
+    idv = (
+        db.query(IDVerification)
+        .filter(
+            IDVerification.user_id == attendee.id,
+            IDVerification.college_id == ev.college_id,
+            IDVerification.status.in_(("approved", "pending")),
+        )
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    has_id_image = idv is not None
+    out = AttendanceRecordOut(
+        id=rec.id,
+        session_id=rec.session_id,
+        registration_id=rec.registration_id,
+        user_name=attendee.name,
+        user_email=attendee.email,
+        student_reg_number=sp.reg_number if sp else None,
+        student_stream=sp.stream if sp else None,
+        student_batch=sp.batch if sp else None,
+        has_id_image=has_id_image,
+        id_image_path=f"/events/{ev.id}/registrations/{reg.id}/student-id-image" if has_id_image else None,
+        method=rec.method,
+        scanned_at=rec.scanned_at,
+    )
+    _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events", "wallet", "notifications"), club_id=_club_id, event_id=_ev_id)
     return out
 
 
@@ -1436,7 +2179,7 @@ def manual_attendance(
     db: Session = Depends(get_db),
 ):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_capability(db, ev.club_id, user, ClubCapability.SCAN_QR)
+    _require_qr_scanner(db, ev, user)
     sess = db.query(AttendanceSession).filter(AttendanceSession.id == body.session_id, AttendanceSession.event_id == ev.id, AttendanceSession.college_id == ev.college_id).first()
     if sess is None or not sess.is_open:
         raise HTTPException(status_code=409, detail="Attendance session is closed or not found.")
@@ -1453,6 +2196,298 @@ def manual_attendance(
     if ev.od_eligible:
         reg.od_marked = True
     attendee = db.query(User).filter(User.id == reg.user_id).one()
-    out = AttendanceRecordOut(id=rec.id, session_id=rec.session_id, registration_id=rec.registration_id, user_name=attendee.name, user_email=attendee.email, method=rec.method, scanned_at=rec.scanned_at)
+    sp = (
+        db.query(StudentProfile)
+        .filter(StudentProfile.user_id == attendee.id, StudentProfile.college_id == ev.college_id)
+        .first()
+    )
+    idv = (
+        db.query(IDVerification)
+        .filter(
+            IDVerification.user_id == attendee.id,
+            IDVerification.college_id == ev.college_id,
+            IDVerification.status.in_(("approved", "pending")),
+        )
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    has_id_image = idv is not None
+    out = AttendanceRecordOut(
+        id=rec.id,
+        session_id=rec.session_id,
+        registration_id=rec.registration_id,
+        user_name=attendee.name,
+        user_email=attendee.email,
+        student_reg_number=sp.reg_number if sp else None,
+        student_stream=sp.stream if sp else None,
+        student_batch=sp.batch if sp else None,
+        has_id_image=has_id_image,
+        id_image_path=f"/events/{ev.id}/registrations/{reg.id}/student-id-image" if has_id_image else None,
+        method=rec.method,
+        scanned_at=rec.scanned_at,
+    )
+    _cid, _club_id, _ev_id = ev.college_id, ev.club_id, ev.id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("events", "wallet", "notifications"),
+        club_id=_club_id,
+        event_id=_ev_id,
+    )
     return out
+
+
+@router.get("/{event_id}/registrations/{registration_id}/student-id-image")
+def get_scanned_student_id_image(
+    event_id: UUID,
+    registration_id: UUID,
+    request: Request,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Authorized event QR scanners only: stream a confirmed attendee's private college ID card image (audit-logged)."""
+    ev = _get_event_in_college(db, event_id, user)
+    _require_qr_scanner(db, ev, user)
+
+    reg = (
+        db.query(EventRegistration)
+        .filter(
+            EventRegistration.id == registration_id,
+            EventRegistration.event_id == ev.id,
+            EventRegistration.college_id == ev.college_id,
+            EventRegistration.status == "confirmed",
+        )
+        .first()
+    )
+    if reg is None:
+        raise HTTPException(status_code=404, detail="Confirmed registration not found for this event.")
+
+    idv = (
+        db.query(IDVerification)
+        .filter(
+            IDVerification.user_id == reg.user_id,
+            IDVerification.college_id == ev.college_id,
+            IDVerification.status.in_(("approved", "pending")),
+        )
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    if idv is None:
+        raise HTTPException(status_code=404, detail="No submitted college ID image found for this attendee.")
+
+    file_row = (
+        db.query(EncryptedFile)
+        .filter(
+            EncryptedFile.id == idv.id_card_file_id,
+            EncryptedFile.college_id == ev.college_id,
+            EncryptedFile.purpose == "id_card",
+        )
+        .first()
+    )
+    if file_row is None:
+        raise HTTPException(status_code=404, detail="Encrypted ID image file not found.")
+
+    plaintext = read_encrypted_file_with_audit(
+        db,
+        file_record=file_row,
+        viewer_user_id=user.id,
+        reason=f"qr_scan_id_view:event={ev.id}:reg={reg.id}",
+        ip_address=request.client.host if request.client else None,
+    )
+    db.commit()
+    return Response(
+        content=plaintext,
+        media_type=file_row.content_type,
+        headers={
+            "Cache-Control": "no-store, private",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+class _EventScannerAssignIn(BaseModel):
+    user_id: UUID
+
+
+@router.get("/{event_id}/scanners")
+def list_event_scanners(
+    event_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """List active explicitly assigned event-level QR scanners (organisers & read-only college_admin)."""
+    ev = _get_event_in_college(db, event_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
+    rows = (
+        db.query(EventScanner, User.name, User.email, User.role)
+        .join(User, (User.id == EventScanner.user_id) & (User.college_id == EventScanner.college_id))
+        .filter(
+            EventScanner.college_id == ev.college_id,
+            EventScanner.event_id == ev.id,
+            EventScanner.revoked_at.is_(None),
+        )
+        .order_by(EventScanner.created_at.asc())
+        .all()
+    )
+    return [
+        {
+            "id": str(sc.id),
+            "event_id": str(sc.event_id),
+            "user_id": str(sc.user_id),
+            "user_name": uname,
+            "user_email": uemail,
+            "user_role": urole,
+            "assigned_by_user_id": str(sc.assigned_by_user_id) if sc.assigned_by_user_id else None,
+            "created_at": sc.created_at.isoformat(),
+        }
+        for sc, uname, uemail, urole in rows
+    ]
+
+
+@router.post("/{event_id}/scanners", status_code=status.HTTP_201_CREATED)
+def assign_event_scanner(
+    event_id: UUID,
+    body: _EventScannerAssignIn,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Explicitly assign QR scanning duty for this event (never automatic for vertical members, never college_admin)."""
+    ev = _get_event_in_college(db, event_id, user)
+    if user.role != "college_admin":
+        require_club_capability(db, ev.club_id, user, ClubCapability.MANAGE_EVENTS)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authorised event organisers (Faculty Coordinator or Club Head) assign QR scanning duty.",
+        )
+    target = (
+        db.query(User)
+        .filter(User.id == body.user_id, User.college_id == ev.college_id)
+        .first()
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="Target user not found in your college.")
+    if target.status != "active":
+        raise HTTPException(status_code=409, detail="Target user account must be active.")
+    if target.role == "college_admin":
+        raise HTTPException(
+            status_code=409,
+            detail="College Administrators cannot be assigned QR scanning duty.",
+        )
+    existing = (
+        db.query(EventScanner)
+        .filter(
+            EventScanner.college_id == ev.college_id,
+            EventScanner.event_id == ev.id,
+            EventScanner.user_id == target.id,
+            EventScanner.revoked_at.is_(None),
+        )
+        .first()
+    )
+    if existing is not None:
+        return {
+            "id": str(existing.id),
+            "event_id": str(existing.event_id),
+            "user_id": str(existing.user_id),
+            "user_name": target.name,
+            "user_email": target.email,
+            "user_role": target.role,
+            "created_at": existing.created_at.isoformat(),
+        }
+    sc = EventScanner(
+        college_id=ev.college_id,
+        event_id=ev.id,
+        user_id=target.id,
+        assigned_by_user_id=user.id,
+    )
+    db.add(sc)
+    db.flush()
+    write_audit(
+        db,
+        action="event.scanner_assigned",
+        entity_type="event_scanner",
+        entity_id=sc.id,
+        actor_user_id=user.id,
+        college_id=ev.college_id,
+        metadata={"event_id": str(ev.id), "target_user_id": str(target.id)},
+    )
+    notify_user(
+        db,
+        user_id=target.id,
+        college_id=ev.college_id,
+        category="event_scanner_duty",
+        title=f"QR Check-In Duty Assigned: {ev.title}",
+        body=f"{user.name} assigned you QR attendance scanning duty for {ev.title}.",
+        data={"event_id": str(ev.id), "scanner_id": str(sc.id)},
+    )
+    out = {
+        "id": str(sc.id),
+        "event_id": str(sc.event_id),
+        "user_id": str(sc.user_id),
+        "user_name": target.name,
+        "user_email": target.email,
+        "user_role": target.role,
+        "created_at": sc.created_at.isoformat(),
+    }
+    _cid, _club_id, _ev_id, _tuid, _uid = ev.college_id, ev.club_id, ev.id, target.id, user.id
+    db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("events", "responsibilities", "notifications"),
+        user_ids=(_tuid, _uid),
+        club_id=_club_id,
+        event_id=_ev_id,
+    )
+    return out
+
+
+@router.delete("/{event_id}/scanners/{scanner_id}")
+def revoke_event_scanner(
+    event_id: UUID,
+    scanner_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Immediately revoke an explicitly assigned event-level QR scanning duty."""
+    ev = _get_event_in_college(db, event_id, user)
+    if user.role == "college_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authorised event organisers (Faculty Coordinator or Club Head) manage QR scanning duty.",
+        )
+    require_club_capability(db, ev.club_id, user, ClubCapability.MANAGE_EVENTS)
+    sc = (
+        db.query(EventScanner)
+        .filter(
+            EventScanner.id == scanner_id,
+            EventScanner.event_id == ev.id,
+            EventScanner.college_id == ev.college_id,
+            EventScanner.revoked_at.is_(None),
+        )
+        .first()
+    )
+    if sc is None:
+        raise HTTPException(status_code=404, detail="Active event scanner assignment not found.")
+    sc.revoked_at = datetime.now(UTC)
+    target_uid = sc.user_id
+    write_audit(
+        db,
+        action="event.scanner_revoked",
+        entity_type="event_scanner",
+        entity_id=sc.id,
+        actor_user_id=user.id,
+        college_id=ev.college_id,
+        metadata={"event_id": str(ev.id), "target_user_id": str(target_uid)},
+    )
+    _cid, _club_id, _ev_id, _uid = ev.college_id, ev.club_id, ev.id, user.id
+    db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("events", "responsibilities", "notifications"),
+        user_ids=(target_uid, _uid),
+        club_id=_club_id,
+        event_id=_ev_id,
+    )
+    return {"id": str(sc.id), "revoked": True}

@@ -86,7 +86,7 @@ def join_env():
             return u
 
         founder = mk_user(None, "founder@campusline.app", "founder")
-        fac1 = mk_user(c1.id, "fac1@alpha.edu", "faculty_mgmt")
+        fac1 = mk_user(c1.id, "fac1@alpha.edu", "faculty")
         stu1 = mk_user(c1.id, "stu1@alpha.edu", "student")
         stu1_pending = mk_user(c1.id, "stu1p@alpha.edu", "student")
         inactive_stu = mk_user(c1.id, "pend@alpha.edu", "student", status="id_review")
@@ -253,7 +253,7 @@ def test_open_join_postgres_rls_and_concurrent_duplicates():
             db.flush()
             pw = hash_password("TestPass#123")
             now = datetime.now(UTC)
-            fac1 = User(college_id=c1.id, email=f"f1.{tag}@oja.edu", password_hash=pw, role="faculty_mgmt", status="active", name="Fac1", email_verified_at=now)
+            fac1 = User(college_id=c1.id, email=f"f1.{tag}@oja.edu", password_hash=pw, role="faculty", status="active", name="Fac1", email_verified_at=now)
             stu1 = User(college_id=c1.id, email=f"s1.{tag}@oja.edu", password_hash=pw, role="student", status="active", name="Stu1", email_verified_at=now)
             stu2 = User(college_id=c2.id, email=f"s2.{tag}@ojb.edu", password_hash=pw, role="student", status="active", name="Stu2", email_verified_at=now)
             db.add_all([fac1, stu1, stu2])

@@ -10,13 +10,20 @@ import {
   DestinationScreen,
   useDestination,
 } from '@/components/world/DestinationScreen';
-import { useAuth } from '@/context/AuthContext';
+import { isCollegeVerified, useAuth } from '@/context/AuthContext';
 import { SERIF_FONT } from '@/theme/destinations';
 
 interface StatusResp {
+  user_role?: string;
   user_status: string;
+  id_submitted?: boolean;
+  id_photo_locked?: boolean;
+  college_verified?: boolean;
+  college_verification_state?: 'verified' | 'unverified' | 'suspended';
+  verification_suspended?: boolean;
   latest_submission: {
     id: string;
+    mode?: string;
     status: string;
     auto_decision: string;
     review_reason: string | null;
@@ -26,7 +33,7 @@ interface StatusResp {
 }
 
 export default function StatusScreen() {
-  const { accessToken, refreshUser, logout } = useAuth();
+  const { user, accessToken, refreshUser, logout } = useAuth();
   const t = useDestination('campus');
   const [data, setData] = useState<StatusResp | null>(null);
   const [loading, setLoading] = useState(false);
@@ -38,7 +45,15 @@ export default function StatusScreen() {
       const resp = await apiRequest<StatusResp>('/verification/status', { token: accessToken });
       setData(resp);
       const updated = await refreshUser();
-      if (updated?.status === 'active' || updated?.role === 'founder') {
+      if (resp.college_verified === false || (updated && !isCollegeVerified(updated))) {
+        router.replace(
+          resp.college_verification_state === 'suspended'
+            ? '/college-pending?state=suspended'
+            : '/college-pending?state=unverified'
+        );
+        return;
+      }
+      if (resp.user_status === 'active' || updated?.status === 'active' || updated?.role === 'founder') {
         router.replace('/home');
       }
     } finally {
@@ -50,14 +65,27 @@ export default function StatusScreen() {
     void load();
   }, [load]);
 
-  const st = data?.user_status || 'pending_id';
+  const st = data?.user_status || user?.status || 'pending_id';
+  const canCapture =
+    (st === 'pending_id' || st === 'retake' || st === 'rejected') && !data?.id_submitted;
+
+  const bannerText =
+    st === 'id_review'
+      ? data?.verification_suspended
+        ? 'Your college ID photo has been saved. Your college verification is temporarily paused — an administrator will unlock access once verification resumes.'
+        : 'Your college ID card is pending administrator review. You will be notified once complete.'
+      : st === 'retake'
+      ? `Please retake your college ID card photo. ${data?.latest_submission?.review_reason || ''}`
+      : st === 'rejected'
+      ? `Your verification was rejected: ${data?.latest_submission?.review_reason || 'No reason provided.'}`
+      : 'Capture one clear photo of your college ID card to activate your account and enter CampusLine.';
 
   return (
     <DestinationScreen
       theme="campus"
       kicker="CampusLine Gate"
       title="Verification Status"
-      subtitle="Track your encrypted ID review progress."
+      subtitle="Track your identity verification progress."
       refreshing={loading}
       onRefresh={load}
     >
@@ -73,15 +101,7 @@ export default function StatusScreen() {
         <DestBanner
           theme="campus"
           tone={st === 'rejected' ? 'error' : st === 'retake' ? 'warning' : 'info'}
-          text={
-            st === 'id_review'
-              ? 'Your encrypted live ID check is in the Founder Review Queue. You will be notified once reviewed.'
-              : st === 'retake'
-              ? `Please retake your ID verification photo. ${data?.latest_submission?.review_reason || ''}`
-              : st === 'rejected'
-              ? `Your verification was rejected: ${data?.latest_submission?.review_reason || 'No reason provided.'}`
-              : 'Complete your live camera ID check to unlock CampusLine.'
-          }
+          text={bannerText}
         />
         {data?.latest_submission?.checks?.flags?.length ? (
           <Text style={{ color: t.textMuted, fontSize: 13 }}>
@@ -89,10 +109,10 @@ export default function StatusScreen() {
           </Text>
         ) : null}
         <DestButton theme="campus" title="Refresh Status" onPress={load} loading={loading} />
-        {(st === 'pending_id' || st === 'retake' || st === 'rejected') ? (
+        {canCapture ? (
           <DestButton
             theme="campus"
-            title="Capture Live ID Check"
+            title="Capture College ID Photo"
             variant="secondary"
             onPress={() => router.push('/id-check')}
           />

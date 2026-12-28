@@ -35,3 +35,6 @@ ios/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local demo seed manifest (never commit)
+backend/.demo_seed_manifest.json

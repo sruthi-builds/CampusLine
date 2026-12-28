@@ -166,6 +166,7 @@ def founder_list_id_queue(
     return [
         {
             "id": str(idv.id),
+            "mode": "student_id_only" if (idv.checks_summary_json or {}).get("mode") == "student_id_only" else "id_and_selfie",
             "status": idv.status,
             "auto_decision": idv.auto_decision,
             "capture_source": idv.capture_source,
@@ -184,7 +185,11 @@ def founder_list_id_queue(
                 "college_name": c.name,
             },
             "id_card_file_id": str(idv.id_card_file_id),
-            "selfie_file_id": str(idv.selfie_file_id),
+            "selfie_file_id": (
+                None
+                if (idv.selfie_file_id is None or (idv.checks_summary_json or {}).get("mode") == "student_id_only")
+                else str(idv.selfie_file_id)
+            ),
         }
         for idv, u, c in rows
     ]
@@ -205,7 +210,13 @@ def founder_view_id_file(
     if idv is None:
         raise HTTPException(status_code=404, detail="ID verification submission not found")
 
+    if kind == "selfie" and (
+        idv.selfie_file_id is None or (idv.checks_summary_json or {}).get("mode") == "student_id_only"
+    ):
+        raise HTTPException(status_code=404, detail="No selfie submitted for student ID-only verification")
     file_id = idv.id_card_file_id if kind == "id_card" else idv.selfie_file_id
+    if file_id is None:
+        raise HTTPException(status_code=404, detail="Encrypted file record missing")
     file_row = db.query(EncryptedFile).filter(EncryptedFile.id == file_id).first()
     if file_row is None:
         raise HTTPException(status_code=404, detail="Encrypted file record missing")
@@ -316,12 +327,18 @@ def founder_search_users(
 
 
 @router.post("/users/{user_id}/disable")
-def founder_disable_user(
+async def founder_disable_user(
     user_id: UUID,
     body: AccountStatusRequest,
     founder: User = Depends(require_founder),
     db: Session = Depends(get_db),
 ):
+    from app.api.forums import hub
+    from app.core.database import temporary_system_rls_context
+    from app.models.stage1 import CollegeAdminAppointment
+    from app.models.stage2 import ClubRole, ClubRoleInvitation, ClubTeamMember
+    from app.models.stage4 import Forum, ForumMember, ForumModerator
+
     target = db.query(User).filter(User.id == user_id).with_for_update().first()
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -329,11 +346,90 @@ def founder_disable_user(
         raise HTTPException(status_code=400, detail="Cannot disable a founder account via API")
 
     now = datetime.now(UTC)
+    reason = body.reason.strip()
+    prev_college_admin = target.role == "college_admin"
     target.status = "disabled"
-    target.disabled_reason = body.reason.strip()
+    target.disabled_reason = reason
+    target.is_college_admin = False
     db.query(UserSession).filter(UserSession.user_id == target.id, UserSession.revoked_at.is_(None)).update(
         {"revoked_at": now}
     )
+
+    revoked_roles = 0
+    cancelled_invites = 0
+    removed_teams = 0
+    removed_forum_memberships = 0
+    revoked_admin_appts = 0
+    revoked_forum_mods = 0
+    with temporary_system_rls_context(db):
+        revoked_admin_appts = (
+            db.query(CollegeAdminAppointment)
+            .filter(
+                CollegeAdminAppointment.user_id == target.id,
+                CollegeAdminAppointment.status.in_(("active", "pending")),
+            )
+            .update({"status": "revoked", "revoked_at": now, "revoked_by_user_id": founder.id}, synchronize_session=False)
+        )
+        revoked_forum_mods = (
+            db.query(ForumModerator)
+            .filter(ForumModerator.user_id == target.id, ForumModerator.revoked_at.is_(None))
+            .update({"revoked_at": now, "revoked_by_user_id": founder.id}, synchronize_session=False)
+        )
+        revoked_roles = (
+            db.query(ClubRole)
+            .filter(ClubRole.user_id == target.id, ClubRole.removed_at.is_(None))
+            .update(
+                {
+                    "removed_at": now,
+                    "removed_by_founder_id": founder.id,
+                    "removal_reason": f"Account disabled: {reason}",
+                },
+                synchronize_session=False,
+            )
+        )
+        cancelled_invites = (
+            db.query(ClubRoleInvitation)
+            .filter(ClubRoleInvitation.to_user_id == target.id, ClubRoleInvitation.status == "pending")
+            .update({"status": "cancelled", "responded_at": now}, synchronize_session=False)
+        )
+        removed_teams = (
+            db.query(ClubTeamMember)
+            .filter(ClubTeamMember.user_id == target.id, ClubTeamMember.status.in_(("invited", "accepted")))
+            .update({"status": "removed", "responded_at": now}, synchronize_session=False)
+        )
+        restricted_forum_ids = [
+            row[0]
+            for row in db.query(Forum.id)
+            .filter(
+                Forum.college_id == target.college_id,
+                (Forum.visibility != "public") | (Forum.forum_type != "general"),
+            )
+            .all()
+        ]
+        if restricted_forum_ids:
+            removed_forum_memberships = (
+                db.query(ForumMember)
+                .filter(
+                    ForumMember.user_id == target.id,
+                    ForumMember.forum_id.in_(restricted_forum_ids),
+                )
+                .delete(synchronize_session=False)
+            )
+            if removed_forum_memberships:
+                write_audit(
+                    db,
+                    action="forum.member_removed",
+                    entity_type="user",
+                    entity_id=target.id,
+                    actor_user_id=founder.id,
+                    college_id=target.college_id,
+                    metadata={
+                        "removed_user_id": str(target.id),
+                        "reason": "account_disabled",
+                        "count": removed_forum_memberships,
+                    },
+                )
+
     write_audit(
         db,
         action="founder.user_disabled",
@@ -341,10 +437,26 @@ def founder_disable_user(
         entity_id=target.id,
         actor_user_id=founder.id,
         college_id=target.college_id,
-        metadata={"reason": target.disabled_reason},
+        metadata={
+            "reason": target.disabled_reason,
+            "previous_is_college_admin": prev_college_admin,
+            "revoked_admin_appointments": revoked_admin_appts,
+            "revoked_forum_moderators": revoked_forum_mods,
+            "revoked_club_roles": revoked_roles,
+            "cancelled_invitations": cancelled_invites,
+            "removed_team_memberships": removed_teams,
+            "removed_restricted_forum_memberships": removed_forum_memberships,
+        },
     )
     db.commit()
-    return {"id": str(target.id), "status": target.status, "disabled_reason": target.disabled_reason}
+    await hub.disconnect_user_all(target.id)
+    return {
+        "id": str(target.id),
+        "status": target.status,
+        "disabled_reason": target.disabled_reason,
+        "revoked_club_roles": revoked_roles,
+        "removed_restricted_forum_memberships": removed_forum_memberships,
+    }
 
 
 @router.post("/users/{user_id}/restore")

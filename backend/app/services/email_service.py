@@ -11,7 +11,14 @@ from email.message import EmailMessage
 from app.core.config import get_settings
 
 
-def send_email(*, to_email: str, subject: str, body_text: str, action_url: str | None = None) -> dict:
+def send_email(
+    *,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    body_html: str | None = None,
+    action_url: str | None = None,
+) -> dict:
     settings = get_settings()
     timestamp = datetime.now(UTC).isoformat()
 
@@ -21,6 +28,8 @@ def send_email(*, to_email: str, subject: str, body_text: str, action_url: str |
         msg["To"] = to_email
         msg["Subject"] = subject
         msg.set_content(body_text)
+        if body_html:
+            msg.add_alternative(body_html, subtype="html")
 
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
             if settings.smtp_use_tls:
@@ -39,6 +48,7 @@ def send_email(*, to_email: str, subject: str, body_text: str, action_url: str |
         "to": to_email,
         "subject": subject,
         "body_text": body_text,
+        "body_html": body_html,
         "action_url": action_url,
         "sent_at": timestamp,
     }

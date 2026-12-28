@@ -5,10 +5,20 @@ export interface UserProfile {
   id: string;
   email: string;
   name: string;
-  role: 'student' | 'faculty_mgmt' | 'founder';
-  status: 'pending_id' | 'id_review' | 'retake' | 'rejected' | 'active' | 'disabled' | 'graduated';
+  role: 'student' | 'faculty' | 'college_admin' | 'founder';
+  status: 'pending_activation' | 'pending_id' | 'id_review' | 'retake' | 'rejected' | 'active' | 'disabled' | 'graduated';
   college_id: string | null;
-  college: { id: string; name: string; slug: string; timezone: string; city: string | null } | null;
+  college: {
+    id: string;
+    name: string;
+    slug: string;
+    timezone: string;
+    city: string | null;
+    is_active?: boolean;
+    verification_suspended?: boolean;
+    is_verified?: boolean;
+    verification_state?: 'verified' | 'unverified' | 'suspended';
+  } | null;
   email_verified_at: string | null;
   disabled_reason: string | null;
   student_profile?: {
@@ -130,6 +140,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
+}
+
+export function isCollegeVerified(user: UserProfile | null): boolean {
+  if (!user) return false;
+  if (user.role === 'founder') return true;
+  if (!user.college) return false;
+  if (user.college.is_active === false) return false;
+  if (user.college.verification_suspended === true) return false;
+  if (user.college.is_verified === false) return false;
+  if (
+    user.college.verification_state === 'unverified' ||
+    user.college.verification_state === 'suspended'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function nextAuthenticatedRoute(
+  user: UserProfile
+): '/home' | '/college-pending' | '/id-check' | '/status' {
+  if (user.role === 'founder') return '/home';
+  if (!isCollegeVerified(user)) return '/college-pending';
+  if (user.status === 'active') return '/home';
+  if (user.status === 'pending_id' || user.status === 'retake') return '/id-check';
+  return '/status';
 }
 
 export function useAuth() {

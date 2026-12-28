@@ -22,7 +22,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.database import set_rls_context
 from app.core.security import hash_password
-from app.models.stage1 import College, CollegeDomain, FacultyProfile, StudentProfile, User
+from app.models.stage1 import (
+    College,
+    CollegeAdminAppointment,
+    CollegeDomain,
+    FacultyProfile,
+    StudentProfile,
+    User,
+)
 
 
 def _upsert_founder(db: Session, *, name: str, email: str, password: str) -> str:
@@ -156,6 +163,7 @@ def _seed_demo_faculty(
     kind: str,
     department: str,
     designation: str,
+    role: str = "faculty",
 ) -> str:
     email_norm = email.strip().lower()
     if db.query(User).filter(User.email == email_norm).first() is not None:
@@ -180,13 +188,24 @@ def _seed_demo_faculty(
         college_id=college.id,
         email=email_norm,
         password_hash=password_hash,
-        role="faculty_mgmt",
+        role=role,
         status="active",
         name=name,
         email_verified_at=datetime.now(UTC),
     )
     db.add(f)
     db.flush()
+    if role == "college_admin":
+        db.add(
+            CollegeAdminAppointment(
+                college_id=college.id,
+                user_id=f.id,
+                position="primary_college_admin",
+                status="active",
+                reason="Initial college administrator seed",
+                responded_at=datetime.now(UTC),
+            )
+        )
     db.add(
         FacultyProfile(
             user_id=f.id,
@@ -282,6 +301,7 @@ def seed_database(db: Session, settings: Settings) -> dict:
         kind="faculty",
         department="Computer Science & Engineering",
         designation="Associate Professor",
+        role="college_admin",
     )
     summary["demo_results"]["rohan"] = _seed_demo_student(
         db,

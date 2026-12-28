@@ -83,9 +83,9 @@ def sc_env():
             db.flush()
             return u
 
-        fac1 = mk(c1.id, "fac1@alpha.edu", "faculty_mgmt")
-        fac1_b = mk(c1.id, "fac1b@alpha.edu", "faculty_mgmt")
-        fac2 = mk(c2.id, "fac2@beta.edu", "faculty_mgmt")
+        fac1 = mk(c1.id, "fac1@alpha.edu", "faculty")
+        fac1_b = mk(c1.id, "fac1b@alpha.edu", "faculty")
+        fac2 = mk(c2.id, "fac2@beta.edu", "faculty")
         sc = mk(c1.id, "sc@alpha.edu", "student")
         plain_mem = mk(c1.id, "mem@alpha.edu", "student")
         applicant = mk(c1.id, "app@alpha.edu", "student")
@@ -109,7 +109,7 @@ def sc_env():
         db.flush()
 
         fac_role = ClubRole(college_id=c1.id, club_id=club1.id, user_id=fac1.id, role="faculty_coordinator")
-        sc_role = ClubRole(college_id=c1.id, club_id=club1.id, user_id=sc.id, role="student_coordinator")
+        sc_role = ClubRole(college_id=c1.id, club_id=club1.id, user_id=sc.id, role="club_head")
         # Plain member with deceptive custom_title MUST NOT gain coordinator rights.
         mem_role = ClubRole(
             college_id=c1.id,
@@ -192,7 +192,7 @@ def test_student_coordinator_allowed_and_forbidden_matrix(sc_env):
         ("PATCH", f"/api/v1/manage/clubs/{c1}", {"name": "Renamed"}),
         ("PATCH", f"/api/v1/manage/clubs/{c1}", {"joining_mode": "open"}),
         ("PATCH", f"/api/v1/manage/clubs/{c1}/payments", {"payments_disabled": True}),
-        ("POST", f"/api/v1/manage/clubs/{c1}/roles", {"user_id": str(ids["other_stu"]), "role": "student_coordinator"}),
+        ("POST", f"/api/v1/manage/clubs/{c1}/roles", {"user_id": str(ids["other_stu"]), "role": "club_head"}),
         ("PATCH", f"/api/v1/manage/clubs/{c1}/roles/{ids['mem_role']}", {"custom_title": "VP"}),
         ("DELETE", f"/api/v1/manage/clubs/{c1}/roles/{ids['fac_role']}", None),
         ("DELETE", f"/api/v1/manage/clubs/{c1}/roles/{ids['mem_role']}", None),
@@ -257,7 +257,7 @@ def test_student_coordinator_form_and_review_under_postgres_rls():
             db.flush()
             pw = hash_password("TestPass#123")
             now = datetime.now(UTC)
-            fac = User(college_id=c1.id, email=f"f.{tag}@sc.edu", password_hash=pw, role="faculty_mgmt", status="active", name="Fac", email_verified_at=now)
+            fac = User(college_id=c1.id, email=f"f.{tag}@sc.edu", password_hash=pw, role="faculty", status="active", name="Fac", email_verified_at=now)
             sc = User(college_id=c1.id, email=f"sc.{tag}@sc.edu", password_hash=pw, role="student", status="active", name="SC", email_verified_at=now)
             app_u = User(college_id=c1.id, email=f"a.{tag}@sc.edu", password_hash=pw, role="student", status="active", name="AppU", email_verified_at=now)
             db.add_all([fac, sc, app_u])
@@ -266,7 +266,7 @@ def test_student_coordinator_form_and_review_under_postgres_rls():
             db.add(club)
             db.flush()
             db.add(ClubRole(college_id=c1.id, club_id=club.id, user_id=fac.id, role="faculty_coordinator"))
-            db.add(ClubRole(college_id=c1.id, club_id=club.id, user_id=sc.id, role="student_coordinator"))
+            db.add(ClubRole(college_id=c1.id, club_id=club.id, user_id=sc.id, role="club_head"))
             pa = ClubApplication(college_id=c1.id, club_id=club.id, user_id=app_u.id, answers_json={})
             db.add(pa)
             db.flush()

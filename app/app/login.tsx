@@ -10,7 +10,7 @@ import {
   DestinationScreen,
   useDestination,
 } from '@/components/world/DestinationScreen';
-import { useAuth, UserProfile } from '@/context/AuthContext';
+import { nextAuthenticatedRoute, useAuth, UserProfile } from '@/context/AuthContext';
 
 interface TokenResp {
   access_token: string;
@@ -35,15 +35,19 @@ export default function LoginScreen() {
         body: JSON.stringify({ email: email.trim(), password, device_label: `expo-${Platform.OS}` }),
       });
       await setSession(data);
-      if (data.user.role === 'founder' || data.user.status === 'active') {
-        router.replace('/home');
-      } else if (data.user.status === 'pending_id' || data.user.status === 'retake') {
-        router.replace('/id-check');
-      } else {
-        router.replace('/status');
-      }
+      router.replace(nextAuthenticatedRoute(data.user));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      const msg = err instanceof Error ? err.message : 'Login failed';
+      const low = msg.toLowerCase();
+      if (low.includes("isn't verified yet")) {
+        router.replace('/college-pending?state=unverified');
+        return;
+      }
+      if (low.includes('verification is currently suspended')) {
+        router.replace('/college-pending?state=suspended');
+        return;
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }

@@ -7,6 +7,9 @@ export interface EventItem {
   description: string;
   category: string;
   venue: string;
+  delivery_mode?: 'offline' | 'online' | 'hybrid';
+  eligibility_text?: string;
+  conflict_override_reason?: string | null;
   start_at: string;
   end_at: string;
   capacity: number;

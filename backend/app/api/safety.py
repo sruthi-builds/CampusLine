@@ -170,7 +170,7 @@ def report_message(
                 is not None
             )
             roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
-            if not is_member and not (roles & {"faculty_coordinator", "student_coordinator"}):
+            if not is_member and not (roles & {"faculty_coordinator", "club_head"}):
                 raise HTTPException(status_code=404, detail="Message not found.")
     elif msg.dm_thread_id is not None:
         thread = (

@@ -8,7 +8,7 @@ import {
   DestinationScreen,
   useDestination,
 } from '@/components/world/DestinationScreen';
-import { useAuth } from '@/context/AuthContext';
+import { nextAuthenticatedRoute, useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { SERIF_FONT } from '@/theme/destinations';
 
@@ -19,13 +19,7 @@ export default function WelcomeScreen() {
 
   useEffect(() => {
     if (loading || !user) return;
-    if (user.role === 'founder' || user.status === 'active') {
-      router.replace('/home');
-    } else if (user.status === 'pending_id' || user.status === 'retake') {
-      router.replace('/id-check');
-    } else {
-      router.replace('/status');
-    }
+    router.replace(nextAuthenticatedRoute(user));
   }, [loading, user]);
 
   if (loading) {
@@ -74,6 +68,12 @@ export default function WelcomeScreen() {
           variant="secondary"
           onPress={() => router.push('/verify-email')}
         />
+        <DestButton
+          theme="campus"
+          title="Register Your Institution"
+          variant="secondary"
+          onPress={() => router.push('/institution-apply')}
+        />
       </DestPanel>
 
       <DestPanel theme="campus">
@@ -83,7 +83,8 @@ export default function WelcomeScreen() {
         <Text style={[styles.body, { color: t.textMuted }]}>
           • Only approved college email domains can register (personal emails are rejected).{'\n'}
           • Your account is created only after clicking the single-use email link.{'\n'}
-          • Everyone completes a camera-only live ID card + liveness selfie check.{'\n'}
+          • Students and faculty from approved colleges submit one camera photo of their college ID card (no selfie or founder wait).{'\n'}
+          • Original ID images stay encrypted and private; users can upload a separate profile photo later.{'\n'}
           • ID images are encrypted at rest and founder views are audit-logged.
         </Text>
       </DestPanel>

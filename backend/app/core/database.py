@@ -41,6 +41,7 @@ def set_rls_context(
     current_user_id: UUID | str | None = None,
     is_system: bool = False,
     recovery_club_id: UUID | str | None = None,
+    current_user_role: str | None = None,
 ) -> None:
     """Bind transaction-local GUCs read by PostgreSQL Row-Level Security policies.
 
@@ -55,6 +56,7 @@ def set_rls_context(
     founder_val = "true" if is_founder else "false"
     system_val = "true" if is_system else "false"
     recovery_val = str(recovery_club_id) if recovery_club_id else ""
+    role_val = current_user_role or ""
 
     db.execute(
         text(
@@ -64,7 +66,8 @@ def set_rls_context(
                 set_config('app.is_founder', :is_founder, true),
                 set_config('app.current_user_id', :user_id, true),
                 set_config('app.is_system', :is_system, true),
-                set_config('app.recovery_club_id', :recovery_club_id, true)
+                set_config('app.recovery_club_id', :recovery_club_id, true),
+                set_config('app.current_user_role', :user_role, true)
             """
         ),
         {
@@ -73,11 +76,12 @@ def set_rls_context(
             "user_id": user_val,
             "is_system": system_val,
             "recovery_club_id": recovery_val,
+            "user_role": role_val,
         },
     )
 
 
-def _snapshot_rls_guccs(db: Session) -> tuple[str, str, str, str, str]:
+def _snapshot_rls_guccs(db: Session) -> tuple[str, str, str, str, str, str]:
     row = db.execute(
         text(
             """
@@ -86,14 +90,15 @@ def _snapshot_rls_guccs(db: Session) -> tuple[str, str, str, str, str]:
                 COALESCE(current_setting('app.is_founder', true), ''),
                 COALESCE(current_setting('app.current_user_id', true), ''),
                 COALESCE(current_setting('app.is_system', true), ''),
-                COALESCE(current_setting('app.recovery_club_id', true), '')
+                COALESCE(current_setting('app.recovery_club_id', true), ''),
+                COALESCE(current_setting('app.current_user_role', true), '')
             """
         )
     ).one()
-    return (row[0], row[1], row[2], row[3], row[4])
+    return (row[0], row[1], row[2], row[3], row[4], row[5])
 
 
-def _restore_rls_gucs(db: Session, snapshot: tuple[str, str, str, str, str], *, active_exc: bool) -> None:
+def _restore_rls_gucs(db: Session, snapshot: tuple[str, str, str, str, str, str], *, active_exc: bool) -> None:
     if not db.is_active:
         return
     try:
@@ -105,7 +110,8 @@ def _restore_rls_gucs(db: Session, snapshot: tuple[str, str, str, str, str], *, 
                     set_config('app.is_founder', :is_founder, true),
                     set_config('app.current_user_id', :user_id, true),
                     set_config('app.is_system', :is_system, true),
-                    set_config('app.recovery_club_id', :recovery_club_id, true)
+                    set_config('app.recovery_club_id', :recovery_club_id, true),
+                    set_config('app.current_user_role', :user_role, true)
                 """
             ),
             {
@@ -114,6 +120,7 @@ def _restore_rls_gucs(db: Session, snapshot: tuple[str, str, str, str, str], *, 
                 "user_id": snapshot[2],
                 "is_system": snapshot[3],
                 "recovery_club_id": snapshot[4],
+                "user_role": snapshot[5],
             },
         )
     except Exception:

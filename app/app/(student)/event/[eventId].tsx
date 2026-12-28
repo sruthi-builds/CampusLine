@@ -194,6 +194,13 @@ export default function EventDetailScreen() {
         <View style={styles.badgeRow}>
           <DestBadge theme="events" label={ev.category} tone="secondary" />
           <DestBadge theme="events" label={formatPrice(ev.price_paise, ev.currency)} tone="accent" />
+          {ev.delivery_mode ? (
+            <DestBadge
+              theme="events"
+              label={ev.delivery_mode.charAt(0).toUpperCase() + ev.delivery_mode.slice(1)}
+              tone="secondary"
+            />
+          ) : null}
           {ev.od_eligible ? <DestBadge theme="events" label="OD Eligible" tone="success" /> : null}
           {(ev.tags || []).map((tag) => (
             <DestBadge key={tag} theme="events" label={`#${tag}`} tone="secondary" />
@@ -219,6 +226,12 @@ export default function EventDetailScreen() {
         </Text>
         {ev.description ? (
           <Text style={{ color: t.textMuted, fontSize: 13.5, lineHeight: 20 }}>{ev.description}</Text>
+        ) : null}
+        {ev.eligibility_text ? (
+          <View style={{ padding: 10, borderRadius: 10, backgroundColor: t.surfaceAlt, borderWidth: 1, borderColor: t.border }}>
+            <Text style={{ color: t.accent, fontSize: 11.5, fontWeight: '800' }}>ELIGIBILITY</Text>
+            <Text style={{ color: t.text, fontSize: 13 }}>{ev.eligibility_text}</Text>
+          </View>
         ) : null}
         {ev.external_reg_url ? (
           <DestButton
@@ -296,7 +309,7 @@ export default function EventDetailScreen() {
             />
           )}
         </DestPanel>
-      ) : user?.role === 'faculty_mgmt' ? (
+      ) : user?.role === 'faculty' || user?.role === 'college_admin' ? (
         <DestPanel theme="events">
           <DestBanner
             theme="events"

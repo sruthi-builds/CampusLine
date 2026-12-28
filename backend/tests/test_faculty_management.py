@@ -84,12 +84,12 @@ def mgmt_env():
             return u
 
         founder = mk(None, "founder@campusline.app", "founder")
-        fac1 = mk(c1.id, "fac1@alpha.edu", "faculty_mgmt")
-        fac1_b = mk(c1.id, "fac1b@alpha.edu", "faculty_mgmt")
-        adv1 = mk(c1.id, "adv1@alpha.edu", "faculty_mgmt")
+        fac1 = mk(c1.id, "fac1@alpha.edu", "college_admin")
+        fac1_b = mk(c1.id, "fac1b@alpha.edu", "faculty")
+        adv1 = mk(c1.id, "adv1@alpha.edu", "faculty")
         stu_coord = mk(c1.id, "sc@alpha.edu", "student")
         stu_app = mk(c1.id, "sa@alpha.edu", "student")
-        fac2 = mk(c2.id, "fac2@beta.edu", "faculty_mgmt")
+        fac2 = mk(c2.id, "fac2@beta.edu", "faculty")
 
         headers = {
             "founder": _auth(db, founder),
@@ -139,7 +139,23 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     )
     assert created.status_code == 201
     club_id = created.json()["id"]
-    assert created.json()["my_roles"] == ["faculty_coordinator"]
+    # College Admin creator is NOT silently auto-assigned as faculty_coordinator.
+    assert created.json()["my_roles"] == []
+    # Seed accepted faculty_coordinator role for fac1 to exercise coordinator governance & handovers below.
+    with SessionLocal() as db:
+        from app.models.stage2 import ClubRole
+
+        db.add(
+            ClubRole(
+                college_id=ids["c1"],
+                club_id=__import__("uuid").UUID(club_id),
+                user_id=ids["fac1"],
+                role="faculty_coordinator",
+                permissions_json={},
+                appointed_by_user_id=ids["fac1_b"],
+            )
+        )
+        db.commit()
 
     # Duplicate slug -> 409.
     dup = client.post(
@@ -157,7 +173,7 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
         client.post(
             f"/api/v1/manage/clubs/{club_id}/roles",
             headers=headers["fac1"],
-            json={"user_id": str(ids["adv1"]), "role": "advisor", "custom_title": "Mentor"},
+            json={"user_id": str(ids["adv1"]), "role": "faculty_advisor", "custom_title": "Mentor"},
         ).status_code
         == 409
     )
@@ -167,7 +183,7 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
         client.post(
             f"/api/v1/manage/clubs/{club_id}/invitations",
             headers=headers["fac1"],
-            json={"to_user_id": str(ids["stu_app"]), "role": "advisor"},
+            json={"to_user_id": str(ids["stu_app"]), "role": "faculty_advisor"},
         ).status_code
         == 422
     )
@@ -175,16 +191,16 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
         client.post(
             f"/api/v1/manage/clubs/{club_id}/roles",
             headers=headers["fac1"],
-            json={"user_id": str(ids["stu_app"]), "role": "student_coordinator", "permissions_json": {"admin": True}},
+            json={"user_id": str(ids["stu_app"]), "role": "club_head", "permissions_json": {"admin": True}},
         ).status_code
-        == 422
+        == 403
     )
 
     # Invite & accept advisor + student_coordinator.
     inv_adv = client.post(
         f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=headers["fac1"],
-        json={"to_user_id": str(ids["adv1"]), "role": "advisor", "custom_title": "Mentor"},
+        json={"to_user_id": str(ids["adv1"]), "role": "faculty_advisor", "custom_title": "Mentor"},
     )
     assert inv_adv.status_code == 201
     assert (
@@ -198,7 +214,7 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     inv_sc = client.post(
         f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=headers["fac1"],
-        json={"to_user_id": str(ids["stu_coord"]), "role": "student_coordinator", "custom_title": "President"},
+        json={"to_user_id": str(ids["stu_coord"]), "role": "club_head", "custom_title": "President"},
     )
     assert inv_sc.status_code == 201
     assert (
@@ -210,8 +226,8 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
         == 200
     )
     adv_mems = client.get(f"/api/v1/manage/clubs/{club_id}/members", headers=headers["fac1"]).json()["items"]
-    adv_role_id = next(m["id"] for m in adv_mems if m["user_id"] == str(ids["adv1"]) and m["role"] == "advisor")
-    sc_role_id = next(m["id"] for m in adv_mems if m["user_id"] == str(ids["stu_coord"]) and m["role"] == "student_coordinator")
+    adv_role_id = next(m["id"] for m in adv_mems if m["user_id"] == str(ids["adv1"]) and m["role"] == "faculty_advisor")
+    sc_role_id = next(m["id"] for m in adv_mems if m["user_id"] == str(ids["stu_coord"]) and m["role"] == "club_head")
 
     # Advisor is strictly read-only.
     assert client.get(f"/api/v1/manage/clubs/{club_id}/members", headers=headers["adv1"]).status_code == 200
@@ -246,7 +262,7 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     inv_sc2 = client.post(
         f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=headers["fac1"],
-        json={"to_user_id": str(ids["stu_coord"]), "role": "student_coordinator"},
+        json={"to_user_id": str(ids["stu_coord"]), "role": "club_head"},
     )
     assert inv_sc2.status_code == 201
     assert (
@@ -354,8 +370,8 @@ def test_founder_recovery_reassign_under_restricted_postgres_rls():
             pw = hash_password("TestPass#123")
             now = datetime.now(UTC)
             founder = User(college_id=None, email=f"fr.{tag}@campusline.app", password_hash=pw, role="founder", status="active", name="Founder", email_verified_at=now)
-            fac_old = User(college_id=c1.id, email=f"fo.{tag}@fra.edu", password_hash=pw, role="faculty_mgmt", status="active", name="Old", email_verified_at=now)
-            fac_new = User(college_id=c1.id, email=f"fn.{tag}@fra.edu", password_hash=pw, role="faculty_mgmt", status="active", name="New", email_verified_at=now)
+            fac_old = User(college_id=c1.id, email=f"fo.{tag}@fra.edu", password_hash=pw, role="faculty", status="active", name="Old", email_verified_at=now)
+            fac_new = User(college_id=c1.id, email=f"fn.{tag}@fra.edu", password_hash=pw, role="faculty", status="active", name="New", email_verified_at=now)
             stu = User(college_id=c1.id, email=f"st.{tag}@fra.edu", password_hash=pw, role="student", status="active", name="Stu", email_verified_at=now)
             db.add_all([founder, fac_old, fac_new, stu])
             db.flush()

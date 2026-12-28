@@ -2,16 +2,22 @@
 
 export type ClubRoleName =
   | 'faculty_coordinator'
-  | 'advisor'
-  | 'student_coordinator'
+  | 'faculty_advisor'
+  | 'club_head'
+  | 'senior_core'
+  | 'junior_core'
+  | 'custom'
   | 'member';
 
 export type ClubJoiningMode = 'open' | 'application';
 
 export type AppointableClubRole =
   | 'faculty_coordinator'
-  | 'advisor'
-  | 'student_coordinator';
+  | 'faculty_advisor'
+  | 'club_head'
+  | 'senior_core'
+  | 'junior_core'
+  | 'custom';
 
 export type ApplicationStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn';
 export type ApplicationDecision = 'approved' | 'rejected';

@@ -159,6 +159,10 @@ class CollegeOut(BaseModel):
     slug: str
     timezone: str
     city: str | None
+    is_active: bool = True
+    verification_suspended: bool = False
+    is_verified: bool = True
+    verification_state: Literal["verified", "unverified", "suspended"] = "verified"
 
 
 class UserOut(BaseModel):

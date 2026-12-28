@@ -13,12 +13,22 @@ def serialize_user(db: Session, user: User) -> UserOut:
     if user.college_id is not None:
         college = db.query(College).filter(College.id == user.college_id).first()
         if college is not None:
+            if not college.is_active:
+                ver_state = "unverified"
+            elif college.verification_suspended:
+                ver_state = "suspended"
+            else:
+                ver_state = "verified"
             college_out = CollegeOut(
                 id=college.id,
                 name=college.name,
                 slug=college.slug,
                 timezone=college.timezone,
                 city=college.city,
+                is_active=bool(college.is_active),
+                verification_suspended=bool(college.verification_suspended),
+                is_verified=(ver_state == "verified"),
+                verification_state=ver_state,
             )
 
     student_out = None
@@ -56,7 +66,7 @@ def serialize_user(db: Session, user: User) -> UserOut:
         college=college_out,
         email_verified_at=user.email_verified_at,
         disabled_reason=user.disabled_reason,
-        is_college_admin=bool(getattr(user, "is_college_admin", False)),
+        is_college_admin=(user.role == "college_admin"),
         student_profile=student_out,
         faculty_profile=faculty_out,
         created_at=user.created_at,

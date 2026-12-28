@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useLocalSearchParams } from 'expo-router';
-import { apiRequest, fetchAuthorizedImageDataUrl } from '@/api/client';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { apiRequest, API_BASE_URL, fetchAuthorizedImageDataUrl } from '@/api/client';
 import {
   DestBadge,
   DestBanner,
@@ -26,6 +28,7 @@ type Tab = FounderTab;
 
 const FOUNDER_TABS: Tab[] = [
   'ID Queue',
+  'Institutions',
   'Reports',
   'Domains',
   'College Admins',
@@ -34,6 +37,52 @@ const FOUNDER_TABS: Tab[] = [
   'Recovery',
   'Audit Log',
 ];
+
+interface InstitutionDocItem {
+  id: string;
+  doc_kind: string;
+  original_filename: string;
+  content_type: string;
+  byte_size: number;
+  created_at: string;
+}
+
+interface InstitutionAppItem {
+  id: string;
+  institution_name: string;
+  college_slug: string;
+  city: string;
+  state_region: string | null;
+  country: string;
+  timezone: string;
+  website_url: string | null;
+  official_domains: { domain: string; allowed_role: string }[];
+  student_email_format: string | null;
+  faculty_email_format: string | null;
+  student_reg_regex: string | null;
+  student_id_prefix: string | null;
+  faculty_emp_regex: string | null;
+  faculty_id_prefix: string | null;
+  departments: string[];
+  designations: string[];
+  applicant_title: string | null;
+  applicant_name: string;
+  applicant_email: string;
+  applicant_employee_id: string;
+  applicant_department: string;
+  applicant_designation: string;
+  applicant_designation_other_text: string | null;
+  applicant_phone: string | null;
+  applicant_note: string | null;
+  existing_college_id: string | null;
+  approved_college_id: string | null;
+  approved_admin_user_id: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  review_note: string | null;
+  documents: InstitutionDocItem[];
+  created_at: string;
+  reviewed_at: string | null;
+}
 
 interface CollegeAdminReqItem {
   id: string;
@@ -47,12 +96,38 @@ interface CollegeAdminReqItem {
   verification_suspended: boolean;
 }
 
+interface CollegePrimaryAdminRow {
+  college_id: string;
+  college_name: string;
+  college_slug: string;
+  is_active: boolean;
+  verification_suspended: boolean;
+  primary_admin: {
+    appointment_id: string;
+    user_id: string;
+    name: string;
+    email: string;
+    user_status: string;
+    reason: string | null;
+    since: string;
+  } | null;
+  additional_admins: {
+    appointment_id: string;
+    user_id: string;
+    name: string;
+    email: string;
+    user_status: string;
+  }[];
+}
+
 interface IDQueueItem {
   id: string;
+  mode?: string;
   status: string;
   auto_decision: string;
   liveness_prompt: string;
   liveness_confirmed: boolean;
+  selfie_file_id?: string | null;
   checks: { flags?: string[]; id_blur_variance?: number; id_glare_ratio?: number };
   user: { id: string; name: string; email: string; role: string; college_name: string };
 }
@@ -127,9 +202,21 @@ export default function FounderDashboardScreen() {
   const [msg, setMsg] = useState<string | null>(null);
 
   const [queue, setQueue] = useState<IDQueueItem[]>([]);
+  const [instApps, setInstApps] = useState<InstitutionAppItem[]>([]);
+  const [instFilter, setInstFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [instDocPreviews, setInstDocPreviews] = useState<Record<string, string>>({});
+  const [instReviewNote, setInstReviewNote] = useState('');
+  const [instBusyId, setInstBusyId] = useState<string | null>(null);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [domains, setDomains] = useState<DomainItem[]>([]);
   const [collegeAdminReqs, setCollegeAdminReqs] = useState<CollegeAdminReqItem[]>([]);
+  const [collegePrimaries, setCollegePrimaries] = useState<CollegePrimaryAdminRow[]>([]);
+  const [replaceCollegeId, setReplaceCollegeId] = useState<string | null>(null);
+  const [replaceTargetUserId, setReplaceTargetUserId] = useState('');
+  const [replaceReason, setReplaceReason] = useState('');
+  const [replaceCandidateQuery, setReplaceCandidateQuery] = useState('');
+  const [replaceCandidates, setReplaceCandidates] = useState<UserRow[]>([]);
+  const [appointingPrimary, setAppointingPrimary] = useState(false);
   const [users, setUsers] = useState<UserRow[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [readingIds, setReadingIds] = useState<Record<string, boolean>>({});
@@ -145,7 +232,7 @@ export default function FounderDashboardScreen() {
   const [newDomain, setNewDomain] = useState('');
   const [idFilter, setIdFilter] = useState<'pending' | 'approved' | 'rejected' | 'retake' | 'all'>('pending');
   const [reportFilter, setReportFilter] = useState<'open' | 'reviewed' | 'dismissed' | 'actioned' | 'all'>('all');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'student' | 'faculty_mgmt' | 'founder'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'student' | 'faculty' | 'college_admin' | 'founder'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'pending_id' | 'disabled' | 'graduated'>('all');
   const [recClubId, setRecClubId] = useState('');
   const [recNewFacId, setRecNewFacId] = useState('');
@@ -170,6 +257,12 @@ export default function FounderDashboardScreen() {
       if (tab === 'ID Queue') {
         const rows = await apiRequest<IDQueueItem[]>(`/founder/id-queue?status_filter=${idFilter}`, { token: accessToken });
         setQueue(Array.isArray(rows) ? rows : []);
+      } else if (tab === 'Institutions') {
+        const rows = await apiRequest<InstitutionAppItem[]>(
+          `/institutions/founder/applications?status_filter=${instFilter}`,
+          { token: accessToken }
+        );
+        setInstApps(Array.isArray(rows) ? rows : []);
       } else if (tab === 'Reports') {
         const rows = await apiRequest<ReportItem[]>(`/founder/reports?status_filter=${reportFilter}`, { token: accessToken });
         setReports(Array.isArray(rows) ? rows : []);
@@ -177,8 +270,12 @@ export default function FounderDashboardScreen() {
         const rows = await apiRequest<DomainItem[]>('/founder/domains', { token: accessToken });
         setDomains(Array.isArray(rows) ? rows : []);
       } else if (tab === 'College Admins') {
-        const rows = await apiRequest<CollegeAdminReqItem[]>('/founder/college-admin-requests?status_filter=all', { token: accessToken });
-        setCollegeAdminReqs(Array.isArray(rows) ? rows : []);
+        const [reqs, primaries] = await Promise.all([
+          apiRequest<CollegeAdminReqItem[]>('/founder/college-admin-requests?status_filter=all', { token: accessToken }),
+          apiRequest<CollegePrimaryAdminRow[]>('/founder/colleges/admins', { token: accessToken }),
+        ]);
+        setCollegeAdminReqs(Array.isArray(reqs) ? reqs : []);
+        setCollegePrimaries(Array.isArray(primaries) ? primaries : []);
       } else if (tab === 'Users') {
         const rows = await apiRequest<UserRow[]>(
           `/founder/users?q=${encodeURIComponent(userSearch)}&role=${roleFilter}&status_filter=${userStatusFilter}`,
@@ -200,7 +297,7 @@ export default function FounderDashboardScreen() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, idFilter, reportFilter, roleFilter, tab, user?.role, userSearch, userStatusFilter]);
+  }, [accessToken, idFilter, instFilter, reportFilter, roleFilter, tab, user?.role, userSearch, userStatusFilter]);
 
   useEffect(() => {
     void loadTab();
@@ -220,6 +317,7 @@ export default function FounderDashboardScreen() {
     if (targetId) {
       setHighlightId(targetId);
       if (requestedTab === 'ID Queue') setIdFilter('all');
+      if (requestedTab === 'Institutions') setInstFilter('all');
       if (requestedTab === 'Reports') setReportFilter('all');
     }
   }, [params.tab, params.id, params.reportId, params.requestId]);
@@ -480,7 +578,9 @@ export default function FounderDashboardScreen() {
                 ) : null}
                 <View style={styles.btnRow}>
                   <DestButton theme="observatory" title="View ID Card" variant="secondary" onPress={() => viewEncrypted(item.id, 'id_card')} />
-                  <DestButton theme="observatory" title="View Selfie" variant="secondary" onPress={() => viewEncrypted(item.id, 'selfie')} />
+                  {item.selfie_file_id !== null && item.mode !== 'student_id_only' ? (
+                    <DestButton theme="observatory" title="View Selfie" variant="secondary" onPress={() => viewEncrypted(item.id, 'selfie')} />
+                  ) : null}
                 </View>
                 {previewMap[item.id]?.id || previewMap[item.id]?.selfie ? (
                   <View style={styles.btnRow}>
@@ -610,6 +710,199 @@ export default function FounderDashboardScreen() {
         </>
       ) : null}
 
+      {tab === 'Institutions' ? (
+        <>
+          <DestChipRow
+            theme="observatory"
+            options={['pending', 'approved', 'rejected', 'all'] as const}
+            value={instFilter}
+            onSelect={(v) => setInstFilter(v as 'pending' | 'approved' | 'rejected' | 'all')}
+          />
+          <DestInput
+            theme="observatory"
+            label="Review Note (for approve / reject)"
+            value={instReviewNote}
+            onChangeText={setInstReviewNote}
+            placeholder="Optional note stored with decision & audit trail"
+          />
+          {instApps.length === 0 ? (
+            <DestPanel theme="observatory">
+              <Text style={{ color: t.textMuted, fontSize: 13.5 }}>
+                No institution onboarding applications in this filter.
+              </Text>
+            </DestPanel>
+          ) : (
+            instApps.map((a) => {
+              const highlighted = highlightId === a.id;
+              return (
+                <DestPanel
+                  key={a.id}
+                  theme="observatory"
+                  style={highlighted ? { borderColor: t.accent, borderWidth: 2 } : undefined}
+                >
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: t.text, fontWeight: '800', fontSize: 15.5, flex: 1 }}>
+                      {a.institution_name} ({a.college_slug})
+                    </Text>
+                    <DestBadge
+                      theme="observatory"
+                      label={a.status.toUpperCase()}
+                      tone={a.status === 'approved' ? 'success' : a.status === 'rejected' ? 'danger' : 'accent'}
+                    />
+                  </View>
+                  <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
+                    {a.city}
+                    {a.state_region ? `, ${a.state_region}` : ''}, {a.country} · {a.timezone}
+                    {a.website_url ? ` · ${a.website_url}` : ''}
+                  </Text>
+                  {a.existing_college_id ? (
+                    <DestBadge theme="observatory" label="Matches existing college record" tone="accent" />
+                  ) : null}
+                  <Text style={{ color: t.text, fontSize: 12.5 }}>
+                    Domains: {a.official_domains.map((d) => `@${d.domain} (${d.allowed_role})`).join(', ')}
+                  </Text>
+                  <Text style={{ color: t.textMuted, fontSize: 12.5 }}>
+                    Applicant: {a.applicant_title ? `${a.applicant_title} ` : ''}
+                    {a.applicant_name} ({a.applicant_email}) · {a.applicant_designation}
+                    {a.applicant_designation_other_text ? ` (${a.applicant_designation_other_text})` : ''} ·{' '}
+                    {a.applicant_department} · Emp ID: {a.applicant_employee_id}
+                    {a.applicant_phone ? ` · ${a.applicant_phone}` : ''}
+                  </Text>
+                  {a.student_email_format || a.faculty_email_format || a.student_reg_regex || a.faculty_emp_regex ? (
+                    <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                      {a.student_email_format ? `Student email: ${a.student_email_format}\n` : ''}
+                      {a.faculty_email_format ? `Faculty email: ${a.faculty_email_format}\n` : ''}
+                      {a.student_reg_regex ? `Student Reg Regex: ${a.student_reg_regex}\n` : ''}
+                      {a.faculty_emp_regex ? `Faculty Emp Regex: ${a.faculty_emp_regex}` : ''}
+                    </Text>
+                  ) : null}
+                  {a.departments.length > 0 || a.designations.length > 0 ? (
+                    <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                      {a.departments.length > 0 ? `Departments: ${a.departments.join(', ')}\n` : ''}
+                      {a.designations.length > 0 ? `Designations: ${a.designations.join(', ')}` : ''}
+                    </Text>
+                  ) : null}
+                  {a.applicant_note ? (
+                    <Text style={{ color: t.text, fontSize: 12.5 }}>Applicant note: {a.applicant_note}</Text>
+                  ) : null}
+                  <Text style={{ color: t.accent, fontWeight: '700', fontSize: 12.5 }}>
+                    Supporting Documents ({a.documents.length})
+                  </Text>
+                  {a.documents.map((doc) => {
+                    const previewUri = instDocPreviews[doc.id];
+                    return (
+                      <View
+                        key={doc.id}
+                        style={[styles.snapBox, { borderColor: t.border, backgroundColor: t.surfaceAlt, gap: 6 }]}
+                      >
+                        <Text style={{ color: t.text, fontSize: 12.5, fontWeight: '700' }}>
+                          {doc.original_filename} · {doc.doc_kind} · {Math.ceil(doc.byte_size / 1024)} KB
+                        </Text>
+                        <DestButton
+                          theme="observatory"
+                          title={doc.content_type.startsWith('image/') ? 'View Image (Audited)' : 'Open PDF (Audited)'}
+                          variant="secondary"
+                          onPress={async () => {
+                            if (!accessToken) return;
+                            setError(null);
+                            try {
+                              const docPath = `/institutions/founder/applications/${a.id}/documents/${doc.id}`;
+                              if (doc.content_type.startsWith('image/')) {
+                                const dataUrl = await fetchAuthorizedImageDataUrl(docPath, accessToken);
+                                setInstDocPreviews((prev) => ({ ...prev, [doc.id]: dataUrl }));
+                              } else {
+                                const safeName = doc.original_filename.replace(/[^A-Za-z0-9._-]/g, '_');
+                                const dest = `${FileSystem.cacheDirectory || ''}${doc.id}_${safeName}`;
+                                const dl = await FileSystem.downloadAsync(`${API_BASE_URL}${docPath}`, dest, {
+                                  headers: { Authorization: `Bearer ${accessToken}` },
+                                });
+                                if (dl.status !== 200) throw new Error(`Download failed (${dl.status})`);
+                                if (await Sharing.isAvailableAsync()) {
+                                  await Sharing.shareAsync(dl.uri, { mimeType: doc.content_type });
+                                } else {
+                                  setMsg(`Downloaded ${doc.original_filename}.`);
+                                }
+                              }
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Unable to view document');
+                            }
+                          }}
+                        />
+                        {previewUri ? (
+                          <Image
+                            source={{ uri: previewUri }}
+                            style={{ width: '100%', height: 220, borderRadius: 10, backgroundColor: '#111' }}
+                            resizeMode="contain"
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                  {a.review_note ? (
+                    <Text style={{ color: t.textMuted, fontSize: 12.5 }}>Review note: {a.review_note}</Text>
+                  ) : null}
+                  {a.status === 'pending' ? (
+                    <View style={{ gap: 8 }}>
+                      <DestButton
+                        theme="observatory"
+                        title="Approve Institution & Appoint Primary Admin"
+                        loading={instBusyId === a.id}
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          setInstBusyId(a.id);
+                          setError(null);
+                          setMsg(null);
+                          try {
+                            await apiRequest(`/institutions/founder/applications/${a.id}/decision`, {
+                              method: 'POST',
+                              token: accessToken,
+                              body: JSON.stringify({ decision: 'approved', review_note: instReviewNote.trim() || null }),
+                            });
+                            setMsg(`Approved ${a.institution_name} and appointed ${a.applicant_email} as Primary College Admin.`);
+                            setInstReviewNote('');
+                            await loadTab();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Approval failed');
+                          } finally {
+                            setInstBusyId(null);
+                          }
+                        }}
+                      />
+                      <DestButton
+                        theme="observatory"
+                        title="Reject Application"
+                        variant="danger"
+                        loading={instBusyId === a.id}
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          setInstBusyId(a.id);
+                          setError(null);
+                          setMsg(null);
+                          try {
+                            await apiRequest(`/institutions/founder/applications/${a.id}/decision`, {
+                              method: 'POST',
+                              token: accessToken,
+                              body: JSON.stringify({ decision: 'rejected', review_note: instReviewNote.trim() || null }),
+                            });
+                            setMsg(`Rejected application for ${a.institution_name}. Audit history preserved.`);
+                            setInstReviewNote('');
+                            await loadTab();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Rejection failed');
+                          } finally {
+                            setInstBusyId(null);
+                          }
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                </DestPanel>
+              );
+            })
+          )}
+        </>
+      ) : null}
+
       {tab === 'Domains' ? (
         <>
           <DestPanel theme="observatory">
@@ -666,9 +959,239 @@ export default function FounderDashboardScreen() {
               College Verification Administrators
             </Text>
             <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
-              Approve authorized college representatives to configure their own college&apos;s ID
-              rules, domains, and review queue. Founders retain emergency suspension oversight.
+              Only platform founders may appoint or replace a college&apos;s Primary College
+              Administrator. Replacing a primary admin automatically transitions the prior primary
+              back to a regular faculty account.
             </Text>
+          </DestPanel>
+
+          {/* Primary College Administrator Appointment & Replacement */}
+          <DestPanel theme="observatory">
+            <Text style={{ color: t.accent, fontWeight: '800', fontFamily: SERIF_FONT, fontSize: 15.5 }}>
+              Primary College Administrators ({collegePrimaries.length})
+            </Text>
+            {collegePrimaries.length === 0 ? (
+              <Text style={{ color: t.textMuted, fontSize: 13 }}>No colleges registered yet.</Text>
+            ) : (
+              collegePrimaries.map((col) => {
+                const selected = replaceCollegeId === col.college_id;
+                return (
+                  <View
+                    key={col.college_id}
+                    style={[
+                      styles.snapBox,
+                      {
+                        borderColor: selected ? t.accent : t.border,
+                        backgroundColor: t.surfaceAlt,
+                        gap: 6,
+                      },
+                    ]}
+                  >
+                    <View style={styles.rowBetween}>
+                      <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>
+                        {col.college_name} ({col.college_slug})
+                      </Text>
+                      <DestBadge
+                        theme="observatory"
+                        label={
+                          col.verification_suspended
+                            ? 'SUSPENDED'
+                            : col.is_active
+                            ? 'ACTIVE'
+                            : 'INACTIVE'
+                        }
+                        tone={col.verification_suspended || !col.is_active ? 'danger' : 'success'}
+                      />
+                    </View>
+                    {col.primary_admin ? (
+                      <Text style={{ color: t.text, fontSize: 12.5 }}>
+                        Primary: <Text style={{ fontWeight: '800' }}>{col.primary_admin.name}</Text> (
+                        {col.primary_admin.email}) · since{' '}
+                        {formatTimestampInCollegeTz(col.primary_admin.since, null)}
+                      </Text>
+                    ) : (
+                      <Text style={{ color: t.danger, fontSize: 12.5, fontWeight: '700' }}>
+                        No Primary College Administrator appointed yet.
+                      </Text>
+                    )}
+                    <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                      Active additional admins: {col.additional_admins.length}
+                      {col.additional_admins.length > 0
+                        ? ` (${col.additional_admins.map((a) => a.name).join(', ')})`
+                        : ''}
+                    </Text>
+                    <View style={styles.btnRow}>
+                      <DestButton
+                        theme="observatory"
+                        title={
+                          selected
+                            ? 'Cancel Selection'
+                            : col.primary_admin
+                            ? 'Replace Primary Admin'
+                            : 'Appoint Primary Admin'
+                        }
+                        variant={selected ? 'secondary' : 'primary'}
+                        onPress={() => {
+                          if (selected) {
+                            setReplaceCollegeId(null);
+                            setReplaceTargetUserId('');
+                            setReplaceReason('');
+                            setReplaceCandidates([]);
+                          } else {
+                            setReplaceCollegeId(col.college_id);
+                            setReplaceTargetUserId('');
+                            setReplaceReason('');
+                            setReplaceCandidates([]);
+                          }
+                        }}
+                      />
+                      <DestButton
+                        theme="observatory"
+                        title={col.verification_suspended ? 'Resume Verification' : 'Suspend Verification'}
+                        variant={col.verification_suspended ? 'secondary' : 'danger'}
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          try {
+                            await apiRequest(`/founder/colleges/${col.college_id}/verification-suspended`, {
+                              method: 'POST',
+                              token: accessToken,
+                              body: JSON.stringify({
+                                suspended: !col.verification_suspended,
+                                reason: 'Founder oversight toggle',
+                              }),
+                            });
+                            setMsg(`College verification ${!col.verification_suspended ? 'suspended' : 'resumed'}.`);
+                            await loadTab();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Toggle failed');
+                          }
+                        }}
+                      />
+                    </View>
+
+                    {selected ? (
+                      <View style={{ gap: 8, marginTop: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: t.border }}>
+                        <Text style={{ color: t.accent, fontSize: 12.5, fontWeight: '700' }}>
+                          {col.primary_admin
+                            ? `Replacing ${col.primary_admin.name} — old primary returns to faculty role.`
+                            : `Appointing initial Primary College Administrator for ${col.college_name}.`}
+                        </Text>
+                        <View style={styles.btnRow}>
+                          <View style={{ flex: 1 }}>
+                            <DestInput
+                              theme="observatory"
+                              label="Search Active Faculty"
+                              value={replaceCandidateQuery}
+                              onChangeText={setReplaceCandidateQuery}
+                              placeholder="Name or email"
+                            />
+                          </View>
+                        </View>
+                        <DestButton
+                          theme="observatory"
+                          title="Find Faculty Candidates"
+                          variant="secondary"
+                          onPress={async () => {
+                            if (!accessToken) return;
+                            try {
+                              const [facs, adms] = await Promise.all([
+                                apiRequest<UserRow[]>(
+                                  `/founder/users?q=${encodeURIComponent(replaceCandidateQuery)}&role=faculty&status_filter=active`,
+                                  { token: accessToken }
+                                ),
+                                apiRequest<UserRow[]>(
+                                  `/founder/users?q=${encodeURIComponent(replaceCandidateQuery)}&role=college_admin&status_filter=active`,
+                                  { token: accessToken }
+                                ),
+                              ]);
+                              const merged = [...facs, ...adms].filter(
+                                (u) => u.id !== col.primary_admin?.user_id
+                              );
+                              setReplaceCandidates(merged);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Could not search faculty.');
+                            }
+                          }}
+                        />
+                        {replaceCandidates.map((cand) => (
+                          <Pressable
+                            key={cand.id}
+                            onPress={() => setReplaceTargetUserId(cand.id)}
+                            style={[
+                              styles.snapBox,
+                              {
+                                borderColor: replaceTargetUserId === cand.id ? t.accent : t.border,
+                                backgroundColor: t.surface,
+                              },
+                            ]}
+                          >
+                            <Text style={{ color: t.text, fontWeight: '700' }}>
+                              {cand.name} ({cand.role})
+                            </Text>
+                            <Text style={{ color: t.textMuted, fontSize: 11.5 }}>{cand.email}</Text>
+                          </Pressable>
+                        ))}
+                        <DestInput
+                          theme="observatory"
+                          label="Selected Faculty User UUID"
+                          value={replaceTargetUserId}
+                          onChangeText={setReplaceTargetUserId}
+                          autoCapitalize="none"
+                          placeholder="00000000-0000-..."
+                        />
+                        <DestInput
+                          theme="observatory"
+                          label="Audit Reason (optional)"
+                          value={replaceReason}
+                          onChangeText={setReplaceReason}
+                          placeholder="e.g., Leadership rotation"
+                        />
+                        <DestButton
+                          theme="observatory"
+                          title={
+                            col.primary_admin
+                              ? 'Confirm Primary Admin Replacement'
+                              : 'Confirm Primary Admin Appointment'
+                          }
+                          variant="danger"
+                          loading={appointingPrimary}
+                          disabled={appointingPrimary}
+                          onPress={async () => {
+                            if (!accessToken || !replaceTargetUserId.trim()) {
+                              setError('Select or enter an active faculty user UUID.');
+                              return;
+                            }
+                            setAppointingPrimary(true);
+                            setError(null);
+                            setMsg(null);
+                            try {
+                              await apiRequest(`/founder/colleges/${col.college_id}/primary-admin`, {
+                                method: 'POST',
+                                token: accessToken,
+                                body: JSON.stringify({
+                                  user_id: replaceTargetUserId.trim(),
+                                  reason: replaceReason.trim() || 'Appointed by platform founder',
+                                }),
+                              });
+                              setMsg(`Updated Primary College Administrator for ${col.college_name}.`);
+                              setReplaceCollegeId(null);
+                              setReplaceTargetUserId('');
+                              setReplaceReason('');
+                              setReplaceCandidates([]);
+                              await loadTab();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Primary admin update failed.');
+                            } finally {
+                              setAppointingPrimary(false);
+                            }
+                          }}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
           </DestPanel>
           {highlightId && !loading && collegeAdminReqs.length > 0 && !collegeAdminReqs.some((req) => req.id === highlightId) ? (
             <DestBanner theme="observatory" tone="error" text="The linked college admin request could not be found." />
@@ -787,7 +1310,7 @@ export default function FounderDashboardScreen() {
             <DestInput theme="observatory" label="Search all students & faculty" value={userSearch} onChangeText={setUserSearch} />
             <DestChipRow
               theme="observatory"
-              options={['all', 'student', 'faculty_mgmt', 'founder']}
+              options={['all', 'student', 'faculty', 'college_admin', 'founder']}
               value={roleFilter}
               onSelect={(v) => setRoleFilter(v as typeof roleFilter)}
             />

@@ -46,7 +46,7 @@ class College(Base):
 class CollegeDomain(Base):
     __tablename__ = "college_domains"
     __table_args__ = (
-        CheckConstraint("allowed_role IN ('both', 'student', 'faculty_mgmt')", name="ck_college_domains_allowed_role"),
+        CheckConstraint("allowed_role IN ('both', 'student', 'faculty', 'college_admin')", name="ck_college_domains_allowed_role"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -63,7 +63,7 @@ class CollegeDomain(Base):
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
-        CheckConstraint("role IN ('student', 'faculty_mgmt', 'founder')", name="ck_users_role"),
+        CheckConstraint("role IN ('founder', 'college_admin', 'faculty', 'student')", name="ck_users_role"),
         CheckConstraint(
             "status IN ('pending_activation', 'pending_id', 'id_review', 'retake', 'rejected', 'active', 'disabled', 'graduated')",
             name="ck_users_status",
@@ -136,7 +136,7 @@ class FacultyProfile(Base):
 class EmailVerification(Base):
     __tablename__ = "email_verifications"
     __table_args__ = (
-        CheckConstraint("role_intent IN ('student', 'faculty_mgmt')", name="ck_ev_role_intent"),
+        CheckConstraint("role_intent IN ('student', 'faculty', 'college_admin')", name="ck_ev_role_intent"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -209,7 +209,7 @@ class IDVerification(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
     id_card_file_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("encrypted_files.id", ondelete="RESTRICT"), nullable=False)
-    selfie_file_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("encrypted_files.id", ondelete="RESTRICT"), nullable=False)
+    selfie_file_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("encrypted_files.id", ondelete="RESTRICT"), nullable=True)
     capture_source: Mapped[str] = mapped_column(String(16), nullable=False, default="camera")
     liveness_prompt: Mapped[str] = mapped_column(String(120), nullable=False)
     liveness_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -247,7 +247,7 @@ class IDFileAccessLog(Base):
 class Report(Base):
     __tablename__ = "reports"
     __table_args__ = (
-        CheckConstraint("target_type IN ('user', 'forum_message', 'chat_message')", name="ck_report_target_type"),
+        CheckConstraint("target_type IN ('user', 'forum_message', 'chat_message', 'dm_request')", name="ck_report_target_type"),
         CheckConstraint("status IN ('open', 'reviewed', 'actioned', 'dismissed')", name="ck_report_status"),
     )
 
@@ -306,6 +306,35 @@ class BackgroundJob(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class CollegeAdminAppointment(Base):
+    """Explicit primary & additional College Administrator organisational appointments."""
+
+    __tablename__ = "college_admin_appointments"
+    __table_args__ = (
+        CheckConstraint(
+            "position IN ('primary_college_admin', 'additional_college_admin')",
+            name="ck_college_admin_appt_position",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'active', 'declined', 'revoked')",
+            name="ck_college_admin_appt_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="RESTRICT"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    position: Mapped[str] = mapped_column(String(32), nullable=False)
+    permissions_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    appointed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    revoked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CollegeAdminRequest(Base):
@@ -403,3 +432,82 @@ class BulkImportRow(Base):
     provisioned_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     activation_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="invalid")
+
+
+class InstitutionApplication(Base):
+    """Public institution & initial primary college administrator onboarding application."""
+
+    __tablename__ = "institution_applications"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_inst_app_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    institution_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    college_slug: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    city: Mapped[str] = mapped_column(String(120), nullable=False)
+    state_region: Mapped[str | None] = mapped_column(String(120))
+    country: Mapped[str] = mapped_column(String(120), nullable=False, default="India")
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")
+    website_url: Mapped[str | None] = mapped_column(String(255))
+    official_domains_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    student_email_format: Mapped[str | None] = mapped_column(String(200))
+    faculty_email_format: Mapped[str | None] = mapped_column(String(200))
+    student_reg_regex: Mapped[str | None] = mapped_column(String(200))
+    student_id_prefix: Mapped[str | None] = mapped_column(String(40))
+    faculty_emp_regex: Mapped[str | None] = mapped_column(String(200))
+    faculty_id_prefix: Mapped[str | None] = mapped_column(String(40))
+    departments_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    designations_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+
+    applicant_title: Mapped[str | None] = mapped_column(String(24))
+    applicant_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    applicant_email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    applicant_password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    applicant_employee_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    applicant_department: Mapped[str] = mapped_column(String(120), nullable=False)
+    applicant_designation: Mapped[str] = mapped_column(String(64), nullable=False)
+    applicant_designation_other_text: Mapped[str | None] = mapped_column(String(120))
+    applicant_phone: Mapped[str | None] = mapped_column(String(40))
+    applicant_note: Mapped[str | None] = mapped_column(Text)
+
+    status_token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    existing_college_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("colleges.id", ondelete="SET NULL"))
+    approved_college_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("colleges.id", ondelete="SET NULL"))
+    approved_admin_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_by_founder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class InstitutionOnboardingDocument(Base):
+    """AES-256-GCM encrypted supporting document attached to an institution onboarding application."""
+
+    __tablename__ = "institution_onboarding_documents"
+    __table_args__ = (
+        CheckConstraint(
+            "doc_kind IN ('authorization_letter', 'accreditation', 'institutional_id', 'domain_proof', 'other')",
+            name="ck_inst_doc_kind",
+        ),
+        CheckConstraint(
+            "content_type IN ('application/pdf', 'image/jpeg', 'image/png', 'image/webp')",
+            name="ck_inst_doc_content_type",
+        ),
+        CheckConstraint("byte_size > 0 AND byte_size <= 10485760", name="ck_inst_doc_byte_size"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("institution_applications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    doc_kind: Mapped[str] = mapped_column(String(40), nullable=False, default="authorization_letter")
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    nonce_b64: Mapped[str] = mapped_column(String(64), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256_ciphertext: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

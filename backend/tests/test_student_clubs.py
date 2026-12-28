@@ -87,12 +87,12 @@ def clubs_env():
             return u
 
         founder = mk_user(None, "founder@campusline.app", "founder")
-        fac1 = mk_user(c1.id, "fac1@alpha.edu", "faculty_mgmt")
+        fac1 = mk_user(c1.id, "fac1@alpha.edu", "faculty")
         stu1 = mk_user(c1.id, "stu1@alpha.edu", "student")
         stu1_b = mk_user(c1.id, "stu1b@alpha.edu", "student")
         pending_stu = mk_user(c1.id, "pend@alpha.edu", "student", status="id_review")
         stu2 = mk_user(c2.id, "stu2@beta.edu", "student")
-        fac2 = mk_user(c2.id, "fac2@beta.edu", "faculty_mgmt")
+        fac2 = mk_user(c2.id, "fac2@beta.edu", "faculty")
 
         robotics_form = [
             {"id": "why", "label": "Why join?", "type": "textarea", "required": True, "max_length": 200},
@@ -153,7 +153,7 @@ def clubs_env():
                 # Active member role for stu1_b in club_music.
                 ClubRole(college_id=c1.id, club_id=club_music.id, user_id=stu1_b.id, role="member", custom_title="Vocalist"),
                 # Mismatched faculty role erroneously on stu1 MUST NOT appear in memberships.
-                ClubRole(college_id=c1.id, club_id=club_music.id, user_id=stu1.id, role="advisor"),
+                ClubRole(college_id=c1.id, club_id=club_music.id, user_id=stu1.id, role="faculty_advisor"),
                 # Active membership in inactive club for stu1_b so member_only still reveals it.
                 ClubRole(college_id=c1.id, club_id=club_inactive.id, user_id=stu1_b.id, role="member"),
             ]
@@ -538,7 +538,7 @@ def test_student_clubs_postgres_rls_and_concurrent_duplicates():
             db.flush()
             pw = hash_password("TestPass#123")
             now = datetime.now(UTC)
-            fac1 = User(college_id=c1.id, email=f"f1.{tag}@sca.edu", password_hash=pw, role="faculty_mgmt", status="active", name="Fac1", email_verified_at=now)
+            fac1 = User(college_id=c1.id, email=f"f1.{tag}@sca.edu", password_hash=pw, role="faculty", status="active", name="Fac1", email_verified_at=now)
             stu1 = User(college_id=c1.id, email=f"s1.{tag}@sca.edu", password_hash=pw, role="student", status="active", name="Stu1", email_verified_at=now)
             stu2 = User(college_id=c2.id, email=f"s2.{tag}@scb.edu", password_hash=pw, role="student", status="active", name="Stu2", email_verified_at=now)
             db.add_all([fac1, stu1, stu2])

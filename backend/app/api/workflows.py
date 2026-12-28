@@ -17,16 +17,24 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_college_member, require_faculty_mgmt, require_founder
+from app.api.deps import (
+    require_college_admin,
+    require_college_member,
+    require_faculty_or_admin,
+    require_founder,
+)
 from app.api.forums import hub
 from app.core.database import get_db, temporary_system_rls_context
 from app.models.stage1 import (
     College,
+    CollegeAdminAppointment,
     CollegeAdminRequest,
     CollegeDomain,
     CollegeVerificationPolicy,
     IDVerification,
+    StudentProfile,
     User,
+    UserSession,
 )
 from app.models.stage2 import (
     Club,
@@ -35,14 +43,17 @@ from app.models.stage2 import (
     ClubTeam,
     ClubTeamMember,
 )
-from app.models.stage4 import Forum, ForumMember
+from app.models.stage4 import Forum, ForumMember, ForumModerator
 from app.services.audit import notify_all_founders, notify_user, write_audit
 from app.services.club_authz import (
+    FACULTY_CLUB_ROLES,
     ClubCapability,
     get_active_roles,
     get_capabilities_for_roles,
     require_club_capability,
+    validate_delegated_permissions,
 )
+from app.services.sync_hub import emit_sync
 
 router = APIRouter(tags=["workflows"])
 
@@ -51,12 +62,7 @@ router = APIRouter(tags=["workflows"])
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _require_college_admin(user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)) -> User:
-    if not user.is_college_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="College verification administrator permission required.",
-        )
+def _require_college_admin(user: User = Depends(require_college_admin), db: Session = Depends(get_db)) -> User:
     college = db.query(College).filter(College.id == user.college_id).first()
     if college is None or not college.is_active:
         raise HTTPException(status_code=403, detail="College is inactive.")
@@ -164,12 +170,35 @@ class CollegePolicyUpdate(BaseModel):
 
 class CollegeDomainCreate(BaseModel):
     domain: str = Field(min_length=3, max_length=255)
-    allowed_role: str = Field(default="both", pattern="^(both|student|faculty_mgmt)$")
+    allowed_role: str = Field(default="both", pattern="^(both|student|faculty|college_admin)$")
 
 
 class CollegeDomainToggle(BaseModel):
     is_active: bool | None = None
-    allowed_role: str | None = Field(default=None, pattern="^(both|student|faculty_mgmt)$")
+    allowed_role: str | None = Field(default=None, pattern="^(both|student|faculty|college_admin)$")
+
+
+class PrimaryAdminAppointRequest(BaseModel):
+    user_id: UUID
+    reason: str = Field(default="", max_length=500)
+
+
+class AdditionalAdminInviteRequest(BaseModel):
+    user_id: UUID
+    reason: str = Field(default="", max_length=500)
+
+
+class AdminInviteRespondRequest(BaseModel):
+    decision: str = Field(pattern="^(accepted|declined)$")
+
+
+class FacultyDeactivateRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class StudentGradYearUpdateRequest(BaseModel):
+    grad_year: int = Field(ge=2020, le=2045)
+    reason: str = Field(default="", max_length=400)
 
 
 class CollegeIdDecision(BaseModel):
@@ -180,11 +209,11 @@ class CollegeIdDecision(BaseModel):
 @router.post("/college-admin/requests", status_code=status.HTTP_201_CREATED)
 def request_college_admin(
     body: CollegeAdminReqCreate,
-    user: User = Depends(require_faculty_mgmt),
+    user: User = Depends(require_faculty_or_admin),
     db: Session = Depends(get_db),
 ):
     assert user.college_id is not None
-    if user.is_college_admin:
+    if user.role == "college_admin":
         raise HTTPException(status_code=409, detail="You are already a college administrator.")
     existing = (
         db.query(CollegeAdminRequest)
@@ -277,8 +306,8 @@ def founder_decide_college_admin_request(
         raise HTTPException(status_code=409, detail=f"Request is already {req.status}.")
 
     target = db.query(User).filter(User.id == req.user_id).with_for_update().first()
-    if target is None or target.role != "faculty_mgmt":
-        raise HTTPException(status_code=409, detail="Target must be a faculty/management account.")
+    if target is None or target.role not in ("faculty", "college_admin"):
+        raise HTTPException(status_code=409, detail="Target must be a faculty account.")
     if body.decision == "approved" and target.status != "active":
         raise HTTPException(status_code=409, detail="Target account must be active before granting college admin access.")
 
@@ -288,7 +317,34 @@ def founder_decide_college_admin_request(
     req.reviewed_by_founder_id = founder.id
     req.reviewed_at = now
     if body.decision == "approved":
+        has_primary = (
+            db.query(CollegeAdminAppointment.id)
+            .filter(
+                CollegeAdminAppointment.college_id == req.college_id,
+                CollegeAdminAppointment.status == "active",
+            )
+            .first()
+            is not None
+        )
+        if has_primary:
+            raise HTTPException(
+                status_code=409,
+                detail="This college already has an active College Administrator. Exactly one College Administrator is allowed per college.",
+            )
+        position = "primary_college_admin"
+        target.role = "college_admin"
         target.is_college_admin = True
+        db.add(
+            CollegeAdminAppointment(
+                college_id=req.college_id,
+                user_id=target.id,
+                position=position,
+                status="active",
+                appointed_by_user_id=founder.id,
+                reason=req.review_note or "Approved by founder",
+                responded_at=now,
+            )
+        )
         notify_user(
             db,
             user_id=target.id,
@@ -317,7 +373,7 @@ def founder_decide_college_admin_request(
         college_id=req.college_id,
         metadata={"target_user_id": str(target.id)},
     )
-    out = {"id": str(req.id), "status": req.status, "is_college_admin": target.is_college_admin}
+    out = {"id": str(req.id), "status": req.status, "is_college_admin": target.role == "college_admin"}
     db.commit()
     return out
 
@@ -347,20 +403,72 @@ def founder_toggle_college_verification_suspended(
 
 
 @router.post("/founder/college-admins/{target_user_id}/revoke")
-def founder_revoke_college_admin(
+async def founder_revoke_college_admin(
     target_user_id: UUID,
     body: VerificationSuspendToggle,
     founder: User = Depends(require_founder),
     db: Session = Depends(get_db),
 ):
-    """Individually revoke college verification admin permission from a user."""
+    """Individually revoke college verification admin permission from a user and revoke admin forum access."""
+    from app.api.forums import hub
+
     target = db.query(User).filter(User.id == target_user_id).with_for_update().first()
     if target is None:
         raise HTTPException(status_code=404, detail="User not found.")
-    if not target.is_college_admin:
+    if target.role != "college_admin" and not target.is_college_admin:
         return {"user_id": str(target.id), "is_college_admin": False}
+    now = datetime.now(UTC)
     target.is_college_admin = False
+    if target.role == "college_admin":
+        target.role = "faculty"
+    db.query(CollegeAdminAppointment).filter(
+        CollegeAdminAppointment.user_id == target.id,
+        CollegeAdminAppointment.status.in_(("active", "pending")),
+    ).update({"status": "revoked", "revoked_at": now, "revoked_by_user_id": founder.id}, synchronize_session=False)
+    removed_forums: list[UUID] = []
     if target.college_id is not None:
+        has_coord_appt = (
+            db.query(ClubRole.id)
+            .filter(
+                ClubRole.college_id == target.college_id,
+                ClubRole.user_id == target.id,
+                ClubRole.role == "faculty_coordinator",
+                ClubRole.removed_at.is_(None),
+            )
+            .first()
+            is not None
+        )
+        if not has_coord_appt:
+            admin_forums = (
+                db.query(Forum.id)
+                .filter(
+                    Forum.college_id == target.college_id,
+                    Forum.club_id.is_(None),
+                    Forum.forum_type == "college_faculty",
+                )
+                .all()
+            )
+            for (fid,) in admin_forums:
+                deleted = (
+                    db.query(ForumMember)
+                    .filter(
+                        ForumMember.college_id == target.college_id,
+                        ForumMember.forum_id == fid,
+                        ForumMember.user_id == target.id,
+                    )
+                    .delete()
+                )
+                if deleted:
+                    removed_forums.append(fid)
+                    write_audit(
+                        db,
+                        action="forum.member_removed",
+                        entity_type="forum",
+                        entity_id=fid,
+                        actor_user_id=founder.id,
+                        college_id=target.college_id,
+                        metadata={"removed_user_id": str(target.id), "reason": "college_admin_revoked"},
+                    )
         notify_user(
             db,
             user_id=target.id,
@@ -377,10 +485,582 @@ def founder_revoke_college_admin(
             entity_id=target.id,
             actor_user_id=founder.id,
             college_id=target.college_id,
-            metadata={"reason": body.reason.strip()},
+            metadata={"reason": body.reason.strip(), "removed_forum_ids": [str(x) for x in removed_forums]},
         )
     db.commit()
+    for fid in removed_forums:
+        await hub.disconnect_user(f"forum:{fid}", target.id)
     return {"user_id": str(target.id), "is_college_admin": False}
+
+
+@router.post("/founder/colleges/{college_id}/primary-admin")
+def founder_appoint_primary_admin(
+    college_id: UUID,
+    body: PrimaryAdminAppointRequest,
+    founder: User = Depends(require_founder),
+    db: Session = Depends(get_db),
+):
+    """Founder-only: appoint or replace a college's Primary College Administrator."""
+    college = db.query(College).filter(College.id == college_id).with_for_update().first()
+    if college is None:
+        raise HTTPException(status_code=404, detail="College not found.")
+    target = (
+        db.query(User)
+        .filter(User.id == body.user_id, User.college_id == college.id, User.status == "active")
+        .with_for_update()
+        .first()
+    )
+    if target is None or target.role not in ("faculty", "college_admin"):
+        raise HTTPException(status_code=409, detail="Target must be an active faculty account in this college.")
+    now = datetime.now(UTC)
+
+    # Revoke any prior active primary college admin for this college (and demote to faculty if no other active admin appt)
+    prior_primaries = (
+        db.query(CollegeAdminAppointment)
+        .filter(
+            CollegeAdminAppointment.college_id == college.id,
+            CollegeAdminAppointment.position == "primary_college_admin",
+            CollegeAdminAppointment.status == "active",
+            CollegeAdminAppointment.user_id != target.id,
+        )
+        .with_for_update()
+        .all()
+    )
+    for prior in prior_primaries:
+        prior.status = "revoked"
+        prior.revoked_at = now
+        prior.revoked_by_user_id = founder.id
+        other_active = (
+            db.query(CollegeAdminAppointment.id)
+            .filter(
+                CollegeAdminAppointment.college_id == college.id,
+                CollegeAdminAppointment.user_id == prior.user_id,
+                CollegeAdminAppointment.status == "active",
+                CollegeAdminAppointment.id != prior.id,
+            )
+            .first()
+        )
+        if other_active is None:
+            prior_user = db.query(User).filter(User.id == prior.user_id).with_for_update().first()
+            if prior_user is not None and prior_user.role == "college_admin":
+                prior_user.role = "faculty"
+                prior_user.is_college_admin = False
+
+    # Activate or create target's primary appointment
+    target.role = "college_admin"
+    target.is_college_admin = True
+    existing_target = (
+        db.query(CollegeAdminAppointment)
+        .filter(
+            CollegeAdminAppointment.college_id == college.id,
+            CollegeAdminAppointment.user_id == target.id,
+            CollegeAdminAppointment.position == "primary_college_admin",
+            CollegeAdminAppointment.status == "active",
+        )
+        .first()
+    )
+    if existing_target is None:
+        appt = CollegeAdminAppointment(
+            college_id=college.id,
+            user_id=target.id,
+            position="primary_college_admin",
+            status="active",
+            appointed_by_user_id=founder.id,
+            reason=body.reason.strip() or "Appointed by platform founder",
+            responded_at=now,
+        )
+        db.add(appt)
+        db.flush()
+    else:
+        appt = existing_target
+
+    notify_user(
+        db,
+        user_id=target.id,
+        college_id=college.id,
+        category="college_admin_decision",
+        title=f"Primary College Administrator: {college.name}",
+        body="You have been appointed as Primary College Administrator.",
+        data={"appointment_id": str(appt.id), "position": "primary_college_admin"},
+    )
+    write_audit(
+        db,
+        action="founder.primary_college_admin_appointed",
+        entity_type="college_admin_appointment",
+        entity_id=appt.id,
+        actor_user_id=founder.id,
+        college_id=college.id,
+        metadata={"target_user_id": str(target.id), "replaced_count": len(prior_primaries)},
+    )
+    out = {"appointment_id": str(appt.id), "college_id": str(college.id), "user_id": str(target.id), "position": appt.position}
+    db.commit()
+    return out
+
+
+@router.get("/founder/colleges/admins")
+def founder_list_college_primary_admins(
+    founder: User = Depends(require_founder),
+    db: Session = Depends(get_db),
+):
+    """Founder-only: list every college with its active primary admin and additional admins."""
+    colleges = db.query(College).order_by(College.name.asc()).all()
+    appts = (
+        db.query(CollegeAdminAppointment, User.name, User.email, User.status)
+        .join(User, User.id == CollegeAdminAppointment.user_id)
+        .filter(CollegeAdminAppointment.status == "active")
+        .order_by(CollegeAdminAppointment.created_at.desc())
+        .all()
+    )
+    by_college: dict[UUID, list[tuple[CollegeAdminAppointment, str, str, str]]] = {}
+    for row in appts:
+        by_college.setdefault(row[0].college_id, []).append(row)
+
+    out = []
+    for c in colleges:
+        rows = by_college.get(c.id, [])
+        primary = next((r for r in rows if r[0].position == "primary_college_admin"), None)
+        additionals = [r for r in rows if r[0].position == "additional_college_admin"]
+        out.append(
+            {
+                "college_id": str(c.id),
+                "college_name": c.name,
+                "college_slug": c.slug,
+                "is_active": c.is_active,
+                "verification_suspended": c.verification_suspended,
+                "primary_admin": (
+                    {
+                        "appointment_id": str(primary[0].id),
+                        "user_id": str(primary[0].user_id),
+                        "name": primary[1],
+                        "email": primary[2],
+                        "user_status": primary[3],
+                        "reason": primary[0].reason,
+                        "since": (primary[0].responded_at or primary[0].created_at).isoformat(),
+                    }
+                    if primary is not None
+                    else None
+                ),
+                "additional_admins": [
+                    {
+                        "appointment_id": str(a[0].id),
+                        "user_id": str(a[0].user_id),
+                        "name": a[1],
+                        "email": a[2],
+                        "user_status": a[3],
+                    }
+                    for a in additionals
+                ],
+            }
+        )
+    return out
+
+
+@router.get("/college-admin/admins/my-pending")
+def list_my_pending_college_admin_invites(
+    user: User = Depends(require_faculty_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Return pending additional college administrator invitations addressed to the caller."""
+    rows = (
+        db.query(CollegeAdminAppointment, User.name, College.name)
+        .outerjoin(User, User.id == CollegeAdminAppointment.appointed_by_user_id)
+        .join(College, College.id == CollegeAdminAppointment.college_id)
+        .filter(
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == user.id,
+            CollegeAdminAppointment.status == "pending",
+        )
+        .order_by(CollegeAdminAppointment.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": str(a.id),
+            "college_id": str(a.college_id),
+            "college_name": cname,
+            "position": a.position,
+            "reason": a.reason,
+            "invited_by_name": inv_name,
+            "created_at": a.created_at.isoformat(),
+        }
+        for a, inv_name, cname in rows
+    ]
+
+
+@router.get("/college-admin/admins")
+def list_college_admins(
+    user: User = Depends(_require_college_admin),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(CollegeAdminAppointment, User.name, User.email, User.status)
+        .join(User, User.id == CollegeAdminAppointment.user_id)
+        .filter(CollegeAdminAppointment.college_id == user.college_id)
+        .order_by(CollegeAdminAppointment.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": str(a.id),
+            "user_id": str(a.user_id),
+            "name": uname,
+            "email": uemail,
+            "user_status": ustatus,
+            "position": a.position,
+            "status": a.status,
+            "reason": a.reason,
+            "created_at": a.created_at.isoformat(),
+            "responded_at": a.responded_at.isoformat() if a.responded_at else None,
+        }
+        for a, uname, uemail, ustatus in rows
+    ]
+
+
+@router.post("/college-admin/admins", status_code=status.HTTP_201_CREATED)
+def invite_additional_college_admin(
+    body: AdditionalAdminInviteRequest,
+    user: User = Depends(_require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """Disabled by single-admin policy: each college must have exactly one College Administrator."""
+    _ = (body, user, db)
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "Each college must have exactly one College Administrator. "
+            "Additional College Administrators cannot be appointed; ask a platform Founder to replace the Primary College Administrator if needed."
+        ),
+    )
+
+
+@router.post("/college-admin/admins/{appt_id}/respond")
+def respond_college_admin_invite(
+    appt_id: UUID,
+    body: AdminInviteRespondRequest,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    appt = (
+        db.query(CollegeAdminAppointment)
+        .filter(
+            CollegeAdminAppointment.id == appt_id,
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == user.id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if appt is None:
+        raise HTTPException(status_code=404, detail="College admin invitation not found.")
+    if appt.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Invitation is already {appt.status}.")
+    now = datetime.now(UTC)
+    appt.responded_at = now
+    if body.decision == "accepted":
+        if user.role not in ("faculty", "college_admin"):
+            raise HTTPException(status_code=409, detail="Only faculty accounts may accept college admin appointments.")
+        other_active = (
+            db.query(CollegeAdminAppointment.id)
+            .filter(
+                CollegeAdminAppointment.college_id == user.college_id,
+                CollegeAdminAppointment.status == "active",
+                CollegeAdminAppointment.id != appt.id,
+            )
+            .first()
+        )
+        if other_active is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This college already has an active College Administrator. Exactly one College Administrator is allowed per college.",
+            )
+        appt.status = "active"
+        user.role = "college_admin"
+        user.is_college_admin = True
+    else:
+        appt.status = "declined"
+    write_audit(
+        db,
+        action=f"college_admin.appointment_{body.decision}",
+        entity_type="college_admin_appointment",
+        entity_id=appt.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+    )
+    out = {"id": str(appt.id), "status": appt.status}
+    db.commit()
+    return out
+
+
+@router.delete("/college-admin/admins/{appt_id}")
+def revoke_additional_college_admin(
+    appt_id: UUID,
+    user: User = Depends(_require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """Unilateral higher-authority revocation of an additional college admin (cannot revoke primary)."""
+    assert user.college_id is not None
+    is_primary = (
+        db.query(CollegeAdminAppointment.id)
+        .filter(
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == user.id,
+            CollegeAdminAppointment.position == "primary_college_admin",
+            CollegeAdminAppointment.status == "active",
+        )
+        .first()
+        is not None
+    )
+    if not is_primary:
+        raise HTTPException(status_code=403, detail="Only the Primary College Administrator may revoke additional admins.")
+    appt = (
+        db.query(CollegeAdminAppointment)
+        .filter(CollegeAdminAppointment.id == appt_id, CollegeAdminAppointment.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if appt is None:
+        raise HTTPException(status_code=404, detail="College admin appointment not found.")
+    if appt.position == "primary_college_admin":
+        raise HTTPException(status_code=403, detail="Only platform founders may replace or revoke the Primary College Administrator.")
+    now = datetime.now(UTC)
+    appt.status = "revoked"
+    appt.revoked_at = now
+    appt.revoked_by_user_id = user.id
+    other_active = (
+        db.query(CollegeAdminAppointment.id)
+        .filter(
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == appt.user_id,
+            CollegeAdminAppointment.status == "active",
+            CollegeAdminAppointment.id != appt.id,
+        )
+        .first()
+    )
+    if other_active is None:
+        target = db.query(User).filter(User.id == appt.user_id).with_for_update().first()
+        if target is not None and target.role == "college_admin":
+            target.role = "faculty"
+            target.is_college_admin = False
+    write_audit(
+        db,
+        action="college_admin.additional_revoked",
+        entity_type="college_admin_appointment",
+        entity_id=appt.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+        metadata={"target_user_id": str(appt.user_id)},
+    )
+    db.commit()
+    return {"id": str(appt.id), "status": "revoked"}
+
+
+@router.get("/college-admin/faculty")
+def list_college_faculty(
+    user: User = Depends(_require_college_admin),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(User)
+        .filter(
+            User.college_id == user.college_id,
+            User.role.in_(("faculty", "college_admin")),
+        )
+        .order_by(User.name.asc())
+        .all()
+    )
+    return [
+        {
+            "id": str(u.id),
+            "name": u.name,
+            "email": u.email,
+            "role": u.role,
+            "status": u.status,
+            "disabled_reason": u.disabled_reason,
+        }
+        for u in rows
+    ]
+
+
+@router.post("/college-admin/faculty/{target_user_id}/deactivate")
+async def deactivate_college_faculty(
+    target_user_id: UUID,
+    body: FacultyDeactivateRequest,
+    user: User = Depends(_require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """Deactivate a leaving faculty member in this college (revokes sessions, roles, invites, restricted forums; guards sole coordinators)."""
+    assert user.college_id is not None
+    if target_user_id == user.id:
+        raise HTTPException(status_code=409, detail="You cannot deactivate your own account.")
+    target = (
+        db.query(User)
+        .filter(
+            User.id == target_user_id,
+            User.college_id == user.college_id,
+            User.role.in_(("faculty", "college_admin")),
+        )
+        .with_for_update()
+        .first()
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="Faculty member not found in your college.")
+    # Prevent deactivating an active primary college admin without founder replacement
+    has_primary = (
+        db.query(CollegeAdminAppointment.id)
+        .filter(
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == target.id,
+            CollegeAdminAppointment.position == "primary_college_admin",
+            CollegeAdminAppointment.status == "active",
+        )
+        .first()
+        is not None
+    )
+    if has_primary:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot deactivate the Primary College Administrator. Ask a platform founder to replace them first.",
+        )
+
+    # Handover guard: block if target is the sole active faculty_coordinator of any active club
+    coord_club_ids = [
+        r[0]
+        for r in db.query(ClubRole.club_id)
+        .filter(
+            ClubRole.college_id == user.college_id,
+            ClubRole.user_id == target.id,
+            ClubRole.role == "faculty_coordinator",
+            ClubRole.removed_at.is_(None),
+        )
+        .all()
+    ]
+    sole_clubs = []
+    for cid in coord_club_ids:
+        other = (
+            db.query(ClubRole.id)
+            .join(User, User.id == ClubRole.user_id)
+            .filter(
+                ClubRole.college_id == user.college_id,
+                ClubRole.club_id == cid,
+                ClubRole.role == "faculty_coordinator",
+                ClubRole.removed_at.is_(None),
+                ClubRole.user_id != target.id,
+                User.status == "active",
+            )
+            .first()
+        )
+        if other is None:
+            cname = db.query(Club.name).filter(Club.id == cid).scalar() or str(cid)
+            sole_clubs.append(cname)
+    if sole_clubs:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot deactivate sole faculty coordinator of: {', '.join(sole_clubs)}. Hand over coordination first.",
+        )
+
+    now = datetime.now(UTC)
+    reason = body.reason.strip()
+    target.status = "disabled"
+    target.disabled_reason = reason
+    target.is_college_admin = False
+    db.query(UserSession).filter(UserSession.user_id == target.id, UserSession.revoked_at.is_(None)).update(
+        {"revoked_at": now}
+    )
+    db.query(CollegeAdminAppointment).filter(
+        CollegeAdminAppointment.college_id == user.college_id,
+        CollegeAdminAppointment.user_id == target.id,
+        CollegeAdminAppointment.status.in_(("active", "pending")),
+    ).update({"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.id}, synchronize_session=False)
+    revoked_roles = (
+        db.query(ClubRole)
+        .filter(ClubRole.college_id == user.college_id, ClubRole.user_id == target.id, ClubRole.removed_at.is_(None))
+        .update({"removed_at": now, "removed_by_user_id": user.id, "removal_reason": f"Faculty deactivated: {reason}"}, synchronize_session=False)
+    )
+    cancelled_invites = (
+        db.query(ClubRoleInvitation)
+        .filter(ClubRoleInvitation.college_id == user.college_id, ClubRoleInvitation.to_user_id == target.id, ClubRoleInvitation.status == "pending")
+        .update({"status": "cancelled", "responded_at": now}, synchronize_session=False)
+    )
+    removed_teams = (
+        db.query(ClubTeamMember)
+        .filter(ClubTeamMember.college_id == user.college_id, ClubTeamMember.user_id == target.id, ClubTeamMember.status.in_(("invited", "accepted")))
+        .update({"status": "removed", "responded_at": now}, synchronize_session=False)
+    )
+    db.query(ForumModerator).filter(
+        ForumModerator.college_id == user.college_id,
+        ForumModerator.user_id == target.id,
+        ForumModerator.revoked_at.is_(None),
+    ).update({"revoked_at": now, "revoked_by_user_id": user.id}, synchronize_session=False)
+    restricted_fids = [
+        row[0]
+        for row in db.query(Forum.id)
+        .filter(
+            Forum.college_id == user.college_id,
+            (Forum.visibility != "public") | (Forum.forum_type != "general"),
+        )
+        .all()
+    ]
+    removed_forums = 0
+    if restricted_fids:
+        removed_forums = (
+            db.query(ForumMember)
+            .filter(ForumMember.user_id == target.id, ForumMember.forum_id.in_(restricted_fids))
+            .delete(synchronize_session=False)
+        )
+    write_audit(
+        db,
+        action="college_admin.faculty_deactivated",
+        entity_type="user",
+        entity_id=target.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+        metadata={
+            "reason": reason,
+            "revoked_roles": revoked_roles,
+            "cancelled_invites": cancelled_invites,
+            "removed_teams": removed_teams,
+            "removed_restricted_forums": removed_forums,
+        },
+    )
+    db.commit()
+    await hub.disconnect_user_all(target.id)
+    return {
+        "id": str(target.id),
+        "status": target.status,
+        "revoked_roles": revoked_roles,
+        "removed_restricted_forums": removed_forums,
+    }
+
+
+@router.patch("/college-admin/students/{student_id}/grad-year")
+def update_student_grad_year(
+    student_id: UUID,
+    body: StudentGradYearUpdateRequest,
+    user: User = Depends(_require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """Authorized college admin correction of a student's graduation year."""
+    sp = (
+        db.query(StudentProfile)
+        .filter(StudentProfile.user_id == student_id, StudentProfile.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if sp is None:
+        raise HTTPException(status_code=404, detail="Student profile not found in your college.")
+    old_year = sp.grad_year
+    sp.grad_year = body.grad_year
+    write_audit(
+        db,
+        action="college_admin.student_grad_year_updated",
+        entity_type="student_profile",
+        entity_id=student_id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+        metadata={"old_grad_year": old_year, "new_grad_year": body.grad_year, "reason": body.reason.strip()},
+    )
+    db.commit()
+    return {"student_id": str(student_id), "grad_year": sp.grad_year}
 
 
 @router.get("/college-admin/policy")
@@ -634,9 +1314,12 @@ class ClubCoordinatorLimitsUpdate(BaseModel):
 
 class ClubRoleInviteCreate(BaseModel):
     to_user_id: UUID
-    role: str = Field(pattern="^(faculty_coordinator|advisor|student_coordinator)$")
+    role: str = Field(
+        pattern="^(faculty_coordinator|faculty_advisor|club_head|senior_core|junior_core|custom)$"
+    )
     custom_title: str | None = Field(default=None, max_length=80)
     note: str | None = Field(default=None, max_length=500)
+    permissions_json: dict = Field(default_factory=dict)
 
 
 class ClubRoleInviteDecision(BaseModel):
@@ -678,7 +1361,7 @@ def _check_coordinator_limit(db: Session, club: Club, role: str) -> None:
         club.max_faculty_coordinators
         if role == "faculty_coordinator"
         else club.max_student_coordinators
-        if role == "student_coordinator"
+        if role == "club_head"
         else None
     )
     if limit is None:
@@ -705,9 +1388,15 @@ def send_club_role_invitation(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
+    if body.to_user_id == user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Self-appointment is not allowed. Another authorised user must send this invitation.",
+        )
+    cleaned_perms = validate_delegated_permissions(body.role, body.permissions_json)
     cap = (
         ClubCapability.MANAGE_FACULTY_ROLES
-        if body.role in ("faculty_coordinator", "advisor")
+        if body.role in FACULTY_CLUB_ROLES
         else ClubCapability.MANAGE_STUDENT_COORDS
     )
     # Lock `clubs` first (canonical lock order) before checking limits or inserting invitation.
@@ -719,7 +1408,20 @@ def send_club_role_invitation(
     )
     if club is None:
         raise HTTPException(status_code=404, detail="Club not found.")
-    require_club_capability(db, club_id, user, cap)
+    from app.services.club_authz import is_college_admin_for_college
+
+    is_admin = is_college_admin_for_college(user, club.college_id)
+    if body.role in FACULTY_CLUB_ROLES:
+        # Only College Admin (or explicitly delegated manage_faculty_roles) can invite faculty coordinators/advisors.
+        if not is_admin:
+            require_club_capability(db, club_id, user, ClubCapability.MANAGE_FACULTY_ROLES)
+        if "manage_faculty_roles" in cleaned_perms and not is_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a College Administrator can delegate manage_faculty_roles.",
+            )
+    else:
+        require_club_capability(db, club_id, user, cap)
     target = (
         db.query(User)
         .filter(User.id == body.to_user_id, User.college_id == club.college_id, User.status == "active")
@@ -727,11 +1429,11 @@ def send_club_role_invitation(
     )
     if target is None:
         raise HTTPException(status_code=404, detail="Target user not found in your college.")
-    expected_user_role = "faculty_mgmt" if body.role in ("faculty_coordinator", "advisor") else "student"
-    if target.role != expected_user_role:
+    allowed_user_roles = ("faculty", "college_admin") if body.role in FACULTY_CLUB_ROLES else ("student",)
+    if target.role not in allowed_user_roles:
         raise HTTPException(
             status_code=422,
-            detail=f"Role '{body.role}' can only be offered to active {expected_user_role} accounts.",
+            detail=f"Role '{body.role}' can only be offered to active {'/'.join(allowed_user_roles)} accounts.",
         )
     _check_coordinator_limit(db, club, body.role)
 
@@ -756,6 +1458,7 @@ def send_club_role_invitation(
         role=body.role,
         custom_title=body.custom_title.strip() if body.custom_title else None,
         note=body.note.strip() if body.note else None,
+        permissions_json=cleaned_perms,
         status="pending",
     )
     try:
@@ -847,10 +1550,16 @@ def cancel_club_role_invitation(
         raise HTTPException(status_code=404, detail="Invitation not found.")
     cap = (
         ClubCapability.MANAGE_FACULTY_ROLES
-        if inv.role in ("faculty_coordinator", "advisor")
+        if inv.role in FACULTY_CLUB_ROLES
         else ClubCapability.MANAGE_STUDENT_COORDS
     )
-    require_club_capability(db, club.id, user, cap)
+    from app.services.club_authz import is_college_admin_for_college
+
+    if inv.role in FACULTY_CLUB_ROLES:
+        if not is_college_admin_for_college(user, club.college_id):
+            require_club_capability(db, club.id, user, ClubCapability.MANAGE_FACULTY_ROLES)
+    else:
+        require_club_capability(db, club.id, user, cap)
     if inv.status != "pending":
         raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}.")
     inv.status = "cancelled"
@@ -920,8 +1629,8 @@ def respond_club_role_invitation(
 
     now = datetime.now(UTC)
     if body.decision == "accepted":
-        expected_user_role = "faculty_mgmt" if inv.role in ("faculty_coordinator", "advisor") else "student"
-        if user.role != expected_user_role:
+        allowed_user_roles = ("faculty", "college_admin") if inv.role in FACULTY_CLUB_ROLES else ("student",)
+        if user.role not in allowed_user_roles:
             raise HTTPException(
                 status_code=409,
                 detail=f"Your account role is no longer eligible for '{inv.role}'.",
@@ -947,29 +1656,59 @@ def respond_club_role_invitation(
                     user_id=user.id,
                     role=inv.role,
                     custom_title=inv.custom_title,
-                    permissions_json={},
+                    permissions_json=inv.permissions_json or {},
                     appointed_by_user_id=inv.from_user_id,
                 )
             )
         # Auto-sync community forums on acceptance
-        if inv.role == "faculty_coordinator":
+        if inv.role in ("faculty_coordinator", "faculty_advisor"):
             f_fac = _ensure_club_forum(
                 db, club=club, forum_type="faculty_coordinators",
-                name="Faculty Coordinators", description="Private faculty coordinator discussion.",
+                name="Club Faculty Coordination", description="Private faculty coordinator & advisor discussion.",
                 visibility="private_hidden", creator_id=inv.from_user_id,
             )
-            _ensure_forum_member(db, f_fac, user.id, role="admin")
-        elif inv.role == "student_coordinator":
+            _ensure_forum_member(db, f_fac, user.id, role="admin" if inv.role == "faculty_coordinator" else "member")
+            if inv.role == "faculty_coordinator":
+                admin_forum = (
+                    db.query(Forum)
+                    .filter(
+                        Forum.college_id == club.college_id,
+                        Forum.club_id.is_(None),
+                        Forum.forum_type == "college_faculty",
+                    )
+                    .first()
+                )
+                if admin_forum is None:
+                    admin_forum = Forum(
+                        college_id=club.college_id,
+                        club_id=None,
+                        name="Administrator Coordination Forum",
+                        description="Private coordination space for College Administrators and active Faculty Coordinators.",
+                        visibility="private_hidden",
+                        posting_policy="everyone",
+                        forum_type="college_faculty",
+                        created_by_user_id=user.id,
+                    )
+                    db.add(admin_forum)
+                    db.flush()
+                _ensure_forum_member(db, admin_forum, user.id, role="member")
+        elif inv.role == "club_head":
+            f_fac = _ensure_club_forum(
+                db, club=club, forum_type="faculty_coordinators",
+                name="Club Faculty Coordination", description="Private coordination for faculty coordinators, advisors, and club heads.",
+                visibility="private_hidden", creator_id=inv.from_user_id,
+            )
             f_stu = _ensure_club_forum(
                 db, club=club, forum_type="student_coordinators",
-                name="Student Coordinators", description="Private student coordinator planning space.",
+                name="Club Leadership", description="Private club head & leadership planning space.",
                 visibility="private_hidden", creator_id=inv.from_user_id,
             )
             f_org = _ensure_club_forum(
                 db, club=club, forum_type="organizing",
-                name="Club Organizing", description="All accepted organizing teams and student coordinators.",
+                name="Club Organizing", description="All accepted organizing verticals and club leadership.",
                 visibility="private_hidden", creator_id=inv.from_user_id,
             )
+            _ensure_forum_member(db, f_fac, user.id, role="member")
             _ensure_forum_member(db, f_stu, user.id, role="admin")
             _ensure_forum_member(db, f_org, user.id, role="admin")
     else:
@@ -994,7 +1733,14 @@ def respond_club_role_invitation(
         college_id=inv.college_id,
     )
     out = {"id": str(inv.id), "status": inv.status, "role": inv.role}
+    _cid, _club_id, _uid, _from_uid = inv.college_id, inv.club_id, user.id, inv.from_user_id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("appointments", "responsibilities", "clubs", "forums", "notifications"),
+        user_ids=(_uid, _from_uid),
+        club_id=_club_id,
+    )
     return out
 
 
@@ -1005,10 +1751,13 @@ def respond_club_role_invitation(
 class ClubTeamCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     description: str = Field(default="", max_length=600)
+    parent_vertical_id: UUID | None = None
 
 
 class ClubTeamInvite(BaseModel):
     user_id: UUID
+    position: str = Field(default="vertical_member", min_length=2, max_length=64)
+    permissions_json: dict = Field(default_factory=dict)
 
 
 class ClubTeamRespond(BaseModel):
@@ -1030,12 +1779,25 @@ def create_club_team(
     )
     if club is None:
         raise HTTPException(status_code=404, detail="Club not found.")
-    require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
+    require_club_capability(db, club_id, user, ClubCapability.MANAGE_VERTICALS)
+    if body.parent_vertical_id is not None:
+        parent_v = (
+            db.query(ClubTeam)
+            .filter(
+                ClubTeam.id == body.parent_vertical_id,
+                ClubTeam.club_id == club.id,
+                ClubTeam.college_id == club.college_id,
+            )
+            .first()
+        )
+        if parent_v is None:
+            raise HTTPException(status_code=404, detail="Parent vertical not found in this club.")
     team = ClubTeam(
         college_id=club.college_id,
         club_id=club.id,
         name=body.name.strip(),
         description=body.description.strip(),
+        parent_vertical_id=body.parent_vertical_id,
         created_by_user_id=user.id,
     )
     try:
@@ -1068,8 +1830,20 @@ def create_club_team(
         college_id=club.college_id,
         metadata={"club_id": str(club.id), "name": team.name, "forum_id": str(team_forum.id)},
     )
-    out = {"id": str(team.id), "name": team.name, "forum_id": str(team_forum.id)}
+    out = {
+        "id": str(team.id),
+        "name": team.name,
+        "parent_vertical_id": str(team.parent_vertical_id) if team.parent_vertical_id else None,
+        "forum_id": str(team_forum.id),
+    }
+    _cid, _club_id, _uid = club.college_id, club.id, user.id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("clubs", "responsibilities", "forums"),
+        user_ids=(_uid,),
+        club_id=_club_id,
+    )
     return out
 
 
@@ -1102,9 +1876,10 @@ def list_club_teams(club_id: UUID, user: User = Depends(require_college_member),
                     "id": str(tm.id),
                     "name": tm.name,
                     "description": tm.description,
+                    "parent_vertical_id": str(tm.parent_vertical_id) if tm.parent_vertical_id else None,
                     "forum_id": str(tm.forum_id) if tm.forum_id else None,
                     "members": [
-                        {"user_id": str(m.user_id), "name": n, "status": m.status}
+                        {"user_id": str(m.user_id), "name": n, "status": m.status, "position": m.position, "permissions": m.permissions_json or {}}
                         for m, n in mems
                     ],
                 }
@@ -1144,7 +1919,34 @@ def invite_to_club_team(
     if meta is None:
         raise HTTPException(status_code=404, detail="Team not found.")
     club = db.query(Club).filter(Club.id == meta[0], Club.college_id == user.college_id).with_for_update().one()
-    require_club_capability(db, club.id, user, ClubCapability.MANAGE_FORUMS)
+    if body.user_id == user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Self-invitation is not allowed. Another authorised leader must invite you.",
+        )
+    # Allow club managers with MANAGE_VERTICALS OR an accepted Vertical Head of THIS vertical (strictly same team).
+    from app.services.club_authz import get_effective_capabilities
+
+    _, caps = get_effective_capabilities(db, club.id, club.college_id, user.id, user_role=user.role)
+    is_club_vertical_mgr = ClubCapability.MANAGE_VERTICALS in caps
+    caller_vperms: dict = {}
+    if not is_club_vertical_mgr:
+        caller_vm = (
+            db.query(ClubTeamMember)
+            .filter(
+                ClubTeamMember.team_id == team_id,
+                ClubTeamMember.user_id == user.id,
+                ClubTeamMember.college_id == club.college_id,
+                ClubTeamMember.status == "accepted",
+            )
+            .first()
+        )
+        caller_vperms = caller_vm.permissions_json if (caller_vm and isinstance(caller_vm.permissions_json, dict)) else {}
+        if not (caller_vm and caller_vperms.get("manage_verticals") is True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing required club capability: manage_verticals",
+            )
     team = db.query(ClubTeam).filter(ClubTeam.id == team_id, ClubTeam.college_id == club.college_id).first()
     if team is None:
         raise HTTPException(status_code=404, detail="Team not found.")
@@ -1156,6 +1958,16 @@ def invite_to_club_team(
     if target is None:
         raise HTTPException(status_code=404, detail="Active student not found in your college.")
 
+    cleaned_vperms = validate_delegated_permissions("custom", body.permissions_json)
+    if not is_club_vertical_mgr:
+        # Delegated Vertical Heads may ONLY delegate a subset of permissions they explicitly hold themselves.
+        allowed_subset = {k for k, v in caller_vperms.items() if v is True} | {c.value for c in caps}
+        disallowed = set(cleaned_vperms.keys()) - allowed_subset
+        if disallowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Cannot delegate permissions you do not hold: {', '.join(sorted(disallowed))}",
+            )
     mem = (
         db.query(ClubTeamMember)
         .filter(ClubTeamMember.team_id == team.id, ClubTeamMember.user_id == target.id)
@@ -1168,6 +1980,8 @@ def invite_to_club_team(
             user_id=target.id,
             college_id=club.college_id,
             status="invited",
+            position=body.position.strip(),
+            permissions_json=cleaned_vperms,
             invited_by_user_id=user.id,
         )
         db.add(mem)
@@ -1175,6 +1989,8 @@ def invite_to_club_team(
         raise HTTPException(status_code=409, detail="Student is already in this team.")
     else:
         mem.status = "invited"
+        mem.position = body.position.strip()
+        mem.permissions_json = cleaned_vperms
         mem.invited_by_user_id = user.id
         mem.responded_at = None
 
@@ -1196,7 +2012,14 @@ def invite_to_club_team(
         college_id=club.college_id,
         metadata={"target_user_id": str(target.id), "club_id": str(club.id)},
     )
+    _cid, _club_id, _tuid, _uid = club.college_id, club.id, target.id, user.id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("clubs", "responsibilities", "notifications"),
+        user_ids=(_tuid, _uid),
+        club_id=_club_id,
+    )
     return {"team_id": str(team.id), "user_id": str(target.id), "status": "invited"}
 
 
@@ -1217,6 +2040,8 @@ def list_my_team_invitations(user: User = Depends(require_college_member), db: S
             "club_id": str(tm.club_id),
             "club_name": cname,
             "status": m.status,
+            "position": m.position,
+            "permissions": m.permissions_json or {},
             "forum_id": str(tm.forum_id) if tm.forum_id and m.status == "accepted" else None,
         }
         for m, tm, cname in rows
@@ -1268,8 +2093,88 @@ def respond_team_invitation(
         college_id=club.college_id,
         metadata={"club_id": str(club.id)},
     )
+    _cid, _club_id, _uid = club.college_id, club.id, user.id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("clubs", "responsibilities", "forums", "notifications"),
+        user_ids=(_uid,),
+        club_id=_club_id,
+    )
     return {"team_id": str(team_id), "status": mem.status}
+
+
+class ClubTeamMemberUpdate(BaseModel):
+    position: str | None = Field(default=None, min_length=2, max_length=64)
+    permissions_json: dict | None = None
+
+
+@router.patch("/clubs/teams/{team_id}/members/{member_user_id}")
+def update_team_member(
+    team_id: UUID,
+    member_user_id: UUID,
+    body: ClubTeamMemberUpdate,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Update a vertical member's position title and/or delegated permissions (immediate effect)."""
+    if member_user_id == user.id and body.permissions_json is not None:
+        raise HTTPException(status_code=403, detail="Cannot grant or modify your own vertical permissions.")
+    meta = db.query(ClubTeam.club_id).filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id).first()
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    club = db.query(Club).filter(Club.id == meta[0], Club.college_id == user.college_id).with_for_update().one()
+    require_club_capability(db, club.id, user, ClubCapability.MANAGE_VERTICALS)
+    mem = (
+        db.query(ClubTeamMember)
+        .filter(ClubTeamMember.team_id == team_id, ClubTeamMember.user_id == member_user_id, ClubTeamMember.college_id == club.college_id)
+        .with_for_update()
+        .first()
+    )
+    if mem is None or mem.status not in ("invited", "accepted"):
+        raise HTTPException(status_code=404, detail="Active or invited vertical member not found.")
+    changes: dict[str, object] = {"club_id": str(club.id), "target_user_id": str(member_user_id)}
+    if body.position is not None:
+        mem.position = body.position.strip()
+        changes["position"] = mem.position
+    if body.permissions_json is not None:
+        cleaned = validate_delegated_permissions("custom", body.permissions_json)
+        mem.permissions_json = cleaned
+        changes["permissions_json"] = cleaned
+    notify_user(
+        db,
+        user_id=member_user_id,
+        college_id=club.college_id,
+        category="team_invite",
+        title=f"Vertical role updated ({club.name})",
+        body=f"Your vertical position/permissions were updated to {mem.position.replace('_', ' ')}.",
+        data={"team_id": str(team_id), "club_id": str(club.id)},
+    )
+    write_audit(
+        db,
+        action="club.team_member_updated",
+        entity_type="club_team",
+        entity_id=team_id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata=changes,
+    )
+    out = {
+        "team_id": str(team_id),
+        "user_id": str(member_user_id),
+        "status": mem.status,
+        "position": mem.position,
+        "permissions": mem.permissions_json or {},
+    }
+    _cid, _club_id, _uid = club.college_id, club.id, user.id
+    db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("clubs", "responsibilities", "notifications"),
+        user_ids=(member_user_id, _uid),
+        club_id=_club_id,
+    )
+    return out
 
 
 @router.delete("/clubs/teams/{team_id}/members/{member_user_id}")
@@ -1283,7 +2188,7 @@ async def remove_team_member(
     if meta is None:
         raise HTTPException(status_code=404, detail="Team not found.")
     club = db.query(Club).filter(Club.id == meta[0], Club.college_id == user.college_id).with_for_update().one()
-    require_club_capability(db, club.id, user, ClubCapability.MANAGE_FORUMS)
+    require_club_capability(db, club.id, user, ClubCapability.MANAGE_VERTICALS)
     team = db.query(ClubTeam).filter(ClubTeam.id == team_id, ClubTeam.college_id == club.college_id).first()
     if team is None:
         raise HTTPException(status_code=404, detail="Team not found.")
@@ -1318,7 +2223,7 @@ async def remove_team_member(
         .first()
     )
     active_roles = get_active_roles(db, team.club_id, team.college_id, member_user_id)
-    if other_accepted is None and "student_coordinator" not in active_roles and "faculty_coordinator" not in active_roles:
+    if other_accepted is None and "club_head" not in active_roles and "faculty_coordinator" not in active_roles:
         org = (
             db.query(Forum.id)
             .filter(Forum.club_id == team.club_id, Forum.forum_type == "organizing")
@@ -1328,6 +2233,33 @@ async def remove_team_member(
             db.query(ForumMember).filter(ForumMember.forum_id == org[0], ForumMember.user_id == member_user_id).delete()
             revoked_forum_ids.append(org[0])
 
+    # Immediately revoke active event_scanners duties in this club if user has no remaining vertical or club leadership.
+    if other_accepted is None and not (active_roles & {"club_head", "faculty_coordinator"}):
+        from app.models.stage3 import Event, EventScanner
+
+        club_ev_ids = [
+            eid
+            for (eid,) in db.query(Event.id)
+            .filter(Event.college_id == team.college_id, Event.club_id == team.club_id)
+            .all()
+        ]
+        if club_ev_ids:
+            db.query(EventScanner).filter(
+                EventScanner.college_id == team.college_id,
+                EventScanner.event_id.in_(club_ev_ids),
+                EventScanner.user_id == member_user_id,
+                EventScanner.revoked_at.is_(None),
+            ).update({"revoked_at": datetime.now(UTC)}, synchronize_session=False)
+
+    notify_user(
+        db,
+        user_id=member_user_id,
+        college_id=club.college_id,
+        category="club_role_revoked",
+        title=f"Removed from {team.name} ({club.name})",
+        body=f"Your membership in the {team.name} vertical for {club.name} was removed.",
+        data={"team_id": str(team.id), "club_id": str(club.id), "status": "removed"},
+    )
     write_audit(
         db,
         action="club.team_member_removed",
@@ -1337,9 +2269,16 @@ async def remove_team_member(
         college_id=club.college_id,
         metadata={"club_id": str(club.id), "removed_user_id": str(member_user_id)},
     )
+    _cid, _club_id, _uid = club.college_id, club.id, user.id
     db.commit()
     for fid in revoked_forum_ids:
         await hub.disconnect_user(f"forum:{fid}", member_user_id)
+    emit_sync(
+        college_id=_cid,
+        domains=("clubs", "responsibilities", "forums", "events", "notifications"),
+        user_ids=(member_user_id, _uid),
+        club_id=_club_id,
+    )
     return {"removed": True}
 
 
@@ -1369,38 +2308,70 @@ def provision_club_community_forums(
         name="Club Organizing", description="All accepted organizing teams and student coordinators.",
         visibility="private_hidden", creator_id=user.id,
     )
-    f_gen = _ensure_club_forum(
-        db, club=club, forum_type="general",
-        name="General Club Forum", description="Open club announcements and community discussion.",
-        visibility="public", creator_id=user.id,
+    from app.core.database import temporary_system_rls_context
+
+    with temporary_system_rls_context(db):
+        f_gen = _ensure_club_forum(
+            db, club=club, forum_type="general",
+            name="Open Club Forum", description="Open club announcements and student community discussion.",
+            visibility="public", creator_id=user.id,
+        )
+    f_mem = _ensure_club_forum(
+        db, club=club, forum_type="club_members",
+        name="Club Members Forum", description="Private forum for active official club members.",
+        visibility="private_hidden", creator_id=user.id,
     )
 
     roles = db.query(ClubRole).filter(ClubRole.club_id == club.id, ClubRole.removed_at.is_(None)).all()
     for r in roles:
         if r.role == "faculty_coordinator":
             _ensure_forum_member(db, f_fac, r.user_id, role="admin")
-        elif r.role == "student_coordinator":
+        elif r.role == "faculty_advisor":
+            _ensure_forum_member(db, f_fac, r.user_id, role="member")
+        elif r.role == "club_head":
+            _ensure_forum_member(db, f_fac, r.user_id, role="member")
             _ensure_forum_member(db, f_stu, r.user_id, role="admin")
             _ensure_forum_member(db, f_org, r.user_id, role="admin")
+            _ensure_forum_member(db, f_mem, r.user_id, role="admin")
             _ensure_forum_member(db, f_gen, r.user_id, role="admin")
-        elif r.role == "member":
+        elif r.role in ("senior_core", "junior_core", "custom", "member"):
+            _ensure_forum_member(db, f_mem, r.user_id, role="member")
             _ensure_forum_member(db, f_gen, r.user_id, role="member")
 
+    _cid, _club_id = club.college_id, club.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("forums", "clubs"), club_id=_club_id)
     return {
         "forums": [
             {"id": str(f.id), "name": f.name, "forum_type": f.forum_type, "visibility": f.visibility}
-            for f in (f_fac, f_stu, f_org, f_gen)
+            for f in (f_fac, f_stu, f_org, f_mem, f_gen)
         ]
     }
 
 
 @router.get("/forums/college-faculty")
 def get_or_create_college_faculty_forum(
-    user: User = Depends(require_faculty_mgmt),
+    user: User = Depends(require_faculty_or_admin),
     db: Session = Depends(get_db),
 ):
+    """Administrator Coordination Forum: College Administrators + active Faculty Coordinators only."""
     assert user.college_id is not None
+    has_coord_appt = (
+        db.query(ClubRole.id)
+        .filter(
+            ClubRole.college_id == user.college_id,
+            ClubRole.user_id == user.id,
+            ClubRole.role == "faculty_coordinator",
+            ClubRole.removed_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+    if user.role != "college_admin" and not has_coord_appt:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only college administrators and active faculty coordinators may access the Administrator Coordination Forum.",
+        )
     f = (
         db.query(Forum)
         .filter(
@@ -1414,8 +2385,8 @@ def get_or_create_college_faculty_forum(
         f = Forum(
             college_id=user.college_id,
             club_id=None,
-            name="Faculty Common Room",
-            description="College-wide discussion forum for verified faculty and management.",
+            name="Administrator Coordination Forum",
+            description="Private coordination space for College Administrators and active Faculty Coordinators.",
             visibility="private_hidden",
             posting_policy="everyone",
             forum_type="college_faculty",
@@ -1423,7 +2394,32 @@ def get_or_create_college_faculty_forum(
         )
         db.add(f)
         db.flush()
-    _ensure_forum_member(db, f, user.id, role="member")
+    # Keep membership synced to active college_admin + active faculty_coordinator users only.
+    admin_ids = {
+        uid
+        for (uid,) in db.query(User.id)
+        .filter(User.college_id == user.college_id, User.role == "college_admin", User.status == "active")
+        .all()
+    }
+    coord_ids = {
+        uid
+        for (uid,) in db.query(ClubRole.user_id)
+        .filter(
+            ClubRole.college_id == user.college_id,
+            ClubRole.role == "faculty_coordinator",
+            ClubRole.removed_at.is_(None),
+        )
+        .all()
+    }
+    allowed_ids = admin_ids | coord_ids
+    for uid in allowed_ids:
+        _ensure_forum_member(db, f, uid, role="admin" if uid in admin_ids else "member")
+    # Immediately remove anyone no longer eligible (e.g., revoked coordinator or demoted admin)
+    db.query(ForumMember).filter(
+        ForumMember.college_id == user.college_id,
+        ForumMember.forum_id == f.id,
+        ~ForumMember.user_id.in_(list(allowed_ids) if allowed_ids else [user.id]),
+    ).delete(synchronize_session=False)
     out = {"id": str(f.id), "name": f.name, "description": f.description, "forum_type": f.forum_type}
     db.commit()
     return out

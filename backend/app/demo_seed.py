@@ -60,7 +60,6 @@ from app.models.stage3 import (
 )
 from app.models.stage4 import (
     ChatMessage,
-    DmThread,
     ExtendedProfile,
     Fest,
     FestPass,
@@ -193,6 +192,7 @@ def _get_or_create_faculty(
     kind: str,
     department: str,
     designation: str,
+    role: str = "faculty",
 ) -> User:
     email_norm = email.strip().lower()
     f = db.query(User).filter(User.email == email_norm).first()
@@ -212,7 +212,7 @@ def _get_or_create_faculty(
         college_id=college.id,
         email=email_norm,
         password_hash=password_hash,
-        role="faculty_mgmt",
+        role=role,
         status="active",
         name=name,
         email_verified_at=datetime.now(UTC),
@@ -300,6 +300,7 @@ def seed_accounts(db: Session, stats: dict[str, dict[str, int]]) -> dict:
         db, stats, college=snuc, email="kavya.fac@snuchennai.edu.in", name="Kavya Raman",
         password_hash=demo_pwd, title="Dr.", employee_id="EMP-CSE-108", kind="faculty",
         department="Computer Science & Engineering", designation="Associate Professor",
+        role="college_admin",
     )
     users["fac_advisor"] = _get_or_create_faculty(
         db, stats, college=snuc, email="demo.advisor@snuchennai.edu.in", name="[DEMO] Dr. Vikram Nair",
@@ -445,13 +446,13 @@ def seed_clubs(db: Session, ctx: dict, stats: dict[str, dict[str, int]]) -> dict
             _bump(stats, "clubs", False)
         clubs[slug] = c
 
-        # Faculty coordinator, advisor, student coordinator & demo members
+        # Faculty coordinator, advisor, club head & demo members
         _ensure_club_role(db, stats, club=c, user=u["fac_coord"], role="faculty_coordinator", appointer=u["fac_coord"])
-        _ensure_club_role(db, stats, club=c, user=u["fac_advisor"], role="advisor", appointer=u["fac_coord"])
+        _ensure_club_role(db, stats, club=c, user=u["fac_advisor"], role="faculty_advisor", appointer=u["fac_coord"])
         if slug in ("demo-robotics-ai", "demo-coding-club", "demo-cultural-society"):
             _ensure_club_role(
-                db, stats, club=c, user=u["stu_coord"], role="student_coordinator",
-                appointer=u["fac_coord"], custom_title="Student Lead",
+                db, stats, club=c, user=u["stu_coord"], role="club_head",
+                appointer=u["fac_coord"], custom_title="Club Head",
             )
 
     # Memberships & follows for demo students
@@ -567,17 +568,18 @@ def seed_forums(db: Session, ctx: dict, clubs: dict[str, Club], stats: dict[str,
             db.add(ForumMember(college_id=snuc.id, forum_id=f.id, user_id=u["stu_main"].id, role="member"))
             _bump(stats, "forum_members", True)
 
-    # Invites: active, expired, revoked
+    # Invites: recipient-specific pending, expired, revoked
     inv_specs = [
-        ("Core Team War Room", "DEMO-ACTIVE-INV1", now + timedelta(days=7), False),
-        ("Core Team War Room", "DEMO-EXPIRED-INV", now - timedelta(days=2), False),
-        ("Faculty & Lead Briefings", "DEMO-REVOKED-INV", now + timedelta(days=7), True),
+        ("Core Team War Room", "DEMO-ACTIVE-INV1", now + timedelta(days=7), False, "pending", u["stu_2"].id),
+        ("Core Team War Room", "DEMO-EXPIRED-INV", now - timedelta(days=2), False, "pending", u["stu_3"].id),
+        ("Faculty & Lead Briefings", "DEMO-REVOKED-INV", now + timedelta(days=7), True, "revoked", u["stu_2"].id),
     ]
-    for fname, code, exp, rev in inv_specs:
+    for fname, code, exp, rev, st, target_id in inv_specs:
         if db.query(ForumInvite).filter(ForumInvite.code == code).first() is None:
             db.add(
                 ForumInvite(
                     college_id=snuc.id, forum_id=forums[fname].id, code=code,
+                    target_user_id=target_id, status=st,
                     expires_at=exp, is_revoked=rev, created_by_user_id=u["fac_coord"].id,
                 )
             )
@@ -605,21 +607,7 @@ def seed_forums(db: Session, ctx: dict, clubs: dict[str, Club], stats: dict[str,
         if cid == "demo-msg-r3":
             reported_msg = existing
 
-    # DM Thread (Arjun <-> Diya)
-    low, high = sorted([u["stu_main"].id, u["stu_coord"].id])
-    thread = db.query(DmThread).filter(DmThread.college_id == snuc.id, DmThread.user_low_id == low, DmThread.user_high_id == high).first()
-    if thread is None:
-        thread = DmThread(college_id=snuc.id, user_low_id=low, user_high_id=high)
-        db.add(thread)
-        db.flush()
-        _bump(stats, "dm_threads", True)
-    for ukey, cid, body in [
-        ("stu_coord", "demo-dm-1", "Hey Arjun! Are you joining the AI Sprint team this weekend?"),
-        ("stu_main", "demo-dm-2", "Yes! Happy to handle embedded sensors and live demo integration."),
-    ]:
-        if db.query(ChatMessage).filter(ChatMessage.sender_user_id == u[ukey].id, ChatMessage.client_msg_id == cid).first() is None:
-            db.add(ChatMessage(college_id=snuc.id, dm_thread_id=thread.id, sender_user_id=u[ukey].id, client_msg_id=cid, body=body))
-            _bump(stats, "chat_messages", True)
+    # 1:1 Direct Messaging was removed in Phase 2 (group forums + blocking preserved).
 
     # Blocked user example (Priya blocked Ananya — separate from Arjun so Arjun sees everything)
     if db.query(UserBlock).filter(UserBlock.blocker_user_id == u["stu_2"].id, UserBlock.blocked_user_id == u["stu_4"].id).first() is None:

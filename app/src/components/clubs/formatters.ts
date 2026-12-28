@@ -20,10 +20,16 @@ export function formatRoleLabel(role: ClubRoleName): string {
   switch (role) {
     case 'faculty_coordinator':
       return 'Faculty Coordinator';
-    case 'advisor':
-      return 'Advisor (Read-Only)';
-    case 'student_coordinator':
-      return 'Student Coordinator';
+    case 'faculty_advisor':
+      return 'Faculty Advisor';
+    case 'club_head':
+      return 'Club Head';
+    case 'senior_core':
+      return 'Senior Core';
+    case 'junior_core':
+      return 'Junior Core';
+    case 'custom':
+      return 'Custom Role';
     case 'member':
       return 'Member';
     default:

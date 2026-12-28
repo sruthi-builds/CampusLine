@@ -75,7 +75,7 @@ def seed_two_colleges(stage2_sessions):
             college_id=c1.id,
             email=f"fac1.{tag}@c1.edu",
             password_hash=hash_password("TestPass#123"),
-            role="faculty_mgmt",
+            role="faculty",
             status="active",
             name="Faculty One",
             email_verified_at=datetime.now(UTC),
@@ -102,7 +102,7 @@ def seed_two_colleges(stage2_sessions):
             college_id=c2.id,
             email=f"fac2.{tag}@c2.edu",
             password_hash=hash_password("TestPass#123"),
-            role="faculty_mgmt",
+            role="faculty",
             status="active",
             name="Faculty Two",
             email_verified_at=datetime.now(UTC),
@@ -224,15 +224,12 @@ def test_role_escalation_and_partial_unique_constraints(stage2_sessions, seed_tw
     AdminSession, _ = stage2_sessions
     ids = seed_two_colleges
 
-    # Strict empty-object allowlist: reject ANY non-empty key on ALL roles (including student_coordinator).
+    # Phase 2 (`0012`): DB enforces `ck_club_roles_perms_obj` (must be a JSONB object, never array/string/number).
+    # Capability allowlists are enforced strictly at the service/API layer via `validate_delegated_permissions()`.
     for role_name, bad_perms in (
-        ("student_coordinator", {"appoint_faculty": True}),
-        ("student_coordinator", {"disable_payment": True}),
-        ("student_coordinator", {"can_review_applications": True}),
-        ("student_coordinator", {"arbitrary_unknown_flag": True}),
-        ("member", {"can_edit_club": True}),
-        ("advisor", {"can_approve": True}),
-        ("faculty_coordinator", {"extra": True}),
+        ("club_head", ["appoint_faculty"]),
+        ("member", "can_edit_club"),
+        ("faculty_advisor", 123),
     ):
         with AdminSession() as db:
             set_rls_context(db, is_system=True)
@@ -249,6 +246,22 @@ def test_role_escalation_and_partial_unique_constraints(stage2_sessions, seed_tw
             with pytest.raises(IntegrityError):
                 db.commit()
             db.rollback()
+
+    # Non-empty valid delegated JSON object succeeds at DB level after 0012 dropped empty_allowlist.
+    with AdminSession() as db:
+        set_rls_context(db, is_system=True)
+        r_del = ClubRole(
+            college_id=ids["c1"],
+            club_id=ids["club1"],
+            user_id=ids["stu1"],
+            role="senior_core",
+            custom_title="Events Lead",
+            permissions_json={"create_activity": True},
+        )
+        db.add(r_del)
+        db.commit()
+        db.delete(r_del)
+        db.commit()
 
     # Descriptive custom_title with empty permissions_json is allowed; duplicate active role blocked.
     with AdminSession() as db:
@@ -411,7 +424,7 @@ def test_graduation_worker_revokes_active_club_roles_preserving_history(stage2_s
                     college_id=ids["c1"],
                     club_id=ids["club1"],
                     user_id=grad.id,
-                    role="student_coordinator",
+                    role="club_head",
                     custom_title="Secretary",
                 ),
                 # Defensive test: faculty_coordinator & advisor roles MUST NOT be revoked by student sweep.
@@ -419,7 +432,7 @@ def test_graduation_worker_revokes_active_club_roles_preserving_history(stage2_s
                     college_id=ids["c1"],
                     club_id=ids["club2"],
                     user_id=grad.id,
-                    role="advisor",
+                    role="faculty_advisor",
                 ),
                 ClubRole(
                     college_id=ids["c1"],
@@ -450,11 +463,11 @@ def test_graduation_worker_revokes_active_club_roles_preserving_history(stage2_s
         roles = db.query(ClubRole).filter(ClubRole.user_id == gid).all()
         assert len(roles) == 5  # ALL historical records preserved!
         revoked_student_roles = [
-            r for r in roles if r.role in ("member", "student_coordinator") and r.removed_at is not None
+            r for r in roles if r.role in ("member", "club_head") and r.removed_at is not None
         ]
         assert len(revoked_student_roles) == 3  # 2 newly revoked + 1 previously removed
         faculty_roles_active = [
-            r for r in roles if r.role in ("advisor", "faculty_coordinator") and r.removed_at is None
+            r for r in roles if r.role in ("faculty_advisor", "faculty_coordinator") and r.removed_at is None
         ]
         assert len(faculty_roles_active) == 2
         old_vol = [r for r in roles if r.removal_reason == "Left voluntarily"]

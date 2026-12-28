@@ -814,7 +814,7 @@ def join_open_club(
                 ClubRole.college_id == club.college_id,
                 ClubRole.club_id == club.id,
                 ClubRole.user_id == user.id,
-                ClubRole.role.in_(("member", "student_coordinator")),
+                ClubRole.role.in_(("member", "club_head", "senior_core", "junior_core", "custom")),
                 ClubRole.removed_at.is_(None),
             )
             .with_for_update()
@@ -933,7 +933,7 @@ def submit_club_application(
                 ClubRole.college_id == club.college_id,
                 ClubRole.club_id == club.id,
                 ClubRole.user_id == user.id,
-                ClubRole.role.in_(("member", "student_coordinator")),
+                ClubRole.role.in_(("member", "club_head", "senior_core", "junior_core", "custom")),
                 ClubRole.removed_at.is_(None),
             )
             .first()

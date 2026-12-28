@@ -73,10 +73,10 @@ def reassign_club_coordinator(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Replacement faculty user not found in this club's college.",
                 )
-            if new_fac.role != "faculty_mgmt" or new_fac.status != "active":
+            if new_fac.role not in ("faculty", "college_admin") or new_fac.status != "active":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Replacement coordinator must be an active faculty/management user.",
+                    detail="Replacement coordinator must be an active faculty or college administrator user.",
                 )
 
             existing_roles = (

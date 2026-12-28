@@ -11,9 +11,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_session_id, get_current_user
+from app.api.deps import get_college_gate_error, get_current_session_id, get_current_user
 from app.api.serializers import serialize_user
 from app.core.config import get_settings
 from app.core.database import get_db, set_rls_context
@@ -89,8 +90,8 @@ def _lookup_approved_domain(db: Session, email: str) -> CollegeDomain:
 def _check_domain_role_allowed(domain_row: CollegeDomain, role_intent: str) -> None:
     allowed = getattr(domain_row, "allowed_role", "both") or "both"
     if allowed != "both" and allowed != role_intent:
-        role_label = "student" if role_intent == "student" else "faculty/management"
-        allowed_label = "student" if allowed == "student" else "faculty/management"
+        role_label = "student" if role_intent == "student" else "faculty"
+        allowed_label = "student" if allowed == "student" else allowed
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Email domain '@{domain_row.domain}' is restricted to {allowed_label} accounts and cannot be used for {role_label} registration.",
@@ -150,6 +151,115 @@ def _build_action_urls(path: str, raw_token: str) -> tuple[str, str | None]:
     return f"{base}/{path.lstrip('/')}?token={raw_token}", deep_link
 
 
+def _build_verification_email_html(
+    *,
+    heading: str,
+    intro: str,
+    button_label: str,
+    primary_url: str,
+    deep_link: str | None,
+    raw_token: str,
+    ttl_minutes: int,
+) -> str:
+    import html
+
+    esc_heading = html.escape(heading)
+    esc_intro = html.escape(intro)
+    esc_label = html.escape(button_label)
+    esc_url = html.escape(primary_url, quote=True)
+    esc_token = html.escape(raw_token)
+    deep_block = ""
+    if deep_link and deep_link != primary_url:
+        esc_deep = html.escape(deep_link, quote=True)
+        deep_block = (
+            f'<p style="margin:12px 0;font-size:13px;color:#475569;">'
+            f'Mobile app link: <a href="{esc_deep}" style="color:#b45309;">{esc_deep}</a></p>'
+        )
+    return f"""<!DOCTYPE html>
+<html>
+  <body style="font-family:Arial,sans-serif;background:#f8fafc;padding:24px;color:#0f172a;">
+    <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+      <h2 style="margin:0 0 10px 0;color:#1e1b4b;">{esc_heading}</h2>
+      <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#334155;">{esc_intro}</p>
+      <p style="margin:18px 0;">
+        <a href="{esc_url}" style="display:inline-block;background:#f59e0b;color:#1a1329;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:8px;">{esc_label}</a>
+      </p>
+      {deep_block}
+      <p style="margin:18px 0 6px 0;font-size:13px;color:#334155;">
+        If Gmail does not open the app directly, copy this single-use verification token into the
+        <strong>Verify Email</strong> screen in CampusLine:
+      </p>
+      <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:12px;font-family:monospace;font-size:13px;word-break:break-all;color:#0f172a;">
+        <code>{esc_token}</code>
+      </div>
+      <p style="margin:14px 0 0 0;font-size:12px;color:#64748b;">
+        This link and token expire in {ttl_minutes} minutes and can only be used once.
+        If you did not request this, you can safely ignore this email.
+      </p>
+    </div>
+  </body>
+</html>"""
+
+
+def _deliver_verification_email(
+    db: Session,
+    *,
+    ev_id: UUID,
+    normalized_email: str,
+    raw_token: str,
+    ttl_minutes: int,
+) -> tuple[str, str | None]:
+    verify_url, deep_link = _build_action_urls("verify-email", raw_token)
+    body_lines = [
+        "Welcome to CampusLine!",
+        "",
+        f"Open this single-use link to create your account (expires in {ttl_minutes} minutes):",
+        verify_url,
+    ]
+    if deep_link and deep_link != verify_url:
+        body_lines.extend(["", f"Or open directly in the CampusLine mobile app:\n{deep_link}"])
+    body_lines.extend([
+        "",
+        "If the link does not open on your phone, paste this verification token in the Verify Email screen:",
+        raw_token,
+        "",
+        "If you did not request this, you can safely ignore this message.",
+    ])
+    body_html = _build_verification_email_html(
+        heading="Verify your CampusLine email",
+        intro=f"Confirm your college inbox to continue setting up your CampusLine account (expires in {ttl_minutes} minutes).",
+        button_label="Verify College Email",
+        primary_url=verify_url,
+        deep_link=deep_link,
+        raw_token=raw_token,
+        ttl_minutes=ttl_minutes,
+    )
+    try:
+        send_email(
+            to_email=normalized_email,
+            subject="Verify your CampusLine college email",
+            body_text="\n".join(body_lines),
+            body_html=body_html,
+            action_url=verify_url,
+        )
+    except (OSError, smtplib.SMTPException, RuntimeError) as exc:
+        logger.warning("Verification email delivery failed (%s)", type(exc).__name__)
+        # Invalidate the unemailed verification row so retries stay clean.
+        try:
+            set_rls_context(db, is_system=True)
+            db.query(EmailVerification).filter(EmailVerification.id == ev_id).update(
+                {"consumed_at": datetime.now(UTC)}
+            )
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not send verification email right now. Please try again in a moment.",
+        )
+    return verify_url, deep_link
+
+
 def _create_pending_verification(
     db: Session,
     *,
@@ -201,7 +311,7 @@ def _create_pending_verification(
                     raise HTTPException(status_code=422, detail=f"Graduation year must be >= {policy.eligible_grad_year_min}.")
                 if policy.eligible_grad_year_max is not None and gy > policy.eligible_grad_year_max:
                     raise HTTPException(status_code=422, detail=f"Graduation year must be <= {policy.eligible_grad_year_max}.")
-        elif role_intent == "faculty_mgmt":
+        elif role_intent == "faculty":
             emp_id = str(payload.get("employee_id") or "").strip()
             if policy.faculty_id_prefix and not emp_id.startswith(policy.faculty_id_prefix):
                 raise HTTPException(
@@ -236,37 +346,24 @@ def _create_pending_verification(
         expires_at=now + timedelta(minutes=settings.email_verify_ttl_minutes),
     )
     db.add(ev)
+    db.flush()
+    ev_id = ev.id
     write_audit(
         db,
         action="registration.verification_requested",
         entity_type="email_verification",
-        entity_id=ev.id,
+        entity_id=ev_id,
         college_id=domain_row.college_id,
         metadata={"role_intent": role_intent, "email_domain": domain_row.domain},
     )
     db.commit()
 
-    verify_url, deep_link = _build_action_urls("verify-email", raw_token)
-    body_lines = [
-        "Welcome to CampusLine!",
-        "",
-        f"Open this single-use link to create your account (expires in {settings.email_verify_ttl_minutes} minutes):",
-        verify_url,
-    ]
-    if deep_link and deep_link != verify_url:
-        body_lines.extend(["", f"Or open directly in the CampusLine mobile app:\n{deep_link}"])
-    body_lines.extend([
-        "",
-        "If the link does not open on your phone, paste this verification token in the Verify Email screen:",
-        raw_token,
-        "",
-        "If you did not request this, you can safely ignore this message.",
-    ])
-    send_email(
-        to_email=normalized_email,
-        subject="Verify your CampusLine college email",
-        body_text="\n".join(body_lines),
-        action_url=verify_url,
+    verify_url, _deep_link = _deliver_verification_email(
+        db,
+        ev_id=ev_id,
+        normalized_email=normalized_email,
+        raw_token=raw_token,
+        ttl_minutes=settings.email_verify_ttl_minutes,
     )
 
     resp = {
@@ -328,7 +425,7 @@ def register_faculty(request: Request, body: FacultyRegisterRequest, db: Session
         "name": body.name.strip(),
         "email": body.email.strip().lower(),
         "password_hash": hash_password(body.password),
-        "role": "faculty_mgmt",
+        "role": "faculty",
         "title": body.title,
         "employee_id": body.employee_id.strip(),
         "kind": body.kind,
@@ -341,9 +438,83 @@ def register_faculty(request: Request, body: FacultyRegisterRequest, db: Session
     return _create_pending_verification(
         db,
         email=body.email,
-        role_intent="faculty_mgmt",
+        role_intent="faculty",
         payload=payload,
     )
+
+
+@router.post("/resend-verification")
+def resend_verification_email(request: Request, body: PasswordResetRequest, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "auth:register", max_requests=10)
+    settings = get_settings()
+    normalized_email = body.email.strip().lower()
+    domain_row = _lookup_approved_domain(db, normalized_email)
+    set_rls_context(db, is_system=True)
+
+    existing_user = db.query(User).filter(User.email == normalized_email).first()
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This college email is already verified. Please log in instead.",
+        )
+
+    latest = (
+        db.query(EmailVerification)
+        .filter(
+            EmailVerification.email == normalized_email,
+            EmailVerification.college_id == domain_row.college_id,
+        )
+        .order_by(EmailVerification.created_at.desc())
+        .first()
+    )
+    if latest is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No pending registration found for this email. Please complete registration first.",
+        )
+    _check_domain_role_allowed(domain_row, latest.role_intent)
+
+    now = datetime.now(UTC)
+    db.query(EmailVerification).filter(
+        EmailVerification.email == normalized_email,
+        EmailVerification.consumed_at.is_(None),
+    ).update({"consumed_at": now})
+
+    raw_token = generate_opaque_token(32)
+    ev = EmailVerification(
+        college_id=latest.college_id,
+        email=normalized_email,
+        role_intent=latest.role_intent,
+        payload_ciphertext=latest.payload_ciphertext,
+        payload_nonce=latest.payload_nonce,
+        token_hash=hash_token(raw_token),
+        expires_at=now + timedelta(minutes=settings.email_verify_ttl_minutes),
+    )
+    db.add(ev)
+    db.flush()
+    ev_id = ev.id
+    write_audit(
+        db,
+        action="registration.verification_resent",
+        entity_type="email_verification",
+        entity_id=ev_id,
+        college_id=latest.college_id,
+        metadata={"role_intent": latest.role_intent, "email_domain": domain_row.domain},
+    )
+    db.commit()
+
+    verify_url, _deep_link = _deliver_verification_email(
+        db,
+        ev_id=ev_id,
+        normalized_email=normalized_email,
+        raw_token=raw_token,
+        ttl_minutes=settings.email_verify_ttl_minutes,
+    )
+    return {
+        "message": "A new verification link and token have been sent to your college email.",
+        "expires_in_minutes": settings.email_verify_ttl_minutes,
+        "uses_deep_link": verify_url.startswith("campusline://"),
+    }
 
 
 @router.post("/verify-email", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -358,16 +529,67 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
     )
     now = datetime.now(UTC)
     if ev is None:
-        raise HTTPException(status_code=400, detail="Invalid verification link")
+        raise HTTPException(status_code=400, detail="Invalid verification token. Check that you pasted the complete token.")
     if ev.consumed_at is not None:
-        raise HTTPException(status_code=400, detail="Verification link has already been used")
+        if db.query(User.id).filter(User.email == ev.email).first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This college email is already verified. Please log in to continue.",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail="This verification link has already been used or replaced by a newer link. Request a fresh link if needed.",
+        )
     if _as_utc(ev.expires_at) <= now:
-        raise HTTPException(status_code=400, detail="Verification link has expired")
+        raise HTTPException(
+            status_code=400,
+            detail="Verification link has expired. Use Resend Verification Link to receive a fresh token.",
+        )
 
     if db.query(User).filter(User.email == ev.email).first() is not None:
         ev.consumed_at = now
         db.commit()
-        raise HTTPException(status_code=409, detail="Account already exists for this email")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This college email is already verified. Please log in to continue.",
+        )
+
+    # Re-verify email domain status and role eligibility at verification time.
+    # Inactive or disallowed domains MUST be rejected.
+    # For an active domain whose college is not yet verified (or is suspended),
+    # we preserve the user's verified email status and submitted profile without activating.
+    college = db.query(College).filter(College.id == ev.college_id).first()
+    if college is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="College record not found. Contact CampusLine support.",
+        )
+    normalized_ev_email = ev.email.strip().lower()
+    if "@" not in normalized_ev_email:
+        raise HTTPException(status_code=400, detail="Invalid email address")
+    ev_domain = normalized_ev_email.split("@", 1)[1]
+    domain_row = (
+        db.query(CollegeDomain)
+        .filter(
+            CollegeDomain.domain == ev_domain,
+            CollegeDomain.is_active.is_(True),
+        )
+        .first()
+    )
+    if domain_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Email domain '@{ev_domain}' is not approved or is inactive for CampusLine. "
+                "Use an active official college email."
+            ),
+        )
+    if domain_row.college_id != ev.college_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email domain no longer matches the registering college.",
+        )
+    _check_domain_role_allowed(domain_row, ev.role_intent)
 
     aad = f"{ev.college_id}:{ev.email}:{ev.role_intent}".encode()
     raw_json = decrypt_bytes(
@@ -378,8 +600,8 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
     )
     data = json.loads(raw_json.decode("utf-8"))
 
-    # Explicitly forbid founder creation through email verification even if tampered.
-    if data.get("role") not in ("student", "faculty_mgmt"):
+    # Explicitly forbid founder or college_admin creation through public email verification.
+    if data.get("role") not in ("student", "faculty"):
         raise HTTPException(status_code=400, detail="Invalid registration role")
 
     # Enforce unique reg_number / employee_id per college before creating user.
@@ -418,12 +640,18 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
         .first()
     )
     require_id = True if policy is None else bool(policy.require_id_verification_self_reg)
+    # If the college is not verified yet or verification is suspended, preserve verified email
+    # status and submitted profile WITHOUT activating the account or routing to founder review.
+    if not college.is_active or college.verification_suspended:
+        initial_status = "pending_id"
+    else:
+        initial_status = "pending_id" if require_id else "active"
     user = User(
         college_id=ev.college_id,
         email=ev.email,
         password_hash=data["password_hash"],
         role=data["role"],
-        status="pending_id" if require_id else "active",
+        status=initial_status,
         name=data["name"],
         email_verified_at=now,
     )
@@ -493,6 +721,10 @@ def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
             detail=f"Account is {user.status}. Reason: {user.disabled_reason or 'Contact support.'}",
         )
 
+    college_err = get_college_gate_error(db, user)
+    if college_err is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=college_err)
+
     tokens = _issue_session_tokens(db, user=user, device_label=body.device_label)
     write_audit(
         db,
@@ -525,6 +757,10 @@ def refresh_session(body: RefreshRequest, db: Session = Depends(get_db)):
         session_row.revoked_at = now
         db.commit()
         raise HTTPException(status_code=403, detail="Account unavailable")
+
+    college_err = get_college_gate_error(db, user)
+    if college_err is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=college_err)
 
     # Rotate refresh token (old refresh token stops working immediately).
     settings = get_settings()
@@ -621,16 +857,26 @@ def request_password_reset(request: Request, body: PasswordResetRequest, db: Ses
             body_lines.extend(["", f"Or open directly in the CampusLine mobile app:\n{deep_link}"])
         body_lines.extend([
             "",
-            "If the link does not open on your phone, paste this reset token in the Reset Password screen:",
+            "If the link does not open automatically, paste this reset token in the Reset Password screen:",
             raw_token,
             "",
             "If you did not request a password reset, you can safely ignore this email.",
         ])
+        body_html = _build_verification_email_html(
+            heading="Reset your CampusLine password",
+            intro="We received a request to reset the password for your CampusLine account. Click the button below to choose a new password.",
+            button_label="Reset Password",
+            primary_url=reset_url,
+            deep_link=deep_link,
+            raw_token=raw_token,
+            ttl_minutes=settings.password_reset_ttl_minutes,
+        )
         try:
             send_email(
                 to_email=user.email,
                 subject="Reset your CampusLine password",
                 body_text="\n".join(body_lines),
+                body_html=body_html,
                 action_url=reset_url,
             )
         except (OSError, smtplib.SMTPException, RuntimeError) as exc:
@@ -651,8 +897,21 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
         .with_for_update()
         .first()
     )
-    if row is None or row.consumed_at is not None or _as_utc(row.expires_at) <= now:
-        raise HTTPException(status_code=400, detail="Invalid or expired password reset link")
+    if row is None:
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset link is invalid. Please request a new reset email.",
+        )
+    if row.consumed_at is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset link has already been used. Please request a new reset email.",
+        )
+    if _as_utc(row.expires_at) <= now:
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset link has expired. Please request a new reset email.",
+        )
 
     user = db.query(User).filter(User.id == row.user_id).first()
     if user is None or user.status in ("disabled", "graduated"):

@@ -342,7 +342,7 @@ export default function ClubDetailScreen() {
             variant="secondary"
             onPress={() => router.push('/(student)/my-memberships')}
           />
-          {club.my_roles.includes('student_coordinator') ? (
+          {club.my_roles.includes('club_head') ? (
             <DestButton
               theme="clubs"
               title="Open Coordinator Desk"

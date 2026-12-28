@@ -9,7 +9,7 @@ import {
   DestPanel,
   DestinationScreen,
 } from '@/components/world/DestinationScreen';
-import { useAuth, UserProfile } from '@/context/AuthContext';
+import { nextAuthenticatedRoute, useAuth, UserProfile } from '@/context/AuthContext';
 
 interface TokenResp {
   access_token: string;
@@ -54,13 +54,7 @@ export default function ActivateAccountScreen() {
         body: JSON.stringify({ token: trimmed, password }),
       });
       await setSession(data);
-      if (data.user.status === 'active') {
-        router.replace('/home');
-      } else if (data.user.status === 'pending_id' || data.user.status === 'retake') {
-        router.replace('/id-check');
-      } else {
-        router.replace('/status');
-      }
+      router.replace(nextAuthenticatedRoute(data.user));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid or expired activation link.');
     } finally {

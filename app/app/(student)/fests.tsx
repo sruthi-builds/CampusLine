@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { RazorpayCheckout, type CheckoutOrder } from '@/components/payments/RazorpayCheckout';
 import {
@@ -32,6 +33,7 @@ interface FestItem {
   description: string;
   start_at: string;
   end_at: string;
+  reg_close_at?: string | null;
   od_per_day: boolean;
   passes: FestPass[];
   sub_events: { id: string; title: string; tier: string; start_at: string; end_at: string }[];
@@ -65,8 +67,15 @@ export default function FestsScreen() {
   const [festName, setFestName] = useState('');
   const [festDesc, setFestDesc] = useState('');
   const [festIsPaid, setFestIsPaid] = useState(false);
-  const [festPassPrice, setFestPassPrice] = useState('0');
-  const [festPassCap, setFestPassCap] = useState('300');
+  const [festPassPrice, setFestPassPrice] = useState('');
+  const [festPassCap, setFestPassCap] = useState('');
+  const [festStartDate, setFestStartDate] = useState('');
+  const [festStartTime, setFestStartTime] = useState('');
+  const [festEndDate, setFestEndDate] = useState('');
+  const [festEndTime, setFestEndTime] = useState('');
+  const [festRegDate, setFestRegDate] = useState('');
+  const [festRegTime, setFestRegTime] = useState('');
+  const [festConflicts, setFestConflicts] = useState<{ id: string; kind: string; title: string }[]>([]);
   const [linkEventId, setLinkEventId] = useState('');
   const [analyticsByFest, setAnalyticsByFest] = useState<
     Record<
@@ -75,17 +84,13 @@ export default function FestsScreen() {
         total_registrations: number;
         confirmed_passes: number;
         pending_payments: number;
-        successful_payments: number;
-        amount_received_paise: number;
         refunded_count: number;
-        refunded_amount_paise: number;
-        transactions: { purchase_id: string; payer_name: string; payer_email: string; status: string; amount_paise: number }[];
       }
     >
   >({});
 
   const isStudent = user?.role === 'student';
-  const isFaculty = user?.role === 'faculty_mgmt';
+  const isFaculty = user?.role === 'faculty' || user?.role === 'college_admin';
 
   const load = useCallback(async () => {
     if (!accessToken) return;
@@ -150,32 +155,86 @@ export default function FestsScreen() {
     }
   };
 
+  const parseLocalDT = (dateStr: string, timeStr: string): Date | null => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim()) || !/^\d{2}:\d{2}$/.test(timeStr.trim())) return null;
+    const [y, m, d] = dateStr.trim().split('-').map(Number);
+    const [hh, mm] = timeStr.trim().split(':').map(Number);
+    if (m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59) return null;
+    const dt = new Date(y, m - 1, d, hh, mm, 0, 0);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  };
+
+  const parseFestSchedule = (): { start: Date; end: Date; regClose: Date | null } | null => {
+    const start = parseLocalDT(festStartDate, festStartTime);
+    const end = parseLocalDT(festEndDate, festEndTime);
+    if (!start || !end) {
+      setError('Enter Start and End Date (YYYY-MM-DD) and Time (HH:MM).');
+      return null;
+    }
+    if (end <= start) {
+      setError('Fest end date/time must be later than start date/time.');
+      return null;
+    }
+    let regClose: Date | null = null;
+    if (festRegDate.trim() || festRegTime.trim()) {
+      regClose = parseLocalDT(festRegDate, festRegTime);
+      if (!regClose) {
+        setError('Enter both Registration Deadline Date (YYYY-MM-DD) and Time (HH:MM), or leave both empty.');
+        return null;
+      }
+      if (regClose > end) {
+        setError('Registration deadline cannot be after the fest ends.');
+        return null;
+      }
+    }
+    return { start, end, regClose };
+  };
+
   const createFest = async () => {
     if (!accessToken || !festName.trim() || busy) return;
+    const sched = parseFestSchedule();
+    if (!sched) return;
+    const parsedCap = parseInt(festPassCap.trim(), 10);
+    if (!Number.isFinite(parsedCap) || parsedCap < 1) {
+      setError('Enter Maximum Passes Available (minimum 1).');
+      return;
+    }
+    const parsedPrice = festIsPaid ? parseFloat(festPassPrice.trim()) : 0;
+    if (festIsPaid && (!Number.isFinite(parsedPrice) || parsedPrice < 1)) {
+      setError('Enter a valid Common Pass Price (minimum ₹1) for a paid fest.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const start = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-      const end = new Date(start.getTime() + 3 * 24 * 60 * 60 * 1000);
       await apiRequest('/fests', {
         method: 'POST',
         token: accessToken,
         body: JSON.stringify({
           name: festName.trim(),
           description: festDesc.trim(),
-          start_at: start.toISOString(),
-          end_at: end.toISOString(),
+          start_at: sched.start.toISOString(),
+          end_at: sched.end.toISOString(),
+          reg_close_at: sched.regClose ? sched.regClose.toISOString() : null,
           od_per_day: true,
           is_paid: festIsPaid,
-          pass_price_paise: festIsPaid ? Math.max(100, Math.round((parseFloat(festPassPrice) || 0) * 100)) : 0,
-          pass_capacity: Math.max(1, parseInt(festPassCap, 10) || 300),
+          pass_price_paise: festIsPaid ? Math.round(parsedPrice * 100) : 0,
+          pass_capacity: parsedCap,
           is_published: true,
         }),
       });
       setFestName('');
       setFestDesc('');
       setFestIsPaid(false);
-      setFestPassPrice('0');
+      setFestPassPrice('');
+      setFestPassCap('');
+      setFestStartDate('');
+      setFestStartTime('');
+      setFestEndDate('');
+      setFestEndTime('');
+      setFestRegDate('');
+      setFestRegTime('');
+      setFestConflicts([]);
       setFeedback('College fest published with single general admission pass!');
       await load();
     } catch (err) {
@@ -336,6 +395,103 @@ export default function FestsScreen() {
             placeholderTextColor={t.textMuted}
             style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
           />
+          <Text style={{ color: t.textMuted, fontSize: 12, fontWeight: '700' }}>
+            Fest Schedule ({user?.college?.timezone || 'Asia/Kolkata'})
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>Start Date (YYYY-MM-DD)</Text>
+              <TextInput
+                value={festStartDate}
+                onChangeText={setFestStartDate}
+                placeholder="2027-02-10"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>Start Time (24h HH:MM)</Text>
+              <TextInput
+                value={festStartTime}
+                onChangeText={setFestStartTime}
+                placeholder="09:00"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>End Date (YYYY-MM-DD)</Text>
+              <TextInput
+                value={festEndDate}
+                onChangeText={setFestEndDate}
+                placeholder="2027-02-12"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>End Time (24h HH:MM)</Text>
+              <TextInput
+                value={festEndTime}
+                onChangeText={setFestEndTime}
+                placeholder="18:00"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>Reg. Deadline Date (optional)</Text>
+              <TextInput
+                value={festRegDate}
+                onChangeText={setFestRegDate}
+                placeholder="2027-02-09"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>Deadline Time (HH:MM)</Text>
+              <TextInput
+                value={festRegTime}
+                onChangeText={setFestRegTime}
+                placeholder="23:59"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+            </View>
+          </View>
+          <DestButton
+            theme="fests"
+            title="Check Schedule Conflicts"
+            variant="secondary"
+            onPress={async () => {
+              if (!accessToken) return;
+              const sched = parseFestSchedule();
+              if (!sched) return;
+              setError(null);
+              try {
+                const res = await apiRequest<{ has_conflicts: boolean; conflicts: typeof festConflicts }>(
+                  `/fests/check-conflicts?start_at=${encodeURIComponent(sched.start.toISOString())}&end_at=${encodeURIComponent(sched.end.toISOString())}`,
+                  { token: accessToken }
+                );
+                setFestConflicts(res.conflicts || []);
+                setFeedback(res.has_conflicts ? `Found ${res.conflicts.length} overlapping item(s).` : 'No schedule conflicts detected.');
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Conflict check failed.');
+              }
+            }}
+          />
+          {festConflicts.length > 0 ? (
+            <DestBanner
+              theme="fests"
+              tone="warning"
+              text={`Overlaps: ${festConflicts.map((c) => `${c.kind === 'fest' ? 'Fest' : 'Event'}: ${c.title}`).join(' · ')}`}
+            />
+          ) : null}
           <View style={{ flexDirection: 'row', gap: 8 }}>
             {([false, true] as const).map((paid) => (
               <Pressable
@@ -358,23 +514,39 @@ export default function FestsScreen() {
             ))}
           </View>
           {festIsPaid ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: t.textMuted, fontSize: 12, fontWeight: '700' }}>
+                Common Pass Price (₹ INR)
+              </Text>
+              <TextInput
+                value={festPassPrice}
+                onChangeText={setFestPassPrice}
+                placeholder="e.g., 499"
+                keyboardType="decimal-pad"
+                placeholderTextColor={t.textMuted}
+                style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+              />
+              <Text style={{ color: t.textMuted, fontSize: 11 }}>
+                One-time fee per student pass in rupees (₹). Choose FREE above for ₹0.
+              </Text>
+            </View>
+          ) : null}
+          <View style={{ gap: 4 }}>
+            <Text style={{ color: t.textMuted, fontSize: 12, fontWeight: '700' }}>
+              Maximum Passes Available (Seats)
+            </Text>
             <TextInput
-              value={festPassPrice}
-              onChangeText={setFestPassPrice}
-              placeholder="Pass price (INR)"
-              keyboardType="decimal-pad"
+              value={festPassCap}
+              onChangeText={setFestPassCap}
+              placeholder="e.g., 300"
+              keyboardType="number-pad"
               placeholderTextColor={t.textMuted}
               style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
             />
-          ) : null}
-          <TextInput
-            value={festPassCap}
-            onChangeText={setFestPassCap}
-            placeholder="Admission pass capacity"
-            keyboardType="number-pad"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
+            <Text style={{ color: t.textMuted, fontSize: 11 }}>
+              Total admission passes that can be issued for this fest.
+            </Text>
+          </View>
           <DestButton theme="fests" title="Publish Fest" loading={busy} onPress={() => void createFest()} />
         </DestPanel>
       ) : null}
@@ -391,9 +563,22 @@ export default function FestsScreen() {
               <DestBadge theme="fests" label={f.od_per_day ? 'OD / Day' : 'OD / Event'} tone="secondary" />
             </View>
             <Text style={{ color: t.accent, fontSize: 12.5, fontWeight: '700' }}>
-              {formatTimestampInCollegeTz(f.start_at, user?.college?.timezone)}
+              {formatTimestampInCollegeTz(f.start_at, user?.college?.timezone)} – {formatTimestampInCollegeTz(f.end_at, user?.college?.timezone)}
             </Text>
+            {f.reg_close_at ? (
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                Registration closes: {formatTimestampInCollegeTz(f.reg_close_at, user?.college?.timezone)}
+              </Text>
+            ) : null}
             {f.description ? <Text style={{ color: t.textMuted, fontSize: 13.5 }}>{f.description}</Text> : null}
+            {isFaculty ? (
+              <DestButton
+                theme="fests"
+                title="View Details & Edit Schedule"
+                variant="secondary"
+                onPress={() => router.push(`/(manage)/fest-detail/${f.id}` as never)}
+              />
+            ) : null}
 
             {f.passes.map((p) => {
               const picks = selectedEvents[p.id] || [];
@@ -447,7 +632,7 @@ export default function FestsScreen() {
                 </Text>
                 <DestButton
                   theme="fests"
-                  title="Load Payment & Pass Analytics"
+                  title="Load Registration Counts"
                   variant="secondary"
                   loading={busy}
                   onPress={() => void loadFestAnalytics(f.id)}
@@ -455,16 +640,8 @@ export default function FestsScreen() {
                 {analyticsByFest[f.id] ? (
                   <View style={[styles.box, { borderColor: t.accent, backgroundColor: t.surfaceAlt }]}>
                     <Text style={{ color: t.text, fontWeight: '700', fontSize: 12.5 }}>
-                      Registrations: {analyticsByFest[f.id].total_registrations} · Confirmed Passes: {analyticsByFest[f.id].confirmed_passes} · Pending: {analyticsByFest[f.id].pending_payments}
+                      Registrations: {analyticsByFest[f.id].total_registrations} · Confirmed Passes: {analyticsByFest[f.id].confirmed_passes} · Pending: {analyticsByFest[f.id].pending_payments} · Refunded: {analyticsByFest[f.id].refunded_count}
                     </Text>
-                    <Text style={{ color: t.success, fontWeight: '700', fontSize: 12.5 }}>
-                      Successful Payments: {analyticsByFest[f.id].successful_payments} ({formatPrice(analyticsByFest[f.id].amount_received_paise)}) · Refunds: {analyticsByFest[f.id].refunded_count} ({formatPrice(analyticsByFest[f.id].refunded_amount_paise)})
-                    </Text>
-                    {analyticsByFest[f.id].transactions.slice(0, 8).map((tx) => (
-                      <Text key={tx.purchase_id} style={{ color: t.textMuted, fontSize: 11.5 }}>
-                        • {tx.payer_name} ({tx.payer_email}) — {formatPrice(tx.amount_paise)} [{tx.status}]
-                      </Text>
-                    ))}
                   </View>
                 ) : null}
                 <TextInput

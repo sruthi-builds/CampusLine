@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, StyleSheet, Switch, Text, TextInput, View 
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { router, useLocalSearchParams } from 'expo-router';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import {
   DestBadge,
@@ -14,9 +15,11 @@ import {
   useDestination,
 } from '@/components/world/DestinationScreen';
 import { useAuth } from '@/context/AuthContext';
+import { useSyncRefetch } from '@/context/SyncContext';
+import type { ClubJoiningMode, ClubSummary, PageOut } from '@/types/clubs';
 
-type AdminTab = 'Policy & Domains' | 'Bulk Import' | 'Students' | 'ID Queue';
-type AllowedRole = 'both' | 'student' | 'faculty_mgmt';
+type AdminTab = 'Policy & Domains' | 'Clubs' | 'Team & Faculty' | 'Bulk Import' | 'Students' | 'ID Queue';
+type AllowedRole = 'both' | 'student' | 'faculty' | 'college_admin';
 
 interface PolicyData {
   student_reg_regex: string | null;
@@ -89,12 +92,57 @@ interface StudentRow {
   disabled_reason: string | null;
 }
 
-export default function CollegeAdminScreen() {
-  const { user, accessToken } = useAuth();
-  const t = useDestination('observatory');
-  const isCollegeAdmin = Boolean((user as (typeof user & { is_college_admin?: boolean }) | null)?.is_college_admin);
+interface CollegeAdminApptRow {
+  id: string;
+  user_id: string;
+  name: string;
+  email: string;
+  user_status: string;
+  position: 'primary_college_admin' | 'additional_college_admin';
+  status: 'pending' | 'active' | 'declined' | 'revoked';
+  reason: string | null;
+  created_at: string;
+  responded_at: string | null;
+}
 
-  const [tab, setTab] = useState<AdminTab>('Policy & Domains');
+interface PendingAdminInviteRow {
+  id: string;
+  college_id: string;
+  college_name: string;
+  position: string;
+  reason: string | null;
+  invited_by_name: string | null;
+  created_at: string;
+}
+
+interface FacultyRow {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  status: string;
+  disabled_reason: string | null;
+}
+
+const ADMIN_TABS: readonly AdminTab[] = ['Policy & Domains', 'Clubs', 'Team & Faculty', 'Bulk Import', 'Students', 'ID Queue'];
+
+export default function CollegeAdminScreen() {
+  const { user, accessToken, refreshUser } = useAuth();
+  const params = useLocalSearchParams<{ tab?: string }>();
+  const t = useDestination('observatory');
+  const isCollegeAdmin = user?.role === 'college_admin';
+
+  const initialTab: AdminTab =
+    typeof params.tab === 'string' && (ADMIN_TABS as readonly string[]).includes(params.tab)
+      ? (params.tab as AdminTab)
+      : 'Policy & Domains';
+  const [tab, setTab] = useState<AdminTab>(initialTab);
+
+  useEffect(() => {
+    if (typeof params.tab === 'string' && (ADMIN_TABS as readonly string[]).includes(params.tab)) {
+      setTab(params.tab as AdminTab);
+    }
+  }, [params.tab]);
   const [reason, setReason] = useState('');
   const [policy, setPolicy] = useState<PolicyData>({
     student_reg_regex: '',
@@ -124,13 +172,55 @@ export default function CollegeAdminScreen() {
   const [studentQuery, setStudentQuery] = useState('');
   const [studentStatusFilter, setStudentStatusFilter] = useState('all');
   const [suspendReason, setSuspendReason] = useState('');
+  const [gradYearEdits, setGradYearEdits] = useState<Record<string, string>>({});
+  const [gradReasonEdits, setGradReasonEdits] = useState<Record<string, string>>({});
+  const [savingGradId, setSavingGradId] = useState<string | null>(null);
+
+  // Clubs creation & listing
+  const [clubs, setClubs] = useState<ClubSummary[]>([]);
+  const [clubName, setClubName] = useState('');
+  const [clubSlug, setClubSlug] = useState('');
+  const [clubCategory, setClubCategory] = useState('');
+  const [clubTagline, setClubTagline] = useState('');
+  const [clubDesc, setClubDesc] = useState('');
+  const [clubMode, setClubMode] = useState<ClubJoiningMode>('application');
+  const [selectedCoordIds, setSelectedCoordIds] = useState<string[]>([]);
+  const [selectedAdvisorIds, setSelectedAdvisorIds] = useState<string[]>([]);
+  const [creatingClub, setCreatingClub] = useState(false);
+
+  // Additional College Admins & Faculty management
+  const [adminAppts, setAdminAppts] = useState<CollegeAdminApptRow[]>([]);
+  const [pendingMyInvites, setPendingMyInvites] = useState<PendingAdminInviteRow[]>([]);
+  const [facultyRows, setFacultyRows] = useState<FacultyRow[]>([]);
+  const [inviteFacId, setInviteFacId] = useState('');
+  const [inviteReason, setInviteReason] = useState('');
+  const [deactivateReason, setDeactivateReason] = useState('');
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const isCallerPrimary = adminAppts.some(
+    (a) => a.user_id === user?.id && a.position === 'primary_college_admin' && a.status === 'active'
+  );
+
+  const loadPendingInvites = useCallback(async () => {
+    if (!accessToken || (user?.role !== 'faculty' && user?.role !== 'college_admin')) return;
+    try {
+      const rows = await apiRequest<PendingAdminInviteRow[]>('/college-admin/admins/my-pending', {
+        token: accessToken,
+      });
+      setPendingMyInvites(Array.isArray(rows) ? rows : []);
+    } catch {
+      setPendingMyInvites([]);
+    }
+  }, [accessToken, user?.role]);
+
   const load = useCallback(async () => {
-    if (!accessToken || !isCollegeAdmin) return;
+    if (!accessToken) return;
+    await loadPendingInvites();
+    if (!isCollegeAdmin) return;
     setLoading(true);
     setError(null);
     try {
@@ -143,6 +233,22 @@ export default function CollegeAdminScreen() {
         setGradMin(pol.eligible_grad_year_min ? String(pol.eligible_grad_year_min) : '');
         setGradMax(pol.eligible_grad_year_max ? String(pol.eligible_grad_year_max) : '');
         setDomains(doms);
+      } else if (tab === 'Clubs') {
+        const [res, facs] = await Promise.all([
+          apiRequest<PageOut<ClubSummary>>('/clubs?limit=100&offset=0', {
+            token: accessToken,
+          }),
+          apiRequest<FacultyRow[]>('/college-admin/faculty', { token: accessToken }).catch(() => [] as FacultyRow[]),
+        ]);
+        setClubs(Array.isArray(res?.items) ? res.items : []);
+        setFacultyRows(Array.isArray(facs) ? facs : []);
+      } else if (tab === 'Team & Faculty') {
+        const [appts, facs] = await Promise.all([
+          apiRequest<CollegeAdminApptRow[]>('/college-admin/admins', { token: accessToken }),
+          apiRequest<FacultyRow[]>('/college-admin/faculty', { token: accessToken }),
+        ]);
+        setAdminAppts(Array.isArray(appts) ? appts : []);
+        setFacultyRows(Array.isArray(facs) ? facs : []);
       } else if (tab === 'ID Queue') {
         const q = await apiRequest<QueueRow[]>('/college-admin/review-queue?status_filter=pending', {
           token: accessToken,
@@ -165,11 +271,13 @@ export default function CollegeAdminScreen() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, isCollegeAdmin, studentQuery, studentStatusFilter, tab]);
+  }, [accessToken, isCollegeAdmin, loadPendingInvites, studentQuery, studentStatusFilter, tab]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useSyncRefetch(['clubs', 'appointments', 'responsibilities'], load);
 
   const pickAndPreviewFile = async () => {
     if (!accessToken || uploading) return;
@@ -300,7 +408,7 @@ export default function CollegeAdminScreen() {
     }
   };
 
-  if (user?.role !== 'faculty_mgmt') {
+  if (user?.role !== 'faculty' && user?.role !== 'college_admin') {
     return (
       <DestinationScreen theme="observatory" kicker="College Administration" title="College Verification">
         <DestPanel theme="observatory">
@@ -321,6 +429,76 @@ export default function CollegeAdminScreen() {
     >
       {error ? <DestBanner theme="observatory" tone="error" text={error} /> : null}
       {feedback ? <DestBanner theme="observatory" tone="success" text={feedback} /> : null}
+
+      {pendingMyInvites.length > 0 ? (
+        <DestPanel theme="observatory">
+          <Text style={[styles.heading, { color: t.accent }]}>
+            Pending College Admin Invitations ({pendingMyInvites.length})
+          </Text>
+          {pendingMyInvites.map((inv) => (
+            <View key={inv.id} style={[styles.box, { borderColor: t.accent, backgroundColor: t.surfaceAlt }]}>
+              <Text style={{ color: t.text, fontWeight: '800' }}>
+                {inv.college_name} · {inv.position.replace(/_/g, ' ')}
+              </Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                Invited by {inv.invited_by_name || 'Primary College Admin'}
+                {inv.reason ? ` · ${inv.reason}` : ''}
+              </Text>
+              <View style={styles.wrapRow}>
+                <DestButton
+                  theme="observatory"
+                  title="Accept"
+                  loading={busyActionId === inv.id}
+                  disabled={busyActionId === inv.id}
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    setBusyActionId(inv.id);
+                    setError(null);
+                    try {
+                      await apiRequest(`/college-admin/admins/${inv.id}/respond`, {
+                        method: 'POST',
+                        token: accessToken,
+                        body: JSON.stringify({ decision: 'accepted' }),
+                      });
+                      setFeedback('Appointment accepted. Refreshing your College Admin workspace.');
+                      await refreshUser();
+                      await loadPendingInvites();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not accept invitation.');
+                    } finally {
+                      setBusyActionId(null);
+                    }
+                  }}
+                />
+                <DestButton
+                  theme="observatory"
+                  title="Decline"
+                  variant="danger"
+                  disabled={busyActionId === inv.id}
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    setBusyActionId(inv.id);
+                    setError(null);
+                    try {
+                      await apiRequest(`/college-admin/admins/${inv.id}/respond`, {
+                        method: 'POST',
+                        token: accessToken,
+                        body: JSON.stringify({ decision: 'declined' }),
+                      });
+                      setFeedback('Invitation declined.');
+                      await loadPendingInvites();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not decline invitation.');
+                    } finally {
+                      setBusyActionId(null);
+                    }
+                  }}
+                />
+              </View>
+            </View>
+          ))}
+        </DestPanel>
+      ) : null}
 
       {!isCollegeAdmin ? (
         <DestPanel theme="observatory">
@@ -361,11 +539,356 @@ export default function CollegeAdminScreen() {
         <>
           <DestChipRow
             theme="observatory"
-            options={['Policy & Domains', 'Bulk Import', 'Students', 'ID Queue']}
+            options={['Policy & Domains', 'Clubs', 'Team & Faculty', 'Bulk Import', 'Students', 'ID Queue']}
             value={tab}
             onSelect={(v) => setTab(v as AdminTab)}
           />
           {loading ? <ActivityIndicator size="large" color={t.accent} style={{ marginTop: 12 }} /> : null}
+
+          {tab === 'Clubs' ? (
+            <>
+              <DestPanel theme="observatory">
+                <Text style={[styles.heading, { color: t.accent }]}>Create Official Club</Text>
+                <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
+                  Only College Administrators may create official college clubs. The URL slug and a
+                  single student-only Open Club Forum are created automatically. Members are added
+                  through invitations that recipients must accept.
+                </Text>
+                <TextInput
+                  value={clubName}
+                  onChangeText={setClubName}
+                  placeholder="Club name (e.g., Robotics & AI Guild)"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
+                <TextInput
+                  value={clubCategory}
+                  onChangeText={setClubCategory}
+                  placeholder="Category (e.g., Technical, Cultural, Sports)"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
+                <TextInput
+                  value={clubTagline}
+                  onChangeText={setClubTagline}
+                  placeholder="Short tagline (optional)"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
+                <TextInput
+                  value={clubDesc}
+                  onChangeText={setClubDesc}
+                  placeholder="Club description (optional)"
+                  multiline
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text, minHeight: 68 }]}
+                />
+                {facultyRows.filter((f) => f.status === 'active').length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: t.text, fontWeight: '700', fontSize: 12.5 }}>
+                      Invite Faculty Coordinators (pending until accepted)
+                    </Text>
+                    <View style={styles.wrapRow}>
+                      {facultyRows
+                        .filter((f) => f.status === 'active')
+                        .map((f) => {
+                          const picked = selectedCoordIds.includes(f.id);
+                          return (
+                            <DestButton
+                              key={`coord-${f.id}`}
+                              theme="observatory"
+                              title={picked ? `✓ ${f.name}` : f.name}
+                              variant={picked ? 'primary' : 'secondary'}
+                              onPress={() => {
+                                setSelectedCoordIds((prev) =>
+                                  prev.includes(f.id) ? prev.filter((id) => id !== f.id) : [...prev, f.id]
+                                );
+                                setSelectedAdvisorIds((prev) => prev.filter((id) => id !== f.id));
+                              }}
+                            />
+                          );
+                        })}
+                    </View>
+                    <Text style={{ color: t.text, fontWeight: '700', fontSize: 12.5, marginTop: 4 }}>
+                      Invite Faculty Advisors (oversight only, pending until accepted)
+                    </Text>
+                    <View style={styles.wrapRow}>
+                      {facultyRows
+                        .filter((f) => f.status === 'active')
+                        .map((f) => {
+                          const picked = selectedAdvisorIds.includes(f.id);
+                          return (
+                            <DestButton
+                              key={`adv-${f.id}`}
+                              theme="observatory"
+                              title={picked ? `✓ ${f.name}` : f.name}
+                              variant={picked ? 'primary' : 'secondary'}
+                              onPress={() => {
+                                setSelectedAdvisorIds((prev) =>
+                                  prev.includes(f.id) ? prev.filter((id) => id !== f.id) : [...prev, f.id]
+                                );
+                                setSelectedCoordIds((prev) => prev.filter((id) => id !== f.id));
+                              }}
+                            />
+                          );
+                        })}
+                    </View>
+                  </View>
+                ) : (
+                  <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                    No active faculty accounts available yet. You can invite coordinators and advisors later.
+                  </Text>
+                )}
+                <DestButton
+                  theme="observatory"
+                  title="Create Club & Send Invitations"
+                  loading={creatingClub}
+                  disabled={creatingClub}
+                  onPress={async () => {
+                    if (!accessToken) return;
+                    const nm = clubName.trim();
+                    if (nm.length < 2) {
+                      setError('Enter a club name (2+ characters).');
+                      return;
+                    }
+                    setCreatingClub(true);
+                    setError(null);
+                    setFeedback(null);
+                    try {
+                      await apiRequest('/manage/clubs', {
+                        method: 'POST',
+                        token: accessToken,
+                        body: JSON.stringify({
+                          name: nm,
+                          category: clubCategory.trim() || 'General',
+                          short_tagline: clubTagline.trim() || null,
+                          description: clubDesc.trim(),
+                          faculty_coordinator_ids: selectedCoordIds,
+                          faculty_advisor_ids: selectedAdvisorIds,
+                        }),
+                      });
+                      const invCount = selectedCoordIds.length + selectedAdvisorIds.length;
+                      setClubName('');
+                      setClubSlug('');
+                      setClubCategory('');
+                      setClubTagline('');
+                      setClubDesc('');
+                      setClubMode('application');
+                      setSelectedCoordIds([]);
+                      setSelectedAdvisorIds([]);
+                      setFeedback(
+                        invCount > 0
+                          ? `Created "${nm}" and sent ${invCount} pending faculty invitation(s). Positions activate only after acceptance.`
+                          : `Created club "${nm}" with its Open Club Forum.`
+                      );
+                      await load();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not create club.');
+                    } finally {
+                      setCreatingClub(false);
+                    }
+                  }}
+                />
+              </DestPanel>
+
+              <DestPanel theme="observatory">
+                <Text style={[styles.heading, { color: t.accent }]}>College Clubs ({clubs.length})</Text>
+                {clubs.length === 0 ? (
+                  <Text style={{ color: t.textMuted, fontSize: 13 }}>No clubs exist for your college yet.</Text>
+                ) : (
+                  clubs.map((c) => (
+                    <View key={c.id} style={[styles.box, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+                      <View style={styles.rowBetween}>
+                        <Text style={{ color: t.text, fontWeight: '800', flex: 1 }}>{c.name}</Text>
+                        <DestBadge
+                          theme="observatory"
+                          label={c.joining_mode.toUpperCase()}
+                          tone={c.joining_mode === 'open' ? 'success' : 'secondary'}
+                        />
+                      </View>
+                      <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                        /{c.slug} · {c.category} · {c.member_count} members
+                      </Text>
+                      <View style={{ alignSelf: 'flex-start', marginTop: 4 }}>
+                        <DestButton
+                          theme="observatory"
+                          title="Open Governance"
+                          variant="secondary"
+                          onPress={() =>
+                            router.push({
+                              pathname: '/(manage)/manage-club/[clubId]',
+                              params: { clubId: c.id },
+                            })
+                          }
+                        />
+                      </View>
+                    </View>
+                  ))
+                )}
+              </DestPanel>
+            </>
+          ) : null}
+
+          {tab === 'Team & Faculty' ? (
+            <>
+              <DestPanel theme="observatory">
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.heading, { color: t.accent, flex: 1 }]}>
+                    College Administrator ({adminAppts.filter((a) => a.status === 'active').length})
+                  </Text>
+                  <DestBadge
+                    theme="observatory"
+                    label={isCallerPrimary ? 'PRIMARY ADMIN' : 'VIEW ONLY'}
+                    tone={isCallerPrimary ? 'accent' : 'secondary'}
+                  />
+                </View>
+
+                {adminAppts.length === 0 ? (
+                  <Text style={{ color: t.textMuted, fontSize: 13 }}>No appointment records found.</Text>
+                ) : (
+                  adminAppts.map((a) => (
+                    <View key={a.id} style={[styles.box, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+                      <View style={styles.rowBetween}>
+                        <Text style={{ color: t.text, fontWeight: '700', flex: 1 }}>{a.name}</Text>
+                        <DestBadge
+                          theme="observatory"
+                          label={a.status.toUpperCase()}
+                          tone={a.status === 'active' ? 'success' : a.status === 'pending' ? 'accent' : 'danger'}
+                        />
+                      </View>
+                      <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                        {a.email} · {a.position.replace(/_/g, ' ')}
+                      </Text>
+                      {isCallerPrimary &&
+                      a.position === 'additional_college_admin' &&
+                      (a.status === 'active' || a.status === 'pending') ? (
+                        <View style={{ alignSelf: 'flex-start', marginTop: 4 }}>
+                          <DestButton
+                            theme="observatory"
+                            title="Revoke"
+                            variant="danger"
+                            loading={busyActionId === a.id}
+                            disabled={busyActionId === a.id}
+                            onPress={async () => {
+                              if (!accessToken) return;
+                              setBusyActionId(a.id);
+                              setError(null);
+                              try {
+                                await apiRequest(`/college-admin/admins/${a.id}`, {
+                                  method: 'DELETE',
+                                  token: accessToken,
+                                });
+                                setFeedback(`Revoked additional admin access for ${a.name}.`);
+                                await load();
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : 'Revocation failed.');
+                              } finally {
+                                setBusyActionId(null);
+                              }
+                            }}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  ))
+                )}
+              </DestPanel>
+
+              <DestPanel theme="observatory">
+                <Text style={[styles.heading, { color: t.accent }]}>
+                  Faculty Directory & Deactivation ({facultyRows.length})
+                </Text>
+                <Text style={{ color: t.textMuted, fontSize: 12, lineHeight: 17 }}>
+                  Safeguards: self-deactivation and Primary College Admin deactivation are blocked.
+                  Sole faculty coordinators must hand over clubs before leaving.
+                </Text>
+                <TextInput
+                  value={deactivateReason}
+                  onChangeText={setDeactivateReason}
+                  placeholder="Deactivation reason (min 3 chars, required to deactivate)"
+                  placeholderTextColor={t.textMuted}
+                  style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
+                />
+                {facultyRows.length === 0 ? (
+                  <Text style={{ color: t.textMuted, fontSize: 13 }}>No faculty members found in your college.</Text>
+                ) : (
+                  facultyRows.map((f) => {
+                    const isSelf = f.id === user?.id;
+                    const isPrimaryRow = adminAppts.some(
+                      (a) =>
+                        a.user_id === f.id &&
+                        a.position === 'primary_college_admin' &&
+                        a.status === 'active'
+                    );
+                    return (
+                      <View key={f.id} style={[styles.box, { borderColor: t.border, backgroundColor: t.surfaceAlt }]}>
+                        <View style={styles.rowBetween}>
+                          <Text style={{ color: t.text, fontWeight: '700', flex: 1 }}>
+                            {f.name}
+                            {isSelf ? ' (You)' : ''}
+                          </Text>
+                          <DestBadge
+                            theme="observatory"
+                            label={f.status.toUpperCase()}
+                            tone={f.status === 'active' ? 'success' : 'danger'}
+                          />
+                        </View>
+                        <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                          {f.email} · {f.role}
+                          {isPrimaryRow ? ' · Primary Admin' : ''}
+                        </Text>
+                        {f.disabled_reason ? (
+                          <Text style={{ color: t.danger, fontSize: 12 }}>Reason: {f.disabled_reason}</Text>
+                        ) : null}
+                        <View style={styles.wrapRow}>
+                          {isCallerPrimary && !isSelf && f.status === 'active' && f.role === 'faculty' ? (
+                            <DestButton
+                              theme="observatory"
+                              title="Pick for Admin Invite"
+                              variant="secondary"
+                              onPress={() => setInviteFacId(f.id)}
+                            />
+                          ) : null}
+                          {!isSelf && !isPrimaryRow && f.status === 'active' ? (
+                            <DestButton
+                              theme="observatory"
+                              title="Deactivate"
+                              variant="danger"
+                              loading={busyActionId === f.id}
+                              disabled={busyActionId === f.id}
+                              onPress={async () => {
+                                if (!accessToken) return;
+                                if (deactivateReason.trim().length < 3) {
+                                  setError('Enter a deactivation reason (at least 3 characters).');
+                                  return;
+                                }
+                                setBusyActionId(f.id);
+                                setError(null);
+                                try {
+                                  await apiRequest(`/college-admin/faculty/${f.id}/deactivate`, {
+                                    method: 'POST',
+                                    token: accessToken,
+                                    body: JSON.stringify({ reason: deactivateReason.trim() }),
+                                  });
+                                  setDeactivateReason('');
+                                  setFeedback(`Deactivated ${f.name}, revoked sessions & restricted forum access.`);
+                                  await load();
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : 'Deactivation blocked.');
+                                } finally {
+                                  setBusyActionId(null);
+                                }
+                              }}
+                            />
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </DestPanel>
+            </>
+          ) : null}
 
           {tab === 'Policy & Domains' ? (
             <>
@@ -467,7 +990,7 @@ export default function CollegeAdminScreen() {
                 <Text style={[styles.heading, { color: t.accent }]}>College Email Domains ({domains.length})</Text>
                 <DestChipRow
                   theme="observatory"
-                  options={['both', 'student', 'faculty_mgmt']}
+                  options={['both', 'student', 'faculty', 'college_admin']}
                   value={newDomainRole}
                   onSelect={(v) => setNewDomainRole(v as AllowedRole)}
                 />
@@ -685,11 +1208,76 @@ export default function CollegeAdminScreen() {
                     />
                   </View>
                   <Text style={{ color: t.textMuted, fontSize: 12 }}>
-                    {s.email} · {s.reg_number || '—'} · {s.stream || '—'}
+                    {s.email} · {s.reg_number || '—'} · {s.stream || '—'} · Class of {s.grad_year ?? '—'}
                   </Text>
                   {s.disabled_reason ? (
                     <Text style={{ color: t.danger, fontSize: 12 }}>Reason: {s.disabled_reason}</Text>
                   ) : null}
+                  <View style={{ gap: 6, marginTop: 6 }}>
+                    <Text style={{ color: t.textMuted, fontSize: 11.5, fontWeight: '700' }}>
+                      Correct Graduation Year
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TextInput
+                        value={gradYearEdits[s.id] ?? (s.grad_year ? String(s.grad_year) : '')}
+                        onChangeText={(v) => setGradYearEdits((prev) => ({ ...prev, [s.id]: v }))}
+                        keyboardType="number-pad"
+                        placeholder="e.g. 2027"
+                        placeholderTextColor={t.textMuted}
+                        style={[
+                          styles.input,
+                          { width: 96, backgroundColor: t.surface, borderColor: t.border, color: t.text },
+                        ]}
+                      />
+                      <TextInput
+                        value={gradReasonEdits[s.id] ?? ''}
+                        onChangeText={(v) => setGradReasonEdits((prev) => ({ ...prev, [s.id]: v }))}
+                        placeholder="Correction reason (optional)"
+                        placeholderTextColor={t.textMuted}
+                        style={[
+                          styles.input,
+                          { flex: 1, backgroundColor: t.surface, borderColor: t.border, color: t.text },
+                        ]}
+                      />
+                    </View>
+                    <View style={{ alignSelf: 'flex-start' }}>
+                      <DestButton
+                        theme="observatory"
+                        title="Save Grad Year"
+                        variant="secondary"
+                        loading={savingGradId === s.id}
+                        disabled={savingGradId === s.id}
+                        onPress={async () => {
+                          if (!accessToken) return;
+                          const rawYear = (gradYearEdits[s.id] ?? '').trim();
+                          const parsed = parseInt(rawYear, 10);
+                          if (!rawYear || Number.isNaN(parsed) || parsed < 2020 || parsed > 2045) {
+                            setError('Enter a valid graduation year between 2020 and 2045.');
+                            return;
+                          }
+                          setSavingGradId(s.id);
+                          setError(null);
+                          try {
+                            await apiRequest(`/college-admin/students/${s.id}/grad-year`, {
+                              method: 'PATCH',
+                              token: accessToken,
+                              body: JSON.stringify({
+                                grad_year: parsed,
+                                reason: (gradReasonEdits[s.id] ?? '').trim(),
+                              }),
+                            });
+                            setGradReasonEdits((prev) => ({ ...prev, [s.id]: '' }));
+                            setFeedback(`Updated graduation year for ${s.name} to ${parsed}.`);
+                            await load();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Could not update graduation year.');
+                          } finally {
+                            setSavingGradId(null);
+                          }
+                        }}
+                      />
+                    </View>
+                  </View>
                   <View style={{ alignSelf: 'flex-start', marginTop: 4 }}>
                     {s.status === 'disabled' ? (
                       <DestButton

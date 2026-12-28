@@ -84,12 +84,13 @@ def s5_env(tmp_path, monkeypatch):
         db.flush()
         db.add(CollegeDomain(college_id=c.id, domain="s5c.edu.in", is_active=True))
         pwd = hash_password("TestPass#2026")
-        fac = User(college_id=c.id, email="fac@s5c.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Dr. Fac")
+        fac = User(college_id=c.id, email="fac@s5c.edu.in", password_hash=pwd, role="college_admin", status="active", name="Dr. Fac")
+        coord = User(college_id=c.id, email="coord@s5c.edu.in", password_hash=pwd, role="faculty", status="active", name="Prof. Coord")
         s1 = User(college_id=c.id, email="s1@s5c.edu.in", password_hash=pwd, role="student", status="active", name="Student One")
         s2 = User(college_id=c.id, email="s2@s5c.edu.in", password_hash=pwd, role="student", status="active", name="Student Two")
         other_s = User(college_id=c2.id, email="o@otherc.edu.in", password_hash=pwd, role="student", status="active", name="Other Student")
         founder = User(college_id=None, email="founder@campusline.app", password_hash=pwd, role="founder", status="active", name="Founder")
-        db.add_all([fac, s1, s2, other_s, founder])
+        db.add_all([fac, coord, s1, s2, other_s, founder])
         db.flush()
         db.add(StudentProfile(user_id=s1.id, college_id=c.id, reg_number="S1", batch="2024-2028", grad_year=2028, stream="CSE"))
         db.add(StudentProfile(user_id=s2.id, college_id=c.id, reg_number="S2", batch="2024-2028", grad_year=2028, stream="ECE"))
@@ -97,6 +98,7 @@ def s5_env(tmp_path, monkeypatch):
         db.add(club)
         db.flush()
         db.add(ClubRole(college_id=c.id, club_id=club.id, user_id=fac.id, role="faculty_coordinator", permissions_json={}))
+        db.add(ClubRole(college_id=c.id, club_id=club.id, user_id=coord.id, role="faculty_coordinator", permissions_json={}))
         db.commit()
         ids = {
             "college_id": str(c.id),
@@ -330,11 +332,18 @@ def test_event_windows_required_form_and_attendance_rejections(s5_env):
     ok_reg = client.post(f"/api/v1/events/{fe['id']}/register", headers=s1_h, json={"answers_json": {"tshirt": "M"}})
     assert ok_reg.status_code == 201, ok_reg.text
 
-    # Attendance session + invalid QR logs AttendanceRejection
-    sess = client.post(f"/api/v1/events/{fe['id']}/attendance/sessions", headers=fac_h, json={"name": "Door 1"}).json()
+    # Attendance session + invalid QR logs AttendanceRejection (college_admin & unassigned coordinator blocked; explicit scanner allowed)
+    coord_h = login("coord@s5c.edu.in")
+    assert client.post(f"/api/v1/events/{fe['id']}/attendance/sessions", headers=fac_h, json={"name": "Blocked"}).status_code == 403
+    assert client.post(f"/api/v1/events/{fe['id']}/attendance/sessions", headers=coord_h, json={"name": "Default Blocked"}).status_code == 403
+    coord_uid = client.get("/api/v1/auth/me", headers=coord_h).json()["id"]
+    assert client.post(f"/api/v1/events/{fe['id']}/scanners", headers=coord_h, json={"user_id": coord_uid}).status_code == 201
+    sess_resp = client.post(f"/api/v1/events/{fe['id']}/attendance/sessions", headers=coord_h, json={"name": "Door 1"})
+    assert sess_resp.status_code == 201, sess_resp.text
+    sess = sess_resp.json()
     bad_scan = client.post(
         f"/api/v1/events/{fe['id']}/attendance/scan",
-        headers=fac_h,
+        headers=coord_h,
         json={"session_id": sess["id"], "qr_payload": "bogus.invalid.payload"},
     )
     assert bad_scan.status_code in (400, 404, 422)
@@ -400,23 +409,19 @@ def test_unread_counts_read_cursors_push_tokens_and_profile_fields(s5_env):
     assert forum.status_code == 201, forum.text
     fid = forum.json()["id"]
     client.post(f"/api/v1/forums/{fid}/join", headers=s1_h)
-    client.post(f"/api/v1/forums/{fid}/messages", headers=fac_h, json={"body": "Welcome everyone!"})
+    client.post(f"/api/v1/forums/{fid}/join", headers=s2_h)
+    client.post(f"/api/v1/forums/{fid}/messages", headers=s2_h, json={"body": "Welcome everyone!"})
     forums_s1 = client.get(f"/api/v1/forums?club_id={ids['club_id']}", headers=s1_h).json()
     assert forums_s1[0]["unread_count"] >= 1
     assert client.post(f"/api/v1/forums/{fid}/read", headers=s1_h).status_code == 200
     forums_s1_after = client.get(f"/api/v1/forums?club_id={ids['club_id']}", headers=s1_h).json()
     assert forums_s1_after[0]["unread_count"] == 0
 
-    # DM unread count, read cursor & report message snapshot
-    th = client.post("/api/v1/social/dm", headers=s1_h, json={"target_user_id": ids["s2_id"]})
-    assert th.status_code == 200, th.text
-    tid = th.json()["id"]
-    msg = client.post(f"/api/v1/social/dm/{tid}/messages", headers=s1_h, json={"body": "Check this out"}).json()
-    dms_s2 = client.get("/api/v1/social/dm", headers=s2_h).json()
-    assert dms_s2[0]["unread_count"] >= 1
-    assert client.post(f"/api/v1/social/dm/{tid}/read", headers=s2_h).status_code == 200
-    assert client.get("/api/v1/social/dm", headers=s2_h).json()[0]["unread_count"] == 0
-
+    # Direct Messaging reintroduced via email-style discovery + request/accept workflow
+    assert client.post("/api/v1/social/dm", headers=s1_h, json={"target_user_id": ids["s2_id"]}).status_code == 404
+    assert client.get("/api/v1/dm/search?q=", headers=s1_h).status_code == 200
+    assert client.get("/api/v1/dm/threads", headers=s2_h).status_code == 200
+    msg = client.post(f"/api/v1/forums/{fid}/messages", headers=s1_h, json={"body": "Check this out"}).json()
     rep = client.post("/api/v1/reports/message", headers=s2_h, json={"message_id": msg["id"], "reason": "Inappropriate content test"})
     assert rep.status_code == 201, rep.text
 

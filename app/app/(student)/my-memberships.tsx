@@ -12,8 +12,47 @@ import {
 } from '@/components/world/DestinationScreen';
 import { formatRoleLabel, formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
+import { useSyncRefetch } from '@/context/SyncContext';
 import { SERIF_FONT } from '@/theme/destinations';
 import type { ClubRole, ClubRoleName } from '@/types/clubs';
+
+interface ScannerDutyRow {
+  scanner_id: string;
+  event_id: string;
+  event_title: string;
+  club_id: string;
+  club_name: string;
+  venue: string;
+  start_at: string;
+}
+
+interface ResponsibilitiesResp {
+  primary_role: string;
+  is_primary_college_admin: boolean;
+  club_roles: {
+    id: string;
+    club_id: string;
+    club_name: string;
+    role: string;
+    custom_title: string | null;
+    delegated_permissions: string[];
+    effective_capabilities: string[];
+  }[];
+  vertical_memberships: {
+    team_id: string;
+    team_name: string;
+    club_id: string;
+    club_name: string;
+    position: string;
+    forum_id: string | null;
+    delegated_permissions: string[];
+  }[];
+  event_scanner_duties: ScannerDutyRow[];
+  pending_role_invitations: number;
+  pending_team_invitations: number;
+  can_manage_any_events: boolean;
+  can_scan_any_events: boolean;
+}
 
 export default function MyMembershipsScreen() {
   const { user, accessToken } = useAuth();
@@ -24,8 +63,9 @@ export default function MyMembershipsScreen() {
     { id: string; club_name: string; from_name: string; role: ClubRoleName; custom_title: string | null; status: string }[]
   >([]);
   const [teamInvites, setTeamInvites] = useState<
-    { team_id: string; team_name: string; club_name: string; status: string; forum_id: string | null }[]
+    { team_id: string; team_name: string; club_name: string; status: string; position?: string; permissions?: Record<string, boolean>; forum_id: string | null }[]
   >([]);
+  const [responsibilities, setResponsibilities] = useState<ResponsibilitiesResp | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -37,14 +77,16 @@ export default function MyMembershipsScreen() {
       if (!opts?.silent) setLoading(true);
       setError(null);
       try {
-        const [data, rInvs, tInvs] = await Promise.all([
+        const [data, rInvs, tInvs, resp] = await Promise.all([
           apiRequest<ClubRole[]>('/clubs/my/memberships', { token: accessToken }),
           apiRequest<typeof roleInvites>('/clubs/my/invitations', { token: accessToken }).catch(() => []),
           apiRequest<typeof teamInvites>('/clubs/my/team-invitations', { token: accessToken }).catch(() => []),
+          apiRequest<ResponsibilitiesResp>('/auth/me/responsibilities', { token: accessToken }).catch(() => null),
         ]);
         setMemberships(data);
         setRoleInvites(rInvs);
         setTeamInvites(tInvs);
+        setResponsibilities(resp);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load memberships.');
       } finally {
@@ -58,6 +100,8 @@ export default function MyMembershipsScreen() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useSyncRefetch(['clubs', 'appointments', 'responsibilities', 'events'], () => load({ silent: true }));
 
   const goBackToClubs = () => {
     if (router.canGoBack()) {
@@ -87,6 +131,61 @@ export default function MyMembershipsScreen() {
       ) : null}
 
       {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
+      {responsibilities &&
+      (responsibilities.event_scanner_duties.length > 0 ||
+        responsibilities.vertical_memberships.length > 0 ||
+        responsibilities.can_manage_any_events) ? (
+        <DestPanel theme="clubs">
+          <Text style={[styles.emptyTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
+            My Responsibilities
+          </Text>
+          <Text style={{ color: t.textMuted, fontSize: 12 }}>
+            Your active club, vertical, and event duties.
+          </Text>
+          {responsibilities.vertical_memberships.map((vm) => (
+            <View key={vm.team_id} style={{ gap: 4, paddingTop: 6, borderTopWidth: 1, borderColor: t.border }}>
+              <Text style={{ color: t.text, fontWeight: '700' }}>
+                {vm.team_name} · {vm.club_name}
+              </Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                Position: {vm.position.replace(/_/g, ' ')}
+                {vm.delegated_permissions.length > 0
+                  ? ` · Delegated: ${vm.delegated_permissions.join(', ')}`
+                  : ' · Standard vertical access'}
+              </Text>
+            </View>
+          ))}
+          {responsibilities.event_scanner_duties.map((sd) => (
+            <View key={sd.scanner_id} style={{ gap: 6, paddingTop: 6, borderTopWidth: 1, borderColor: t.border }}>
+              <Text style={{ color: t.text, fontWeight: '700' }}>
+                QR Duty: {sd.event_title}
+              </Text>
+              <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                {sd.club_name} · {sd.venue}
+              </Text>
+              <DestButton
+                theme="clubs"
+                title="Open Event QR Scanner"
+                variant="secondary"
+                onPress={() =>
+                  router.push({
+                    pathname: '/(student)/scanner' as never,
+                    params: { eventId: sd.event_id },
+                  })
+                }
+              />
+            </View>
+          ))}
+          {responsibilities.can_scan_any_events && responsibilities.event_scanner_duties.length === 0 ? (
+            <DestButton
+              theme="clubs"
+              title="Open Assigned QR Scanner"
+              variant="secondary"
+              onPress={() => router.push('/(student)/scanner' as never)}
+            />
+          ) : null}
+        </DestPanel>
+      ) : null}
       {roleInvites.filter((i) => i.status === 'pending').length > 0 ? (
         <DestPanel theme="clubs">
           <Text style={[styles.emptyTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
@@ -149,6 +248,14 @@ export default function MyMembershipsScreen() {
                 </Text>
                 <DestBadge theme="clubs" label={ti.status} tone={ti.status === 'accepted' ? 'success' : 'secondary'} />
               </View>
+              {ti.position ? (
+                <Text style={{ color: t.textMuted, fontSize: 12 }}>
+                  Position: {ti.position.replace(/_/g, ' ')}
+                  {Object.entries(ti.permissions || {}).some(([, v]) => v)
+                    ? ` · Delegated: ${Object.entries(ti.permissions || {}).filter(([, v]) => v).map(([k]) => k.replace(/_/g, ' ')).join(', ')}`
+                    : ''}
+                </Text>
+              ) : null}
               {ti.status === 'invited' ? (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   <DestButton
@@ -236,7 +343,7 @@ export default function MyMembershipsScreen() {
               <Text style={{ color: t.textMuted, fontSize: 12 }}>
                 Active since {formatTimestampInCollegeTz(m.created_at, user?.college?.timezone)}
               </Text>
-              {m.role === 'student_coordinator' ? (
+              {m.role === 'club_head' ? (
                 <DestButton
                   theme="clubs"
                   title="Open Coordinator Desk"

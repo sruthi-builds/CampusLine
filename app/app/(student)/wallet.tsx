@@ -13,6 +13,7 @@ import {
 } from '@/components/world/DestinationScreen';
 import { formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
+import { useSyncRefetch } from '@/context/SyncContext';
 import { SERIF_FONT } from '@/theme/destinations';
 import { formatPrice, type WalletTicket } from '@/types/events';
 
@@ -46,7 +47,10 @@ export default function WalletScreen() {
 
   const load = useCallback(async () => {
     try {
-      if (!accessToken) return;
+      if (!accessToken || user?.role !== 'student') {
+        setLoading(false);
+        return;
+      }
       const [rows, txRows] = await Promise.all([
         apiRequest<WalletTicketEx[]>('/wallet/tickets?include_inactive=true', { token: accessToken }),
         apiRequest<TxRow[]>('/wallet/transactions', { token: accessToken }).catch(() => [] as TxRow[]),
@@ -79,6 +83,22 @@ export default function WalletScreen() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useSyncRefetch(['wallet', 'events'], load);
+
+  if (user && user.role !== 'student') {
+    return (
+      <DestinationScreen theme="wallet" kicker="Student Only" title="Wallet Unavailable">
+        <DestPanel theme="wallet">
+          <DestBanner
+            theme="wallet"
+            tone="warning"
+            text="Ticket Wallet and personal payment histories are available only for student accounts."
+          />
+        </DestPanel>
+      </DestinationScreen>
+    );
+  }
 
   const visibleTickets = tickets.filter((tk) => {
     if (stateFilter === 'all') return true;

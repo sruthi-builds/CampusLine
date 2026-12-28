@@ -14,7 +14,8 @@ import { router } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import { Banner, Card, Field, PrimaryButton } from '@/components/UI';
 import { CampusTownMap, type TownDestinationId } from '@/components/home/CampusTownMap';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, isCollegeVerified, nextAuthenticatedRoute } from '@/context/AuthContext';
+import { useSyncRefetch } from '@/context/SyncContext';
 import { useTheme } from '@/context/ThemeContext';
 import type { ClubRole, ClubSummary, PageOut } from '@/types/clubs';
 
@@ -39,6 +40,32 @@ interface ForumClubChoice {
   name: string;
   category: string;
   isMember: boolean;
+  forumId?: string | null;
+  forumName?: string | null;
+  unreadCount?: number;
+}
+
+interface AdminEventOverviewRow {
+  id: string;
+  title: string;
+  club_id: string;
+  club_name: string;
+  venue: string;
+  start_at: string;
+  end_at: string;
+  capacity: number;
+  is_paid: boolean;
+  is_published: boolean;
+  confirmed_registrations: number;
+  attended_count: number;
+  pending_payment_registrations: number;
+  waitlist_offered_registrations: number;
+  pending_registrations: number;
+  waitlisted_registrations: number;
+  cancelled_registrations: number;
+  refunded_registrations: number;
+  total_registration_records: number;
+  total_registrations: number;
 }
 
 interface SheetShortcut {
@@ -71,9 +98,24 @@ export default function HomeScreen() {
   const [forumsError, setForumsError] = useState<string | null>(null);
   const [forumChoices, setForumChoices] = useState<ForumClubChoice[]>([]);
 
+  // College Administrator Home: live Event Registration Overview (counts only — no student payments)
+  const [adminOverview, setAdminOverview] = useState<AdminEventOverviewRow[]>([]);
+  const [adminOverviewLoading, setAdminOverviewLoading] = useState(false);
+  const [canScanAny, setCanScanAny] = useState(false);
+  const [hasResponsibilities, setHasResponsibilities] = useState(false);
+
   const isActiveCollegeMember = Boolean(
-    user && user.role !== 'founder' && user.status === 'active'
+    user && user.role !== 'founder' && isCollegeVerified(user) && user.status === 'active'
   );
+  const isCollegeAdmin = user?.role === 'college_admin';
+  const isStaff = user?.role === 'faculty' || user?.role === 'college_admin';
+
+  useEffect(() => {
+    if (!user || user.role === 'founder') return;
+    if (!isCollegeVerified(user) || user.status !== 'active') {
+      router.replace(nextAuthenticatedRoute(user));
+    }
+  }, [user]);
 
   const loadNotifications = useCallback(async () => {
     if (!accessToken) return;
@@ -89,18 +131,112 @@ export default function HomeScreen() {
     }
   }, [accessToken]);
 
+  const loadAdminOverview = useCallback(async () => {
+    if (!accessToken || !isCollegeAdmin || !isActiveCollegeMember) return;
+    setAdminOverviewLoading(true);
+    try {
+      const rows = await apiRequest<AdminEventOverviewRow[]>('/events/admin/overview', { token: accessToken });
+      setAdminOverview(Array.isArray(rows) ? rows : []);
+    } catch {
+      setAdminOverview([]);
+    } finally {
+      setAdminOverviewLoading(false);
+    }
+  }, [accessToken, isActiveCollegeMember, isCollegeAdmin]);
+
+  const loadResponsibilities = useCallback(async () => {
+    if (!accessToken || !isActiveCollegeMember) return;
+    try {
+      const r = await apiRequest<{
+        can_scan_any_events: boolean;
+        club_roles: unknown[];
+        vertical_memberships: unknown[];
+        event_scanner_duties: unknown[];
+      }>('/auth/me/responsibilities', { token: accessToken });
+      setCanScanAny(Boolean(r.can_scan_any_events));
+      setHasResponsibilities(
+        r.club_roles.length > 0 ||
+          r.vertical_memberships.length > 0 ||
+          r.event_scanner_duties.length > 0
+      );
+    } catch {
+      setCanScanAny(false);
+      setHasResponsibilities(false);
+    }
+  }, [accessToken, isActiveCollegeMember]);
+
   useEffect(() => {
     void loadNotifications();
-  }, [loadNotifications]);
+    void loadAdminOverview();
+    void loadResponsibilities();
+  }, [loadNotifications, loadAdminOverview, loadResponsibilities]);
 
   useFocusEffect(
     useCallback(() => {
       void loadNotifications();
-    }, [loadNotifications])
+      void loadAdminOverview();
+      void loadResponsibilities();
+    }, [loadNotifications, loadAdminOverview, loadResponsibilities])
   );
+
+  useSyncRefetch(['notifications'], loadNotifications);
+  useSyncRefetch(['events'], loadAdminOverview);
+  useSyncRefetch(['responsibilities', 'appointments', 'clubs', 'forums'], loadResponsibilities);
+
+  const openFacultyCoordinationForum = useCallback(async () => {
+    if (!accessToken) return;
+    setMenuOpen(false);
+    setForumsLoading(true);
+    setForumsError(null);
+    try {
+      const items = await apiRequest<
+        {
+          club_id: string;
+          club_name: string;
+          category: string;
+          forum_id: string | null;
+          forum_name: string | null;
+          unread_count: number;
+        }[]
+      >('/forums/my/faculty-coordination', { token: accessToken });
+      const withForum = items.filter((it) => Boolean(it.forum_id));
+      if (withForum.length === 1 && withForum[0].forum_id) {
+        router.push({
+          pathname: '/(student)/chat/[forumId]',
+          params: {
+            forumId: withForum[0].forum_id,
+            title: withForum[0].forum_name || `${withForum[0].club_name} Coordination`,
+            clubId: withForum[0].club_id,
+          },
+        });
+        return;
+      }
+      setForumChoices(
+        items.map((it) => ({
+          id: it.club_id,
+          name: it.club_name,
+          category: it.category,
+          isMember: true,
+          forumId: it.forum_id,
+          forumName: it.forum_name,
+          unreadCount: it.unread_count,
+        }))
+      );
+      setForumsOpen(true);
+    } catch (err) {
+      setForumsError(err instanceof Error ? err.message : 'Unable to load coordination forums.');
+      setForumsOpen(true);
+    } finally {
+      setForumsLoading(false);
+    }
+  }, [accessToken]);
 
   const openForumsPicker = useCallback(async () => {
     if (!accessToken) return;
+    if (user?.role === 'faculty') {
+      await openFacultyCoordinationForum();
+      return;
+    }
     setMenuOpen(false);
     setForumsOpen(true);
     setForumsLoading(true);
@@ -130,7 +266,7 @@ export default function HomeScreen() {
     } finally {
       setForumsLoading(false);
     }
-  }, [accessToken, user?.role]);
+  }, [accessToken, openFacultyCoordinationForum, user?.role]);
 
   const handleTownSelect = (dest: TownDestinationId) => {
     switch (dest) {
@@ -144,11 +280,7 @@ export default function HomeScreen() {
         void openForumsPicker();
         break;
       case 'messages':
-        if (user?.role === 'faculty_mgmt') {
-          void openForumsPicker();
-        } else {
-          router.push('/(student)/messages');
-        }
+        router.push('/(student)/messages');
         break;
       case 'calendar':
         router.push('/(student)/calendar');
@@ -157,9 +289,15 @@ export default function HomeScreen() {
         router.push('/(student)/profile');
         break;
       case 'teams':
+        if (isStaff) return;
         router.push('/(student)/teammates');
         break;
       case 'wallet':
+        if (user?.role === 'faculty') {
+          router.push('/(manage)/activity-overview' as never);
+          return;
+        }
+        if (isStaff) return;
         router.push('/(student)/wallet');
         break;
       case 'notices':
@@ -219,45 +357,77 @@ export default function HomeScreen() {
     .join('');
   const hasJoinedForumClub = forumChoices.some((c) => c.isMember);
 
+  const openAdminForum = () => {
+    if (!accessToken) return;
+    apiRequest<{ id: string; name: string }>('/forums/college-faculty', { token: accessToken })
+      .then((f) => router.push({ pathname: '/(student)/chat/[forumId]', params: { forumId: f.id, title: f.name } }))
+      .catch((err) => setError(err instanceof Error ? err.message : 'Could not open Administrator Coordination Forum.'));
+  };
+
+  // Menu shows ONLY additional features not already directly available on Home.
   const shortcuts: SheetShortcut[] = !isActiveCollegeMember
     ? []
-    : user.role === 'faculty_mgmt'
+    : user.role === 'college_admin'
       ? [
           { label: 'Manage Clubs', sub: 'Coordinators & roles', color: '#A855F7', onPress: () => router.push('/(manage)/manage-clubs') },
-          { label: 'Manage Events & QR', sub: 'Create, scan & analytics', color: '#FBBF24', onPress: () => router.push('/(manage)/manage-events') },
-          { label: 'College Fests', sub: 'Single-pass & reports', color: '#F59E0B', onPress: () => router.push('/(student)/fests') },
-          { label: 'College Calendar', sub: 'Events, fests & duties', color: '#FACC15', onPress: () => router.push('/(student)/calendar') },
-          {
-            label: 'Faculty Common Room',
-            sub: 'College faculty forum',
-            color: '#60A5FA',
-            onPress: () => {
-              if (!accessToken) return;
-              apiRequest<{ id: string; name: string }>('/forums/college-faculty', { token: accessToken })
-                .then((f) => router.push({ pathname: '/(student)/chat/[forumId]', params: { forumId: f.id, title: f.name } }))
-                .catch((err) => setError(err instanceof Error ? err.message : 'Could not open faculty forum.'));
-            },
-          },
-          { label: 'College Admin', sub: 'Verification & domains', color: '#38BDF8', onPress: () => router.push('/college-admin') },
-          { label: 'Faculty Forums', sub: 'Club discussions', color: '#FCD34D', onPress: () => void openForumsPicker() },
+          { label: 'Manage Events', sub: 'Schedule & counts', color: '#FBBF24', onPress: () => router.push('/(manage)/manage-events') },
+          { label: 'Messages', sub: 'Direct 1:1 Post Office', color: '#93C5FD', onPress: () => router.push('/(student)/messages') },
           { label: 'Notifications', sub: unreadCount > 0 ? `${unreadCount} unread` : 'Inbox & prefs', color: '#FB923C', onPress: () => router.push('/(student)/notifications') },
-          { label: 'Clubs Counter', sub: 'Browse college clubs', color: '#D8B4FE', onPress: () => router.push('/(student)/clubs') },
-          { label: 'Events Wheel', sub: 'View published events', color: '#FDE047', onPress: () => router.push('/(student)/events') },
-          { label: 'Profile', sub: 'Faculty dossier', color: '#C084FC', onPress: () => router.push('/(student)/profile') },
+          { label: 'College Admin', sub: 'Policy & accounts', color: '#38BDF8', onPress: () => router.push('/college-admin') },
+          { label: 'Profile', sub: 'Administrator profile', color: '#C084FC', onPress: () => router.push('/(student)/profile') },
+        ]
+      : user.role === 'faculty'
+      ? [
+          { label: 'Manage Clubs', sub: 'Coordinators & roles', color: '#A855F7', onPress: () => router.push('/(manage)/manage-clubs') },
+          { label: 'Manage Events', sub: 'Create & registrations', color: '#FBBF24', onPress: () => router.push('/(manage)/manage-events') },
+          { label: 'College Fests', sub: 'Schedules & passes', color: '#F59E0B', onPress: () => router.push('/(student)/fests') },
+          {
+            label: 'Administrator Forum',
+            sub: 'Admins & coordinators',
+            color: '#60A5FA',
+            onPress: openAdminForum,
+          },
+          ...(hasResponsibilities
+            ? [
+                {
+                  label: 'My Responsibilities',
+                  sub: 'Clubs, roles & duties',
+                  color: '#A78BFA',
+                  onPress: () => router.push('/(student)/my-memberships'),
+                },
+              ]
+            : []),
+          ...(canScanAny
+            ? [
+                {
+                  label: 'Event Check-In (QR)',
+                  sub: 'Assigned scanner duty',
+                  color: '#34D399',
+                  onPress: () => router.push('/(student)/scanner' as never),
+                },
+              ]
+            : []),
+          { label: 'College Admin Request', sub: 'Apply if authorized', color: '#38BDF8', onPress: () => router.push('/college-admin') },
         ]
       : [
           { label: 'College Fests', sub: 'Sub-events & pass', color: '#F59E0B', onPress: () => router.push('/(student)/fests') },
-          { label: 'My Memberships', sub: 'Official club roles', color: '#A855F7', onPress: () => router.push('/(student)/my-memberships') },
+          {
+            label: hasResponsibilities ? 'My Responsibilities' : 'My Memberships',
+            sub: hasResponsibilities ? 'Club roles, verticals & duties' : 'Official club roles',
+            color: '#A855F7',
+            onPress: () => router.push('/(student)/my-memberships'),
+          },
           { label: 'My Applications', sub: 'Pending & past', color: '#EC4899', onPress: () => router.push('/(student)/my-applications') },
-          { label: 'Notifications', sub: unreadCount > 0 ? `${unreadCount} unread` : 'Inbox & prefs', color: '#FB923C', onPress: () => router.push('/(student)/notifications') },
-          { label: 'Calendar', sub: 'Personal & college', color: '#FACC15', onPress: () => router.push('/(student)/calendar') },
-          { label: 'Ticket Wallet', sub: 'Offline QR passes', color: '#38BDF8', onPress: () => router.push('/(student)/wallet') },
-          { label: 'Student Profile', sub: 'Library dossier', color: '#C084FC', onPress: () => router.push('/(student)/profile') },
-          { label: 'Direct Messages', sub: 'Post Office chats', color: '#60A5FA', onPress: () => router.push('/(student)/messages') },
-          { label: 'Teammates', sub: 'Campus Garden calls', color: '#4ADE80', onPress: () => router.push('/(student)/teammates') },
-          { label: 'Clubs Counter', sub: 'Railway Station', color: '#D8B4FE', onPress: () => router.push('/(student)/clubs') },
-          { label: 'Events Wheel', sub: 'London Eye', color: '#FBBF24', onPress: () => router.push('/(student)/events') },
-          { label: 'Forums', sub: 'Newspaper Office', color: '#FCD34D', onPress: () => void openForumsPicker() },
+          ...(canScanAny
+            ? [
+                {
+                  label: 'Event Check-In (QR)',
+                  sub: 'Assigned scanner duty',
+                  color: '#34D399',
+                  onPress: () => router.push('/(student)/scanner' as never),
+                },
+              ]
+            : []),
         ];
 
   return (
@@ -267,9 +437,144 @@ export default function HomeScreen() {
         fullScreen
         unreadNotices={unreadCount}
         isDark={isDark}
-        showHotspots={isActiveCollegeMember}
+        showHotspots={isActiveCollegeMember && !isCollegeAdmin}
+        hiddenIds={user.role === 'faculty' ? (['teams'] as const) : undefined}
+        labelOverrides={
+          user.role === 'faculty'
+            ? {
+                wallet: { label: 'Overview', building: 'Club Activity Overview', dotColor: '#34D399' },
+                forums: { label: 'Forums', building: 'Faculty Coordination Forum', dotColor: '#FBBF24' },
+              }
+            : undefined
+        }
         onSelect={handleTownSelect}
       />
+
+      {/* Primary Workspace Overlay for College Administrators (preserving CampusLine world aesthetic) */}
+      {isCollegeAdmin && isActiveCollegeMember ? (
+        <View
+          style={[
+            styles.adminWorkspaceVeil,
+            {
+              backgroundColor: isDark ? 'rgba(9, 12, 30, 0.72)' : 'rgba(246, 243, 255, 0.78)',
+            },
+          ]}
+        >
+          <ScrollView
+            contentContainerStyle={[
+              styles.adminScroll,
+              {
+                paddingTop: Math.max(insets.top, 10) + 68,
+                paddingBottom: Math.max(insets.bottom, 14) + 92,
+              },
+            ]}
+            showsVerticalScrollIndicator={false}
+          >
+            <Card>
+              <Text style={{ color: palette.text, fontSize: 18, fontWeight: '900' }}>
+                Administrator Workspace
+              </Text>
+              <Text style={{ color: palette.textMuted, fontSize: 12.5 }}>
+                {user.college?.name || 'Institution'} · Direct campus operations
+              </Text>
+              <View style={styles.adminActionGrid}>
+                <Pressable
+                  onPress={() => router.push('/(manage)/manage-events')}
+                  style={[styles.adminActionTile, { backgroundColor: isDark ? 'rgba(91,33,182,0.52)' : '#EDE9FE', borderColor: '#A855F7' }]}
+                >
+                  <Text style={[styles.adminTileTitle, { color: isDark ? '#F5F3FF' : '#4C1D95' }]}>Create Event</Text>
+                  <Text style={[styles.adminTileSub, { color: isDark ? '#DDD6FE' : '#6D28D9' }]}>Schedule, forms & capacity</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => router.push('/(student)/fests')}
+                  style={[styles.adminActionTile, { backgroundColor: isDark ? 'rgba(180,83,9,0.45)' : '#FEF3C7', borderColor: '#F59E0B' }]}
+                >
+                  <Text style={[styles.adminTileTitle, { color: isDark ? '#FFFBEB' : '#92400E' }]}>Create Fest</Text>
+                  <Text style={[styles.adminTileSub, { color: isDark ? '#FDE68A' : '#B45309' }]}>Passes & sub-events</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => router.push('/(student)/calendar')}
+                  style={[styles.adminActionTile, { backgroundColor: isDark ? 'rgba(30,64,175,0.45)' : '#DBEAFE', borderColor: '#60A5FA' }]}
+                >
+                  <Text style={[styles.adminTileTitle, { color: isDark ? '#EFF6FF' : '#1E3A8A' }]}>Calendar</Text>
+                  <Text style={[styles.adminTileSub, { color: isDark ? '#BFDBFE' : '#1D4ED8' }]}>Flexible entries & events</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => router.push({ pathname: '/college-admin', params: { tab: 'Clubs' } })}
+                  style={[styles.adminActionTile, { backgroundColor: isDark ? 'rgba(6,95,70,0.45)' : '#D1FAE5', borderColor: '#34D399' }]}
+                >
+                  <Text style={[styles.adminTileTitle, { color: isDark ? '#ECFDF5' : '#065F46' }]}>Create Clubs</Text>
+                  <Text style={[styles.adminTileSub, { color: isDark ? '#A7F3D0' : '#047857' }]}>Launch & assign leads</Text>
+                </Pressable>
+              </View>
+              <PrimaryButton title="Open Administrator Coordination Forum" onPress={openAdminForum} />
+            </Card>
+
+            <Card>
+              <Text style={{ color: palette.text, fontSize: 16, fontWeight: '900' }}>
+                Event Registration Overview ({adminOverview.length})
+              </Text>
+              <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+                Live registration & attendance counts
+              </Text>
+              {adminOverviewLoading ? (
+                <ActivityIndicator color={palette.primary} style={{ marginVertical: 10 }} />
+              ) : adminOverview.length === 0 ? (
+                <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+                  No college events created yet. Use Create Event above to get started.
+                </Text>
+              ) : (
+                adminOverview.map((ev) => {
+                  const totalRecs = ev.total_registration_records ?? ev.total_registrations;
+                  const extras: string[] = [];
+                  if (ev.attended_count > 0) extras.push(`Attended ${ev.attended_count}/${ev.confirmed_registrations}`);
+                  if (ev.pending_payment_registrations > 0) extras.push(`Pending pay: ${ev.pending_payment_registrations}`);
+                  if (ev.waitlist_offered_registrations > 0) extras.push(`WL offered: ${ev.waitlist_offered_registrations}`);
+                  if (ev.waitlisted_registrations > 0) extras.push(`Waitlist: ${ev.waitlisted_registrations}`);
+                  if (ev.refunded_registrations > 0) extras.push(`Refunded: ${ev.refunded_registrations}`);
+                  if (ev.cancelled_registrations > 0) extras.push(`Cancelled: ${ev.cancelled_registrations}`);
+                  if (totalRecs !== ev.confirmed_registrations) extras.push(`All records: ${totalRecs}`);
+                  return (
+                    <Pressable
+                      key={ev.id}
+                      onPress={() => router.push(`/(manage)/event-detail/${ev.id}` as never)}
+                      style={[
+                        styles.overviewRow,
+                        {
+                          borderColor: palette.border,
+                          backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : '#F8F7FF',
+                        },
+                      ]}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={{ color: palette.text, fontWeight: '800', fontSize: 14 }} numberOfLines={1}>
+                          {ev.title}
+                        </Text>
+                        <Text style={{ color: palette.textMuted, fontSize: 12 }} numberOfLines={1}>
+                          {ev.club_name} · {ev.start_at.slice(0, 10)} · {ev.is_paid ? 'Paid Event' : 'Free'}
+                        </Text>
+                        {extras.length > 0 ? (
+                          <Text style={{ color: palette.textMuted, fontSize: 11 }} numberOfLines={2}>
+                            {extras.join(' · ')}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ color: palette.primary, fontWeight: '900', fontSize: 14 }}>
+                          {ev.confirmed_registrations}/{ev.capacity}
+                        </Text>
+                        <Text style={{ color: palette.textMuted, fontSize: 10.5 }}>
+                          confirmed
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })
+              )}
+            </Card>
+          </ScrollView>
+        </View>
+      ) : null}
 
       {/* Lightweight Floating Top Identity & Shortcut Bar */}
       <View
@@ -390,23 +695,8 @@ export default function HomeScreen() {
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.sheetScroll}
             >
-              {/* Faculty / Founder Role Desk */}
-              {user.role === 'faculty_mgmt' ? (
-                <View style={styles.roleRow}>
-                  <Pressable
-                    onPress={() => navFromMenu(() => router.push('/(manage)/manage-clubs'))}
-                    style={[styles.roleBtn, { backgroundColor: '#5B21B6' }]}
-                  >
-                    <Text style={styles.roleBtnText}>Manage Clubs</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => navFromMenu(() => router.push('/(manage)/manage-events'))}
-                    style={[styles.roleBtn, { backgroundColor: '#B45309' }]}
-                  >
-                    <Text style={styles.roleBtnText}>Manage Events & QR</Text>
-                  </Pressable>
-                </View>
-              ) : user.role === 'founder' ? (
+              {/* Founder Command Shortcut (no duplicate role rows for Faculty/Admin) */}
+              {user.role === 'founder' ? (
                 <PrimaryButton
                   title="Open Founder Dashboard"
                   onPress={() => navFromMenu(() => router.push('/founder'))}
@@ -549,14 +839,16 @@ export default function HomeScreen() {
           <View style={[styles.modalCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <View style={styles.sheetHeader}>
               <Text style={[styles.sheetTitle, { color: palette.text }]}>
-                Newspaper Office · Forums
+                {user.role === 'faculty' ? 'Faculty Coordination Forum' : 'Newspaper Office · Forums'}
               </Text>
               <Pressable onPress={() => setForumsOpen(false)} hitSlop={8}>
                 <Text style={{ color: palette.textMuted, fontSize: 16, fontWeight: '800' }}>✕</Text>
               </Pressable>
             </View>
             <Text style={{ color: palette.textMuted, fontSize: 12.5, lineHeight: 18 }}>
-              Choose a club to enter its forums. Clubs you belong to appear first.
+              {user.role === 'faculty'
+                ? 'Choose a club you coordinate to open its private Faculty Coordination Forum.'
+                : 'Choose a club to open its student-only Open Club Forum. Joining does not grant club membership.'}
             </Text>
 
             {forumsError ? <Banner tone="error" text={forumsError} /> : null}
@@ -591,10 +883,21 @@ export default function HomeScreen() {
                     key={c.id}
                     onPress={() => {
                       setForumsOpen(false);
-                      router.push({
-                        pathname: '/(student)/forums/[clubId]',
-                        params: { clubId: c.id },
-                      });
+                      if (user.role === 'faculty' && c.forumId) {
+                        router.push({
+                          pathname: '/(student)/chat/[forumId]',
+                          params: {
+                            forumId: c.forumId,
+                            title: c.forumName || `${c.name} Coordination`,
+                            clubId: c.id,
+                          },
+                        });
+                      } else {
+                        router.push({
+                          pathname: '/(student)/forums/[clubId]',
+                          params: { clubId: c.id },
+                        });
+                      }
                     }}
                     style={[
                       styles.forumChoice,
@@ -608,11 +911,16 @@ export default function HomeScreen() {
                       <Text style={{ color: palette.text, fontWeight: '800', fontSize: 14 }} numberOfLines={1}>
                         {c.name}
                       </Text>
-                      <Text style={{ color: palette.textMuted, fontSize: 11.5 }}>{c.category}</Text>
+                      <Text style={{ color: palette.textMuted, fontSize: 11.5 }}>
+                        {c.category}
+                        {user.role === 'faculty' && c.unreadCount ? ` · ${c.unreadCount} unread` : ''}
+                      </Text>
                     </View>
                     {c.isMember ? (
                       <View style={styles.memberBadge}>
-                        <Text style={styles.memberBadgeText}>MEMBER</Text>
+                        <Text style={styles.memberBadgeText}>
+                          {user.role === 'faculty' ? 'OPEN CHAT' : 'MEMBER'}
+                        </Text>
                       </View>
                     ) : (
                       <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '700' }}>Open →</Text>
@@ -706,6 +1014,40 @@ const styles = StyleSheet.create({
     maxWidth: 460,
     alignSelf: 'center',
     zIndex: 18,
+  },
+  adminWorkspaceVeil: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 10,
+  },
+  adminScroll: {
+    paddingHorizontal: 14,
+    gap: 12,
+  },
+  adminActionGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginVertical: 4,
+  },
+  adminActionTile: {
+    width: '48%',
+    flexGrow: 1,
+    borderWidth: 1.3,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    gap: 3,
+  },
+  adminTileTitle: { fontSize: 14, fontWeight: '900' },
+  adminTileSub: { fontSize: 11.5, fontWeight: '600' },
+  overviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   toastWrap: {
     position: 'absolute',

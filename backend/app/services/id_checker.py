@@ -153,3 +153,59 @@ def analyze_id_and_selfie(
         auto_decision=auto_decision,
         summary=summary,
     )
+
+
+def analyze_student_id_card(*, id_card_bytes: bytes) -> IDCheckResult:
+    """Validate a student's single college ID card photo (no selfie, no face match, no founder review)."""
+    settings = get_settings()
+    flags: list[str] = []
+
+    with Image.open(io.BytesIO(id_card_bytes)) as id_img:
+        id_rgb = id_img.convert("RGB")
+        id_w, id_h = id_rgb.size
+        id_gray = np.asarray(id_rgb.convert("L"), dtype=np.float32)
+
+    blur_id = round(_laplacian_variance(id_gray), 2)
+    glare_id = round(_glare_ratio(id_gray), 4)
+    spoof_risk = _screen_grid_risk(id_gray)
+    aspect = id_w / max(id_h, 1)
+    crop_ok = (
+        id_w >= settings.id_min_width
+        and id_h >= settings.id_min_height
+        and 0.55 <= aspect <= 2.6
+    )
+
+    if not crop_ok:
+        flags.append(f"id_dimensions_advisory ({id_w}x{id_h}, aspect={aspect:.2f})")
+    if blur_id < settings.id_blur_min_variance:
+        flags.append(f"id_blur_advisory (var={blur_id})")
+    if glare_id > settings.id_glare_max_ratio:
+        flags.append(f"id_glare_advisory ({glare_id:.1%})")
+
+    summary = {
+        "mode": "student_id_only",
+        "selfie_required": False,
+        "face_match_required": False,
+        "founder_review_required": False,
+        "id_dimensions": [id_w, id_h],
+        "id_blur_variance": blur_id,
+        "id_glare_ratio": glare_id,
+        "screen_moire_advisory_risk": spoof_risk,
+        "flags": flags,
+        "note": (
+            "Student ID-card-only submission. Live selfie capture, face matching, and founder review "
+            "are not required for students from verified colleges."
+        ),
+    }
+
+    return IDCheckResult(
+        blur_score=blur_id,
+        glare_ratio=glare_id,
+        crop_ok=crop_ok,
+        ocr_text_excerpt=None,
+        face_match_score=None,
+        spoof_risk_score=spoof_risk,
+        ai_gen_risk_score=None,
+        auto_decision="review",
+        summary=summary,
+    )

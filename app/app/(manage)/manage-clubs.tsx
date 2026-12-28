@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import {
@@ -13,7 +13,7 @@ import {
 import { formatRoleLabel, formatTimestampInCollegeTz } from '@/components/clubs/formatters';
 import { useAuth } from '@/context/AuthContext';
 import { SERIF_FONT } from '@/theme/destinations';
-import type { ClubDetail, ClubHandover, ClubJoiningMode, ClubSummary, PageOut } from '@/types/clubs';
+import type { ClubHandover, ClubSummary, PageOut } from '@/types/clubs';
 
 export default function ManageClubsScreen() {
   const { user, accessToken } = useAuth();
@@ -27,16 +27,8 @@ export default function ManageClubsScreen() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busyHandoverId, setBusyHandoverId] = useState<string | null>(null);
 
-  // Create Club form
-  const [showCreate, setShowCreate] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [slug, setSlug] = useState('');
-  const [category, setCategory] = useState('General');
-  const [tagline, setTagline] = useState('');
-  const [description, setDescription] = useState('');
-  const [ticketColor, setTicketColor] = useState('#0F5C75');
-  const [joiningMode, setJoiningMode] = useState<ClubJoiningMode>('application');
+  // Only College Administrators may create official college clubs (via /college-admin -> Clubs).
+  const isCollegeAdmin = user?.role === 'college_admin';
 
   const loadWorkspace = useCallback(async (opts?: { silent?: boolean }) => {
     if (!accessToken) return;
@@ -66,51 +58,6 @@ export default function ManageClubsScreen() {
       void loadWorkspace({ silent: true });
     }, [loadWorkspace])
   );
-
-  const handleCreateClub = async () => {
-    if (!accessToken || creating) return;
-    setError(null);
-    setFeedback(null);
-    const cleanName = name.trim();
-    const cleanSlug = slug.trim().toLowerCase();
-    if (cleanName.length < 2 || !/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(cleanSlug)) {
-      setError('Enter a club name (2+ chars) and valid slug (e.g., robotics-club).');
-      return;
-    }
-    if (ticketColor.trim() && !/^#[0-9A-Fa-f]{6}$/.test(ticketColor.trim())) {
-      setError('Ticket color must be a 6-digit hex code like #0F5C75.');
-      return;
-    }
-    setCreating(true);
-    try {
-      const created = await apiRequest<ClubDetail>('/manage/clubs', {
-        method: 'POST',
-        token: accessToken,
-        body: JSON.stringify({
-          name: cleanName,
-          slug: cleanSlug,
-          category: category.trim() || 'General',
-          short_tagline: tagline.trim() || null,
-          description: description.trim(),
-          ticket_color: ticketColor.trim() || null,
-          joining_mode: joiningMode,
-          application_form_json: [],
-        }),
-      });
-      setName('');
-      setSlug('');
-      setTagline('');
-      setDescription('');
-      setJoiningMode('application');
-      setShowCreate(false);
-      setFeedback(`Created "${created.name}". You are its Faculty Coordinator.`);
-      void loadWorkspace({ silent: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create club.');
-    } finally {
-      setCreating(false);
-    }
-  };
 
   const respondHandover = async (h: ClubHandover, decision: 'accepted' | 'declined') => {
     if (!accessToken || busyHandoverId) return;
@@ -155,88 +102,20 @@ export default function ManageClubsScreen() {
       {error ? <DestBanner theme="clubs" tone="error" text={error} /> : null}
       {feedback ? <DestBanner theme="clubs" tone="success" text={feedback} /> : null}
 
-      <DestButton
-        theme="clubs"
-        title={showCreate ? 'Cancel New Club' : '+ Create a Club'}
-        variant={showCreate ? 'secondary' : 'primary'}
-        onPress={() => setShowCreate((v) => !v)}
-      />
-
-      {showCreate ? (
+      {isCollegeAdmin ? (
+        <DestButton
+          theme="clubs"
+          title="Create Official Club in College Admin"
+          onPress={() => router.push('/college-admin')}
+        />
+      ) : (
         <DestPanel theme="clubs">
-          <Text style={[styles.sectionTitle, { color: t.accent, fontFamily: SERIF_FONT }]}>
-            Charter New Club
+          <Text style={{ color: t.textMuted, fontSize: 12.5, lineHeight: 18 }}>
+            Official college clubs are created by your College Administrator, who sends Faculty Coordinator
+            and Faculty Advisor invitations for acceptance.
           </Text>
-          <TextInput
-            value={name}
-            onChangeText={setName}
-            placeholder="Club name (e.g., Robotics Guild)"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
-          <TextInput
-            value={slug}
-            onChangeText={setSlug}
-            placeholder="URL slug (e.g., robotics-guild)"
-            placeholderTextColor={t.textMuted}
-            autoCapitalize="none"
-            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
-          <TextInput
-            value={category}
-            onChangeText={setCategory}
-            placeholder="Category (e.g., Tech, Cultural)"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
-          <TextInput
-            value={tagline}
-            onChangeText={setTagline}
-            placeholder="Short tagline (optional)"
-            placeholderTextColor={t.textMuted}
-            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
-          <TextInput
-            value={description}
-            onChangeText={setDescription}
-            placeholder="Description"
-            placeholderTextColor={t.textMuted}
-            multiline
-            style={[styles.input, styles.textarea, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
-          <TextInput
-            value={ticketColor}
-            onChangeText={setTicketColor}
-            placeholder="Ticket hex color (#0F5C75)"
-            placeholderTextColor={t.textMuted}
-            autoCapitalize="characters"
-            style={[styles.input, { backgroundColor: t.surfaceAlt, borderColor: t.border, color: t.text }]}
-          />
-          <View style={styles.modeRow}>
-            {(['application', 'open'] as const).map((m) => {
-              const active = joiningMode === m;
-              return (
-                <Pressable
-                  key={m}
-                  onPress={() => setJoiningMode(m)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: active ? t.accent : t.surfaceAlt,
-                      borderColor: active ? t.accent : t.border,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: active ? t.onAccent : t.text, fontWeight: '700', fontSize: 12.5 }}>
-                    {m === 'open' ? 'Open Joining (JOIN)' : 'Application Required (APPLY)'}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <DestButton theme="clubs" title="Create Club" loading={creating} onPress={() => void handleCreateClub()} />
         </DestPanel>
-      ) : null}
+      )}
 
       {incoming.length > 0 ? (
         <DestPanel theme="clubs">
@@ -282,7 +161,7 @@ export default function ManageClubsScreen() {
       ) : managedClubs.length === 0 ? (
         <DestPanel theme="clubs">
           <Text style={{ color: t.textMuted, fontSize: 13.5, lineHeight: 20 }}>
-            You are not a faculty coordinator or advisor for any club yet. Create one above to get started.
+            You are not a faculty coordinator or advisor for any club yet. Ask your College Administrator to send you an invitation.
           </Text>
         </DestPanel>
       ) : (

@@ -46,6 +46,11 @@ async def upload_my_avatar(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
+    """Upload a separate non-ID profile avatar for students or faculty.
+
+    Never overwrites, deletes, or modifies the private encrypted college ID document
+    stored in `id_verifications.id_card_file_id`.
+    """
     assert user.college_id is not None
     clean_bytes, out_ct = await _read_and_sanitize(file)
     rec = store_encrypted_file(
@@ -71,7 +76,20 @@ def get_user_avatar(user_id: UUID, user: User = Depends(require_college_member),
     f = db.query(EncryptedFile).filter(EncryptedFile.id == target.avatar_file_id, EncryptedFile.college_id == user.college_id).first()
     if f is None:
         raise HTTPException(status_code=404, detail="Avatar file missing.")
+    # Private college ID card photos used as student identity photos are NEVER exposed to other students.
+    if f.purpose == "id_card" and target.id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student ID images are private and restricted to authorized verification staff.",
+        )
     data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="avatar_view")
+    if f.purpose == "id_card":
+        db.commit()
+        return Response(
+            content=data,
+            media_type=f.content_type,
+            headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
+        )
     return Response(content=data, media_type=f.content_type)
 
 

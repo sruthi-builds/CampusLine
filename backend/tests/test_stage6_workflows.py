@@ -57,11 +57,11 @@ def s6_env(tmp_path, monkeypatch):
         db.add(CollegeDomain(college_id=c1.id, domain="alphau.edu.in", is_active=True))
         db.add(CollegeDomain(college_id=c2.id, domain="betau.edu.in", is_active=True))
         pwd = hash_password("TestPass#2026")
-        fac1 = User(college_id=c1.id, email="fac1@alphau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Dr. One")
-        fac2 = User(college_id=c1.id, email="fac2@alphau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Dr. Two")
+        fac1 = User(college_id=c1.id, email="fac1@alphau.edu.in", password_hash=pwd, role="college_admin", status="active", name="Dr. One")
+        fac2 = User(college_id=c1.id, email="fac2@alphau.edu.in", password_hash=pwd, role="faculty", status="active", name="Dr. Two")
         s1 = User(college_id=c1.id, email="s1@alphau.edu.in", password_hash=pwd, role="student", status="active", name="Stu One")
         s2 = User(college_id=c1.id, email="s2@alphau.edu.in", password_hash=pwd, role="student", status="active", name="Stu Two")
-        fac_b = User(college_id=c2.id, email="fac@betau.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Dr. Beta")
+        fac_b = User(college_id=c2.id, email="fac@betau.edu.in", password_hash=pwd, role="faculty", status="active", name="Dr. Beta")
         founder = User(college_id=None, email="founder@campusline.app", password_hash=pwd, role="founder", status="active", name="Founder")
         db.add_all([fac1, fac2, s1, s2, fac_b, founder])
         db.flush()
@@ -102,8 +102,10 @@ def test_college_admin_policy_and_deep_link_verification(s6_env):
     fac_b_h = login("fac@betau.edu.in")
     founder_h = login("founder@campusline.app")
 
-    # 1. Faculty requests college admin -> founder approves
-    req = client.post("/api/v1/college-admin/requests", headers=fac1_h, json={"reason": "Dean representative"})
+    # 1. Existing college_admin gets 409 on redundant request; faculty (fac2) requests -> founder approves
+    assert client.post("/api/v1/college-admin/requests", headers=fac1_h, json={"reason": "Already admin"}).status_code == 409
+    fac2_h = login("fac2@alphau.edu.in")
+    req = client.post("/api/v1/college-admin/requests", headers=fac2_h, json={"reason": "Dean representative"})
     assert req.status_code == 201, req.text
     rid = req.json()["id"]
     dec = client.post(f"/api/v1/founder/college-admin-requests/{rid}/decision", headers=founder_h, json={"decision": "approved"})
@@ -172,9 +174,9 @@ def test_notifications_unread_count_and_faculty_rbac_and_calendar(s6_env):
     assert r_all["unread_count"] == 0
     assert client.get("/api/v1/notifications/unread-count", headers=fac1_h).json()["unread_count"] == 0
 
-    # 2. Faculty blocked from student-only DM endpoints
-    assert client.get("/api/v1/social/dm", headers=fac1_h).status_code == 403
-    assert client.post("/api/v1/social/dm", headers=fac1_h, json={"target_user_id": ids["s1_id"]}).status_code == 403
+    # 2. 1:1 Direct Messaging removed in Phase 2 (returns 404 for everyone)
+    assert client.get("/api/v1/social/dm", headers=fac1_h).status_code == 404
+    assert client.post("/api/v1/social/dm", headers=fac1_h, json={"target_user_id": ids["s1_id"]}).status_code == 404
 
     # 3. Calendar returns events, fests & responsibilities for faculty
     client.post(
@@ -241,9 +243,10 @@ def test_single_pass_fest_and_payment_analytics_and_event_conflicts(s6_env):
 
     fa = client.get(f"/api/v1/fests/{fest_id}/analytics", headers=fac1_h).json()
     assert fa["confirmed_passes"] == 1
-    assert fa["successful_payments"] == 1
-    assert fa["amount_received_paise"] == 25000
-    assert fa["transactions"][0]["payer_email"] == "s1@alphau.edu.in"
+    assert fa["total_registrations"] == 1
+    assert "amount_received_paise" not in fa
+    assert "refunded_amount_paise" not in fa
+    assert "transactions" not in fa
 
     # 2. Event conflict detection & analytics
     start = now + timedelta(days=4)
@@ -275,25 +278,29 @@ def test_coordinator_invitations_teams_and_community_forums(s6_env):
 
     # 1. Limits & invitation-based student coordinator appointment (not silent!)
     assert client.patch(f"/api/v1/manage/clubs/{ids['club_id']}/limits", headers=fac1_h, json={"max_student_coordinators": 1}).status_code == 200
-    inv = client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations", headers=fac1_h, json={"to_user_id": ids["s1_id"], "role": "student_coordinator"})
+    inv = client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations", headers=fac1_h, json={"to_user_id": ids["s1_id"], "role": "club_head"})
     assert inv.status_code == 201, inv.text
     inv_id = inv.json()["id"]
 
     # Before accepting, student 1 has NO coordinator role
     assert client.get("/api/v1/clubs/my/memberships", headers=s1_h).json() == []
     assert client.post(f"/api/v1/clubs/invitations/{inv_id}/respond", headers=s1_h, json={"decision": "accepted"}).status_code == 200
-    assert any(m["role"] == "student_coordinator" for m in client.get("/api/v1/clubs/my/memberships", headers=s1_h).json())
+    assert any(m["role"] == "club_head" for m in client.get("/api/v1/clubs/my/memberships", headers=s1_h).json())
 
     # Limit of 1 blocks inviting a second student coordinator
-    over = client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations", headers=fac1_h, json={"to_user_id": ids["s2_id"], "role": "student_coordinator"})
+    over = client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations", headers=fac1_h, json={"to_user_id": ids["s2_id"], "role": "club_head"})
     assert over.status_code == 409
 
-    # 2. Student coordinator provisions community forums -> CANNOT see faculty_coordinators forum!
+    # 2. Provision community forums -> active Club Head (s1) IS included in faculty_coordinators;
+    #    ordinary student (s2) CANNOT see or read faculty_coordinators!
     prov = client.post(f"/api/v1/clubs/{ids['club_id']}/forums/provision-community", headers=fac1_h).json()
     fac_forum_id = next(f["id"] for f in prov["forums"] if f["forum_type"] == "faculty_coordinators")
     stu_forums = client.get(f"/api/v1/forums?club_id={ids['club_id']}", headers=s1_h).json()
-    assert not any(f["forum_type"] == "faculty_coordinators" for f in stu_forums)
-    assert client.get(f"/api/v1/forums/{fac_forum_id}/messages", headers=s1_h).status_code == 404
+    assert any(f["forum_type"] == "faculty_coordinators" for f in stu_forums)
+    assert client.get(f"/api/v1/forums/{fac_forum_id}/messages", headers=s1_h).status_code == 200
+    s2_forums = client.get(f"/api/v1/forums?club_id={ids['club_id']}", headers=s2_h).json()
+    assert not any(f["forum_type"] == "faculty_coordinators" for f in s2_forums)
+    assert client.get(f"/api/v1/forums/{fac_forum_id}/messages", headers=s2_h).status_code == 404
 
     # 3. College-wide faculty forum strictly faculty-only
     assert client.get("/api/v1/forums/college-faculty", headers=s1_h).status_code == 403
@@ -326,13 +333,19 @@ def test_pr12_review_fixes_security_and_edge_cases(s6_env):
     founder_h = login("founder@campusline.app")
     now = datetime.now(UTC)
 
-    # 1. auto_approve_enabled=True rejected with 422; disabled faculty cannot be approved as college admin; revoke works.
-    req = client.post("/api/v1/college-admin/requests", headers=fac1_h, json={"reason": "Rep"})
-    rid = req.json()["id"]
-    assert client.post(f"/api/v1/founder/college-admin-requests/{rid}/decision", headers=founder_h, json={"decision": "approved"}).status_code == 200
+    # 1. auto_approve_enabled=True rejected with 422; disabled faculty cannot be approved as college admin; revoke + reappoint works.
     assert client.put("/api/v1/college-admin/policy", headers=fac1_h, json={"auto_approve_enabled": True}).status_code == 422
     assert client.post(f"/api/v1/founder/college-admins/{ids['fac1_id']}/revoke", headers=founder_h, json={"suspended": False, "reason": "Rotation"}).status_code == 200
     assert client.get("/api/v1/college-admin/policy", headers=fac1_h).status_code == 403
+    # Founder re-appoints fac1 as primary college admin for downstream fest checks
+    assert (
+        client.post(
+            f"/api/v1/founder/colleges/{ids['c1_id']}/primary-admin",
+            headers=founder_h,
+            json={"user_id": ids["fac1_id"], "reason": "Reappointed"},
+        ).status_code
+        == 200
+    )
 
     # Disabled faculty request cannot be approved
     r2 = client.post("/api/v1/college-admin/requests", headers=fac2_h, json={"reason": "Pending"})
@@ -344,8 +357,8 @@ def test_pr12_review_fixes_security_and_edge_cases(s6_env):
     assert client.post(f"/api/v1/founder/college-admin-requests/{r2.json()['id']}/decision", headers=founder_h, json={"decision": "approved"}).status_code == 409
 
     # 2. Direct silent /manage/clubs/{club_id}/roles is closed (409) & invitation cancellation works.
-    assert client.post(f"/api/v1/manage/clubs/{ids['club_id']}/roles", headers=fac1_h, json={"user_id": ids["s1_id"], "role": "student_coordinator"}).status_code == 409
-    inv = client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations", headers=fac1_h, json={"to_user_id": ids["s1_id"], "role": "student_coordinator"}).json()
+    assert client.post(f"/api/v1/manage/clubs/{ids['club_id']}/roles", headers=fac1_h, json={"user_id": ids["s1_id"], "role": "club_head"}).status_code == 409
+    inv = client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations", headers=fac1_h, json={"to_user_id": ids["s1_id"], "role": "club_head"}).json()
     assert client.post(f"/api/v1/manage/clubs/{ids['club_id']}/invitations/{inv['id']}/cancel", headers=fac1_h).status_code == 200
     assert client.post(f"/api/v1/clubs/invitations/{inv['id']}/respond", headers=s1_h, json={"decision": "accepted"}).status_code == 409
 
@@ -424,8 +437,8 @@ def test_stage6_postgres_rls_and_concurrency():
             CollegeDomain(college_id=c1.id, domain=f"{c1.slug}.edu.in", is_active=True),
             CollegeDomain(college_id=c2.id, domain=f"{c2.slug}.edu.in", is_active=True),
         ])
-        fac1 = User(college_id=c1.id, email=f"fac@{c1.slug}.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Fac A", is_college_admin=True)
-        fac2 = User(college_id=c2.id, email=f"fac@{c2.slug}.edu.in", password_hash=pwd, role="faculty_mgmt", status="active", name="Fac B", is_college_admin=True)
+        fac1 = User(college_id=c1.id, email=f"fac@{c1.slug}.edu.in", password_hash=pwd, role="college_admin", status="active", name="Fac A", is_college_admin=True)
+        fac2 = User(college_id=c2.id, email=f"fac@{c2.slug}.edu.in", password_hash=pwd, role="college_admin", status="active", name="Fac B", is_college_admin=True)
         s1 = User(college_id=c1.id, email=f"s1@{c1.slug}.edu.in", password_hash=pwd, role="student", status="active", name="Stu 1")
         s2 = User(college_id=c1.id, email=f"s2@{c1.slug}.edu.in", password_hash=pwd, role="student", status="active", name="Stu 2")
         db.add_all([fac1, fac2, s1, s2])
@@ -464,8 +477,8 @@ def test_stage6_postgres_rls_and_concurrency():
         from app.models.stage2 import ClubRoleInvitation
 
         with MigSession() as db:
-            i1 = ClubRoleInvitation(college_id=c1_id, club_id=club_id, from_user_id=fac1_id, to_user_id=s1_id, role="student_coordinator", status="pending")
-            i2 = ClubRoleInvitation(college_id=c1_id, club_id=club_id, from_user_id=fac1_id, to_user_id=s2_id, role="student_coordinator", status="pending")
+            i1 = ClubRoleInvitation(college_id=c1_id, club_id=club_id, from_user_id=fac1_id, to_user_id=s1_id, role="club_head", status="pending")
+            i2 = ClubRoleInvitation(college_id=c1_id, club_id=club_id, from_user_id=fac1_id, to_user_id=s2_id, role="club_head", status="pending")
             db.add_all([i1, i2])
             db.commit()
             i1_id, i2_id = i1.id, i2.id

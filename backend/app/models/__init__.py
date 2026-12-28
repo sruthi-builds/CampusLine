@@ -8,6 +8,8 @@ from app.models.stage1 import (
     FacultyProfile,
     IDFileAccessLog,
     IDVerification,
+    InstitutionApplication,
+    InstitutionOnboardingDocument,
     Notification,
     PasswordReset,
     Report,
@@ -23,6 +25,7 @@ from app.models.stage2 import (
     ClubRole,
     ClubVisit,
 )
+from app.models.stage3 import EventScanner
 
 __all__ = [
     "AuditLog",
@@ -37,9 +40,12 @@ __all__ = [
     "CollegeDomain",
     "EmailVerification",
     "EncryptedFile",
+    "EventScanner",
     "FacultyProfile",
     "IDFileAccessLog",
     "IDVerification",
+    "InstitutionApplication",
+    "InstitutionOnboardingDocument",
     "Notification",
     "PasswordReset",
     "Report",

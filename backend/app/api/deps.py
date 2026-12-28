@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db, set_rls_context
 from app.core.security import decode_access_token
-from app.models.stage1 import User, UserSession
+from app.models.stage1 import College, User, UserSession
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -48,6 +48,7 @@ def get_current_user(
         college_id=college_id,
         is_founder=(role == "founder"),
         current_user_id=user_id,
+        current_user_role=role,
     )
 
     session_row = (
@@ -79,6 +80,7 @@ def get_current_user(
         college_id=user.college_id,
         is_founder=(user.role == "founder"),
         current_user_id=user.id,
+        current_user_role=user.role,
     )
     session_row.last_used_at = now
     return user
@@ -96,7 +98,39 @@ def get_current_session_id(
         raise _unauthorized()
 
 
-def require_active_user(user: User = Depends(get_current_user)) -> User:
+def get_college_gate_error(db: Session, user: User) -> str | None:
+    """Authoritative backend check for college verification & suspension status.
+
+    Returns None when access is allowed, or a user-facing error message when blocked.
+    Founders have no college_id and are unaffected.
+    """
+    if user.role == "founder" or user.college_id is None:
+        return None
+    college = db.query(College).filter(College.id == user.college_id).first()
+    if college is None or not college.is_active:
+        return (
+            "Your college isn't verified yet. "
+            "Access will become available after your institution is verified."
+        )
+    if college.verification_suspended:
+        return (
+            "Your college's verification is currently suspended. "
+            "Access is temporarily unavailable until verification resumes."
+        )
+    return None
+
+
+def require_active_user(
+    user: User = Depends(get_current_user),
+    db: Session | None = Depends(get_db),
+) -> User:
+    if isinstance(db, Session):
+        college_err = get_college_gate_error(db, user)
+        if college_err is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=college_err,
+            )
     if user.status != "active":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -115,8 +149,8 @@ def require_founder(user: User = Depends(get_current_user)) -> User:
 
 
 def require_college_member(user: User = Depends(require_active_user)) -> User:
-    """Allow active student or faculty/management accounts belonging to a college."""
-    if user.role not in ("student", "faculty_mgmt") or user.college_id is None:
+    """Allow active student, faculty, or college_admin accounts belonging to a college."""
+    if user.role not in ("student", "faculty", "college_admin") or user.college_id is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Active college member account required",
@@ -134,11 +168,25 @@ def require_student(user: User = Depends(require_active_user)) -> User:
     return user
 
 
-def require_faculty_mgmt(user: User = Depends(require_active_user)) -> User:
-    """Allow only active faculty or management accounts belonging to a college."""
-    if user.role != "faculty_mgmt" or user.college_id is None:
+def require_college_admin(user: User = Depends(require_active_user)) -> User:
+    """Allow only active primary/additional college_admin accounts scoped to their college."""
+    if user.role != "college_admin" or user.college_id is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Faculty or management account required",
+            detail="College administrator account required",
         )
     return user
+
+
+def require_faculty_or_admin(user: User = Depends(require_active_user)) -> User:
+    """Allow active faculty or college_admin accounts belonging to a college."""
+    if user.role not in ("faculty", "college_admin") or user.college_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Faculty or college administrator account required",
+        )
+    return user
+
+
+# Backwards-compatible alias while routes transition from legacy naming
+require_faculty_mgmt = require_faculty_or_admin

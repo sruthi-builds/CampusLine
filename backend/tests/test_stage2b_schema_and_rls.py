@@ -44,9 +44,9 @@ PG_APP_URL = os.getenv("TEST_STAGE2B_APP_URL") or os.getenv("TEST_STAGE2A_APP_UR
 
 
 def test_student_coordinator_has_manage_application_forms_but_not_edit_club():
-    student_caps = ROLE_CAPABILITIES["student_coordinator"]
+    student_caps = ROLE_CAPABILITIES["club_head"]
     faculty_caps = ROLE_CAPABILITIES["faculty_coordinator"]
-    advisor_caps = ROLE_CAPABILITIES["advisor"]
+    advisor_caps = ROLE_CAPABILITIES["faculty_advisor"]
     member_caps = ROLE_CAPABILITIES["member"]
 
     assert ClubCapability.MANAGE_APPLICATION_FORMS in student_caps
@@ -146,9 +146,9 @@ def test_stage2b_joining_mode_and_scoped_founder_recovery_rls():
 
             founder_active = mk(None, f"fa.{tag}@campusline.app", "founder", "active")
             founder_disabled = mk(None, f"fd.{tag}@campusline.app", "founder", "disabled")
-            fac1 = mk(c1.id, f"f1.{tag}@s2ba.edu", "faculty_mgmt")
-            fac1_new = mk(c1.id, f"f1n.{tag}@s2ba.edu", "faculty_mgmt")
-            fac2 = mk(c2.id, f"f2.{tag}@s2bb.edu", "faculty_mgmt")
+            fac1 = mk(c1.id, f"f1.{tag}@s2ba.edu", "faculty")
+            fac1_new = mk(c1.id, f"f1n.{tag}@s2ba.edu", "faculty")
+            fac2 = mk(c2.id, f"f2.{tag}@s2bb.edu", "faculty")
             stu1 = mk(c1.id, f"s1.{tag}@s2ba.edu", "student")
 
             club_a = Club(

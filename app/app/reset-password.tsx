@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform } from 'react-native';
+import * as Linking from 'expo-linking';
 import { router, useLocalSearchParams } from 'expo-router';
 import { apiRequest } from '@/api/client';
 import {
@@ -12,6 +13,7 @@ import {
 
 export default function ResetPasswordScreen() {
   const params = useLocalSearchParams<{ token?: string }>();
+  const incomingUrl = Linking.useURL();
   const [token, setToken] = useState(params.token || '');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -22,8 +24,16 @@ export default function ResetPasswordScreen() {
   useEffect(() => {
     if (typeof params.token === 'string' && params.token.trim().length > 0) {
       setToken(params.token.trim());
+      return;
     }
-  }, [params.token]);
+    if (incomingUrl) {
+      const parsed = Linking.parse(incomingUrl);
+      const qTok = parsed.queryParams?.token;
+      if (typeof qTok === 'string' && qTok.trim().length > 0) {
+        setToken(qTok.trim());
+      }
+    }
+  }, [incomingUrl, params.token]);
 
   const onSubmit = async () => {
     setError(null);

@@ -14,13 +14,19 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_college_member, require_faculty_mgmt, require_student
+from app.api.deps import (
+    require_college_admin,
+    require_college_member,
+    require_faculty_or_admin,
+    require_student,
+)
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.stage1 import User
 from app.models.stage2 import Club
 from app.models.stage3 import Event, EventRegistration
 from app.models.stage4 import (
+    AdminCalendarEntry,
     ExtendedProfile,
     Fest,
     FestCoordinator,
@@ -70,12 +76,30 @@ class FestCreateRequest(BaseModel):
     description: str = Field(default="", max_length=2000)
     start_at: datetime
     end_at: datetime
+    reg_close_at: datetime | None = None
     od_per_day: bool = True
     max_sub_events_per_club: int | None = Field(default=None, ge=1, le=50)
     is_paid: bool = False
     pass_price_paise: int = Field(default=0, ge=0)
     pass_capacity: int = Field(default=500, ge=1, le=50000)
     is_published: bool = True
+
+
+class FestUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    reg_close_at: datetime | None = None
+    clear_reg_close_at: bool = False
+    od_per_day: bool | None = None
+    is_published: bool | None = None
+
+
+def _to_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 class FestCoordinatorAssignRequest(BaseModel):
@@ -104,18 +128,179 @@ def get_my_profile(user: User = Depends(require_college_member), db: Session = D
         EventRegistration.user_id == user.id,
         EventRegistration.status == "confirmed",
     ).scalar() or 0
+    from app.models.stage1 import College, CollegeAdminAppointment, IDVerification
+    from app.models.stage2 import ClubRole, ClubTeam, ClubTeamMember
+    from app.services.club_authz import get_effective_capabilities
+
+    id_photo_locked = bool(
+        db.query(IDVerification.id)
+        .filter(
+            IDVerification.user_id == user.id,
+            IDVerification.status.in_(("approved", "pending")),
+        )
+        .first()
+        is not None
+    )
+    college = db.query(College).filter(College.id == user.college_id).first() if user.college_id else None
+    admin_appts = (
+        db.query(CollegeAdminAppointment)
+        .filter(
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == user.id,
+            CollegeAdminAppointment.status.in_(("active", "pending")),
+        )
+        .all()
+    )
+    historical_admin_appts = (
+        db.query(CollegeAdminAppointment)
+        .filter(
+            CollegeAdminAppointment.college_id == user.college_id,
+            CollegeAdminAppointment.user_id == user.id,
+            CollegeAdminAppointment.status.in_(("revoked", "declined")),
+        )
+        .order_by(CollegeAdminAppointment.created_at.desc())
+        .all()
+    )
+    role_rows = (
+        db.query(ClubRole, Club.name)
+        .join(Club, Club.id == ClubRole.club_id)
+        .filter(
+            ClubRole.college_id == user.college_id,
+            ClubRole.user_id == user.id,
+            ClubRole.removed_at.is_(None),
+        )
+        .all()
+    )
+    hist_role_rows = (
+        db.query(ClubRole, Club.name)
+        .join(Club, Club.id == ClubRole.club_id)
+        .filter(
+            ClubRole.college_id == user.college_id,
+            ClubRole.user_id == user.id,
+            ClubRole.removed_at.is_not(None),
+        )
+        .order_by(ClubRole.removed_at.desc())
+        .all()
+    )
+    club_positions = []
+    effective_perms_by_club: dict[str, list[str]] = {}
+    for rr, cname in role_rows:
+        _, caps = get_effective_capabilities(db, rr.club_id, rr.college_id, user.id, user_role=user.role)
+        cap_list = sorted(c.value for c in caps)
+        effective_perms_by_club[str(rr.club_id)] = cap_list
+        club_positions.append(
+            {
+                "club_id": str(rr.club_id),
+                "club_name": cname,
+                "role": rr.role,
+                "custom_title": rr.custom_title,
+                "permissions": cap_list,
+                "delegated_permissions": sorted(k for k, v in (rr.permissions_json or {}).items() if v is True),
+                "appointed_at": rr.created_at.isoformat(),
+            }
+        )
+    historical_club_positions = [
+        {
+            "club_id": str(rr.club_id),
+            "club_name": cname,
+            "role": rr.role,
+            "custom_title": rr.custom_title,
+            "created_at": rr.created_at.isoformat(),
+            "removed_at": rr.removed_at.isoformat() if rr.removed_at else None,
+            "removal_reason": rr.removal_reason,
+        }
+        for rr, cname in hist_role_rows
+    ]
+    vert_rows = (
+        db.query(ClubTeamMember, ClubTeam, Club.name)
+        .join(ClubTeam, ClubTeam.id == ClubTeamMember.team_id)
+        .join(Club, Club.id == ClubTeam.club_id)
+        .filter(
+            ClubTeamMember.college_id == user.college_id,
+            ClubTeamMember.user_id == user.id,
+            ClubTeamMember.status == "accepted",
+        )
+        .all()
+    )
+    hist_vert_rows = (
+        db.query(ClubTeamMember, ClubTeam, Club.name)
+        .join(ClubTeam, ClubTeam.id == ClubTeamMember.team_id)
+        .join(Club, Club.id == ClubTeam.club_id)
+        .filter(
+            ClubTeamMember.college_id == user.college_id,
+            ClubTeamMember.user_id == user.id,
+            ClubTeamMember.status.in_(("removed", "declined")),
+        )
+        .order_by(ClubTeamMember.responded_at.desc())
+        .all()
+    )
+    vertical_memberships = [
+        {
+            "vertical_id": str(vt.id),
+            "vertical_name": vt.name,
+            "club_id": str(vt.club_id),
+            "club_name": cname,
+            "position": vm.position,
+            "permissions": vm.permissions_json or {},
+        }
+        for vm, vt, cname in vert_rows
+    ]
+    historical_vertical_memberships = [
+        {
+            "vertical_id": str(vt.id),
+            "vertical_name": vt.name,
+            "club_id": str(vt.club_id),
+            "club_name": cname,
+            "position": vm.position,
+            "status": vm.status,
+            "ended_at": vm.responded_at.isoformat() if vm.responded_at else None,
+        }
+        for vm, vt, cname in hist_vert_rows
+    ]
     return {
         "user_id": str(user.id),
         "name": user.name,
         "email": user.email,
         "role": user.role,
+        "primary_role": user.role,
+        "college": {
+            "id": str(college.id),
+            "name": college.name,
+            "slug": college.slug,
+        } if college else None,
+        "active_appointments": [
+            {
+                "id": str(a.id),
+                "position": a.position,
+                "status": a.status,
+                "permissions": a.permissions_json or {},
+            }
+            for a in admin_appts
+        ],
+        "historical_appointments": [
+            {
+                "id": str(a.id),
+                "position": a.position,
+                "status": a.status,
+                "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
+                "reason": a.reason,
+            }
+            for a in historical_admin_appts
+        ],
+        "club_positions": club_positions,
+        "historical_club_positions": historical_club_positions,
+        "vertical_memberships": vertical_memberships,
+        "historical_vertical_memberships": historical_vertical_memberships,
+        "effective_permissions": effective_perms_by_club,
         "headline": ext.headline if ext else "",
         "bio": ext.bio if ext else "",
         "skills": ext.skills_json if ext else [],
         "certifications": ext.certifications_json if ext else [],
         "experience": ext.experience_json if ext else [],
-        "internships": ext.internships_json if ext else [],
+        "internships": [] if user.role == "college_admin" else (ext.internships_json if ext else []),
         "has_avatar": user.avatar_file_id is not None,
+        "id_photo_locked": id_photo_locked,
+        "can_replace_avatar": True,
         "events_participated": events_attended,
     }
 
@@ -131,9 +316,177 @@ def update_my_profile(body: ProfileUpdateRequest, user: User = Depends(require_c
     ext.skills_json = [s.strip() for s in body.skills if s.strip()]
     ext.certifications_json = [s.strip() for s in body.certifications if s.strip()]
     ext.experience_json = [s.strip() for s in body.experience if s.strip()]
-    ext.internships_json = [s.strip() for s in body.internships if s.strip()]
+    if user.role != "college_admin":
+        ext.internships_json = [s.strip() for s in body.internships if s.strip()]
     db.commit()
     return {"updated": True}
+
+
+# --- Flexible College Administrator Personal Calendar (separate from published events/fests) ---
+class AdminCalendarEntryCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    location: str | None = Field(default=None, max_length=200)
+    category: str = Field(default="general", min_length=1, max_length=48)
+    start_at: datetime
+    end_at: datetime
+
+
+class AdminCalendarEntryUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    location: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, min_length=1, max_length=48)
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+
+
+def _serialize_admin_cal(entry: AdminCalendarEntry) -> dict:
+    return {
+        "id": str(entry.id),
+        "title": entry.title,
+        "description": entry.description,
+        "location": entry.location or "",
+        "venue": entry.location or "",
+        "category": entry.category,
+        "start_at": entry.start_at.isoformat(),
+        "end_at": entry.end_at.isoformat(),
+        "item_type": "admin_entry",
+        "club_name": entry.category.title(),
+        "od_eligible": False,
+        "reg_close_at": None,
+        "created_at": entry.created_at.isoformat(),
+        "updated_at": entry.updated_at.isoformat(),
+    }
+
+
+@router.get("/admin/calendar")
+def list_admin_calendar_entries(
+    user: User = Depends(require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """List personal general-purpose calendar entries for the authenticated College Administrator."""
+    rows = (
+        db.query(AdminCalendarEntry)
+        .filter(
+            AdminCalendarEntry.college_id == user.college_id,
+            AdminCalendarEntry.owner_user_id == user.id,
+        )
+        .order_by(AdminCalendarEntry.start_at.asc())
+        .all()
+    )
+    return [_serialize_admin_cal(r) for r in rows]
+
+
+@router.post("/admin/calendar", status_code=status.HTTP_201_CREATED)
+def create_admin_calendar_entry(
+    body: AdminCalendarEntryCreate,
+    user: User = Depends(require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """Create a general-purpose College Administrator calendar entry (NEVER publishes a student event)."""
+    assert user.college_id is not None
+    if body.end_at < body.start_at:
+        raise HTTPException(status_code=422, detail="End time must be on or after start time.")
+    entry = AdminCalendarEntry(
+        college_id=user.college_id,
+        owner_user_id=user.id,
+        title=body.title.strip(),
+        description=body.description.strip(),
+        location=body.location.strip() if body.location and body.location.strip() else None,
+        category=body.category.strip().lower() or "general",
+        start_at=body.start_at,
+        end_at=body.end_at,
+    )
+    db.add(entry)
+    db.flush()
+    write_audit(
+        db,
+        action="admin_calendar.created",
+        entity_type="admin_calendar_entry",
+        entity_id=entry.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+        metadata={"category": entry.category},
+    )
+    out = _serialize_admin_cal(entry)
+    db.commit()
+    return out
+
+
+@router.patch("/admin/calendar/{entry_id}")
+def update_admin_calendar_entry(
+    entry_id: UUID,
+    body: AdminCalendarEntryUpdate,
+    user: User = Depends(require_college_admin),
+    db: Session = Depends(get_db),
+):
+    entry = (
+        db.query(AdminCalendarEntry)
+        .filter(
+            AdminCalendarEntry.id == entry_id,
+            AdminCalendarEntry.college_id == user.college_id,
+            AdminCalendarEntry.owner_user_id == user.id,
+        )
+        .first()
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Calendar entry not found.")
+    if body.title is not None:
+        entry.title = body.title.strip()
+    if body.description is not None:
+        entry.description = body.description.strip()
+    if body.location is not None:
+        entry.location = body.location.strip() or None
+    if body.category is not None:
+        entry.category = body.category.strip().lower() or "general"
+    if body.start_at is not None:
+        entry.start_at = body.start_at
+    if body.end_at is not None:
+        entry.end_at = body.end_at
+    if entry.end_at < entry.start_at:
+        raise HTTPException(status_code=422, detail="End time must be on or after start time.")
+    write_audit(
+        db,
+        action="admin_calendar.updated",
+        entity_type="admin_calendar_entry",
+        entity_id=entry.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+    )
+    out = _serialize_admin_cal(entry)
+    db.commit()
+    return out
+
+
+@router.delete("/admin/calendar/{entry_id}")
+def delete_admin_calendar_entry(
+    entry_id: UUID,
+    user: User = Depends(require_college_admin),
+    db: Session = Depends(get_db),
+):
+    entry = (
+        db.query(AdminCalendarEntry)
+        .filter(
+            AdminCalendarEntry.id == entry_id,
+            AdminCalendarEntry.college_id == user.college_id,
+            AdminCalendarEntry.owner_user_id == user.id,
+        )
+        .first()
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Calendar entry not found.")
+    db.delete(entry)
+    write_audit(
+        db,
+        action="admin_calendar.deleted",
+        entity_type="admin_calendar_entry",
+        entity_id=entry_id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+    )
+    db.commit()
+    return {"deleted": True, "id": str(entry_id)}
 
 
 # --- Calendar Feed ---
@@ -147,7 +500,7 @@ def get_calendar_events(
 
     if scope == "fests":
         fq = db.query(Fest).filter(Fest.college_id == user.college_id)
-        if user.role != "faculty_mgmt":
+        if user.role not in ("faculty", "college_admin"):
             fq = fq.filter(Fest.is_published.is_(True))
         fests = (
             fq.order_by(Fest.start_at.asc())
@@ -164,7 +517,7 @@ def get_calendar_events(
                 "end_at": f.end_at.isoformat(),
                 "od_eligible": f.od_per_day,
                 "item_type": "fest",
-                "reg_close_at": None,
+                "reg_close_at": f.reg_close_at.isoformat() if f.reg_close_at else None,
             }
             for f in fests
         ]
@@ -182,7 +535,7 @@ def get_calendar_events(
                 ClubRole.college_id == user.college_id,
                 ClubRole.user_id == user.id,
                 ClubRole.removed_at.is_(None),
-                ClubRole.role.in_(("faculty_coordinator", "advisor", "student_coordinator")),
+                ClubRole.role.in_(("faculty_coordinator", "faculty_advisor", "club_head", "senior_core", "junior_core", "custom")),
             )
             .all()
         ]
@@ -201,7 +554,7 @@ def get_calendar_events(
                         ClubRole.college_id == user.college_id,
                         ClubRole.user_id == user.id,
                         ClubRole.removed_at.is_(None),
-                        ClubRole.role.in_(("faculty_coordinator", "advisor")),
+                        ClubRole.role.in_(("faculty_coordinator", "faculty_advisor")),
                     )
                     .all()
                 ]
@@ -255,7 +608,7 @@ def get_calendar_events(
                 "end_at": f.end_at.isoformat(),
                 "od_eligible": f.od_per_day,
                 "item_type": "fest",
-                "reg_close_at": None,
+                "reg_close_at": f.reg_close_at.isoformat() if f.reg_close_at else None,
             }
             for f in fests
         )
@@ -405,7 +758,7 @@ def close_teammate_post(post_id: UUID, user: User = Depends(require_student), db
 @router.get("/fests")
 def list_fests(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     fq = db.query(Fest).filter(Fest.college_id == user.college_id)
-    if user.role != "faculty_mgmt":
+    if user.role not in ("faculty", "college_admin"):
         fq = fq.filter(Fest.is_published.is_(True))
     fests = fq.order_by(Fest.start_at.asc()).all()
     out = []
@@ -424,6 +777,7 @@ def list_fests(user: User = Depends(require_college_member), db: Session = Depen
                 "description": f.description,
                 "start_at": f.start_at.isoformat(),
                 "end_at": f.end_at.isoformat(),
+                "reg_close_at": f.reg_close_at.isoformat() if f.reg_close_at else None,
                 "od_per_day": f.od_per_day,
                 "is_paid": f.is_paid,
                 "pass_price_paise": f.pass_price_paise,
@@ -460,10 +814,63 @@ def list_fests(user: User = Depends(require_college_member), db: Session = Depen
     return out
 
 
-@router.post("/fests", status_code=status.HTTP_201_CREATED)
-def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
-    if body.end_at <= body.start_at:
+@router.get("/fests/check-conflicts")
+def check_fest_conflicts(
+    start_at: datetime = Query(...),
+    end_at: datetime = Query(...),
+    exclude_fest_id: UUID | None = Query(default=None),
+    user: User = Depends(require_college_admin),
+    db: Session = Depends(get_db),
+):
+    """Detect overlapping fests and college events for the given UTC window."""
+    s_utc = _to_utc(start_at)
+    e_utc = _to_utc(end_at)
+    if e_utc <= s_utc:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+
+    fq = db.query(Fest).filter(Fest.college_id == user.college_id, Fest.start_at < e_utc, Fest.end_at > s_utc)
+    if exclude_fest_id is not None:
+        fq = fq.filter(Fest.id != exclude_fest_id)
+    conflicts: list[dict] = [
+        {
+            "id": str(f.id),
+            "kind": "fest",
+            "title": f.name,
+            "start_at": f.start_at.isoformat(),
+            "end_at": f.end_at.isoformat(),
+            "reason": "overlapping_fest",
+        }
+        for f in fq.order_by(Fest.start_at.asc()).all()
+    ]
+    evs = (
+        db.query(Event)
+        .filter(Event.college_id == user.college_id, Event.is_cancelled.is_(False), Event.start_at < e_utc, Event.end_at > s_utc)
+        .order_by(Event.start_at.asc())
+        .all()
+    )
+    for ev in evs:
+        conflicts.append(
+            {
+                "id": str(ev.id),
+                "kind": "event",
+                "title": ev.title,
+                "start_at": ev.start_at.isoformat(),
+                "end_at": ev.end_at.isoformat(),
+                "reason": "overlapping_event",
+            }
+        )
+    return {"has_conflicts": len(conflicts) > 0, "conflicts": conflicts}
+
+
+@router.post("/fests", status_code=status.HTTP_201_CREATED)
+def create_fest(body: FestCreateRequest, user: User = Depends(require_college_admin), db: Session = Depends(get_db)):
+    s_utc = _to_utc(body.start_at)
+    e_utc = _to_utc(body.end_at)
+    rc_utc = _to_utc(body.reg_close_at) if body.reg_close_at is not None else None
+    if e_utc <= s_utc:
+        raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    if rc_utc is not None and rc_utc > e_utc:
+        raise HTTPException(status_code=422, detail="Registration deadline cannot be after the fest ends.")
     if body.is_paid and body.pass_price_paise <= 0:
         raise HTTPException(status_code=422, detail="Paid fests must specify pass_price_paise > 0.")
     effective_price = body.pass_price_paise if body.is_paid else 0
@@ -471,8 +878,9 @@ def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mg
         college_id=user.college_id,
         name=body.name.strip(),
         description=body.description,
-        start_at=body.start_at,
-        end_at=body.end_at,
+        start_at=s_utc,
+        end_at=e_utc,
+        reg_close_at=rc_utc,
         od_per_day=body.od_per_day,
         max_sub_events_per_club=body.max_sub_events_per_club,
         is_paid=body.is_paid,
@@ -483,7 +891,6 @@ def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mg
     )
     db.add(f)
     db.flush()
-    # Single general admission pass model (FREE or PAID)
     gp = FestPass(
         college_id=user.college_id,
         fest_id=f.id,
@@ -495,7 +902,71 @@ def create_fest(body: FestCreateRequest, user: User = Depends(require_faculty_mg
     db.add(gp)
     db.flush()
     write_audit(db, action="fest.created", entity_type="fest", entity_id=f.id, actor_user_id=user.id, college_id=user.college_id)
-    out = {"id": str(f.id), "name": f.name, "pass_id": str(gp.id), "is_paid": f.is_paid, "pass_price_paise": effective_price}
+    out = {
+        "id": str(f.id),
+        "name": f.name,
+        "start_at": f.start_at.isoformat(),
+        "end_at": f.end_at.isoformat(),
+        "reg_close_at": f.reg_close_at.isoformat() if f.reg_close_at else None,
+        "pass_id": str(gp.id),
+        "is_paid": f.is_paid,
+        "pass_price_paise": effective_price,
+    }
+    db.commit()
+    return out
+
+
+@router.patch("/fests/{fest_id}")
+def update_fest(
+    fest_id: UUID,
+    body: FestUpdateRequest,
+    user: User = Depends(require_college_admin),
+    db: Session = Depends(get_db),
+):
+    f = (
+        db.query(Fest)
+        .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if f is None:
+        raise HTTPException(status_code=404, detail="Fest not found.")
+    if body.name is not None:
+        f.name = body.name.strip()
+    if body.description is not None:
+        f.description = body.description
+    if body.start_at is not None:
+        f.start_at = _to_utc(body.start_at)
+    if body.end_at is not None:
+        f.end_at = _to_utc(body.end_at)
+    if body.clear_reg_close_at:
+        f.reg_close_at = None
+    elif body.reg_close_at is not None:
+        f.reg_close_at = _to_utc(body.reg_close_at)
+    if body.od_per_day is not None:
+        f.od_per_day = body.od_per_day
+    if body.is_published is not None:
+        f.is_published = body.is_published
+
+    s_utc = _to_utc(f.start_at)
+    e_utc = _to_utc(f.end_at)
+    rc_utc = _to_utc(f.reg_close_at) if f.reg_close_at is not None else None
+    if e_utc <= s_utc:
+        raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    if rc_utc is not None and rc_utc > e_utc:
+        raise HTTPException(status_code=422, detail="Registration deadline cannot be after the fest ends.")
+
+    write_audit(db, action="fest.updated", entity_type="fest", entity_id=f.id, actor_user_id=user.id, college_id=user.college_id)
+    out = {
+        "id": str(f.id),
+        "name": f.name,
+        "description": f.description,
+        "start_at": s_utc.isoformat(),
+        "end_at": e_utc.isoformat(),
+        "reg_close_at": rc_utc.isoformat() if rc_utc else None,
+        "od_per_day": f.od_per_day,
+        "is_published": f.is_published,
+    }
     db.commit()
     return out
 
@@ -523,35 +994,20 @@ def get_fest_analytics(fest_id: UUID, user: User = Depends(require_college_membe
     confirmed = [p for p, _, _ in rows if p.status == "confirmed"]
     pending = [p for p, _, _ in rows if p.status == "pending_payment"]
     refunded = [p for p, _, _ in rows if p.status == "refunded"]
-    successful_paid = [p for p in confirmed if p.amount_paise > 0]
+    # Privacy rule: College Administrators and organisers only see aggregate registration counts,
+    # never individual student payment rows, order IDs, amounts collected, or wallet balances.
     return {
         "fest_id": str(f.id),
         "fest_name": f.name,
         "total_registrations": len(rows),
         "confirmed_passes": len(confirmed),
         "pending_payments": len(pending),
-        "successful_payments": len(successful_paid),
-        "amount_received_paise": sum(p.amount_paise for p in successful_paid),
         "refunded_count": len(refunded),
-        "refunded_amount_paise": sum(p.amount_paise for p in refunded),
-        "transactions": [
-            {
-                "purchase_id": str(p.id),
-                "payer_name": uname,
-                "payer_email": uemail,
-                "status": p.status,
-                "amount_paise": p.amount_paise,
-                "provider_order_id": p.provider_order_id,
-                "refund_id": p.refund_id,
-                "created_at": p.created_at.isoformat(),
-            }
-            for p, uname, uemail in rows
-        ],
     }
 
 
 def _can_manage_fest(db: Session, fest: Fest, user: User) -> bool:
-    if user.role == "faculty_mgmt":
+    if user.role == "college_admin":
         return True
     return (
         db.query(FestCoordinator.id)
@@ -562,7 +1018,7 @@ def _can_manage_fest(db: Session, fest: Fest, user: User) -> bool:
 
 
 @router.post("/fests/{fest_id}/coordinators", status_code=status.HTTP_201_CREATED)
-def assign_fest_coordinator(fest_id: UUID, body: FestCoordinatorAssignRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
+def assign_fest_coordinator(fest_id: UUID, body: FestCoordinatorAssignRequest, user: User = Depends(require_college_admin), db: Session = Depends(get_db)):
     f = (
         db.query(Fest)
         .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
@@ -582,14 +1038,14 @@ def assign_fest_coordinator(fest_id: UUID, body: FestCoordinatorAssignRequest, u
 
 
 @router.delete("/fests/{fest_id}/coordinators/{target_user_id}")
-def remove_fest_coordinator(fest_id: UUID, target_user_id: UUID, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
+def remove_fest_coordinator(fest_id: UUID, target_user_id: UUID, user: User = Depends(require_college_admin), db: Session = Depends(get_db)):
     db.query(FestCoordinator).filter(FestCoordinator.fest_id == fest_id, FestCoordinator.college_id == user.college_id, FestCoordinator.user_id == target_user_id).delete()
     db.commit()
     return {"removed": True}
 
 
 @router.get("/fests/{fest_id}/od/export")
-def export_fest_od_csv(fest_id: UUID, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
+def export_fest_od_csv(fest_id: UUID, user: User = Depends(require_faculty_or_admin), db: Session = Depends(get_db)):
     f = (
         db.query(Fest)
         .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
@@ -645,7 +1101,7 @@ def add_fest_sub_event(fest_id: UUID, event_id: UUID, tier: str = Query(default=
 
 
 @router.post("/fests/{fest_id}/passes", status_code=status.HTTP_201_CREATED)
-def create_fest_pass(fest_id: UUID, body: FestPassCreateRequest, user: User = Depends(require_faculty_mgmt), db: Session = Depends(get_db)):
+def create_fest_pass(fest_id: UUID, body: FestPassCreateRequest, user: User = Depends(require_college_admin), db: Session = Depends(get_db)):
     f = (
         db.query(Fest)
         .filter(Fest.id == fest_id, Fest.college_id == user.college_id)
@@ -721,6 +1177,8 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
     )
     if fest is None or not fest.is_published:
         raise HTTPException(status_code=404, detail="Fest is not available for registration.")
+    if fest.reg_close_at is not None and datetime.now(UTC) > _to_utc(fest.reg_close_at):
+        raise HTTPException(status_code=409, detail="Fest registration deadline has passed.")
     p = db.query(FestPass).filter(FestPass.id == pass_id, FestPass.college_id == user.college_id).with_for_update().first()
     if p is None:
         raise HTTPException(status_code=404, detail="Fest pass not found")
