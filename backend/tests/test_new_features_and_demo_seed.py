@@ -179,6 +179,7 @@ def test_new_endpoints_wallet_reports_xlsx_drafts_calendar_and_blocks(feat_env):
     client.post(f"/api/v1/forums/{fid}/invites", headers=fac_h, json={"ttl_hours": 12})
     assert len(client.get(f"/api/v1/forums/{fid}/invites", headers=fac_h).json()) == 1
     assert len(client.get(f"/api/v1/forums/{fid}/members", headers=fac_h).json()) >= 1
+    client.post(f"/api/v1/forums/{fid}/join", headers=s1_h)
     client.post(f"/api/v1/forums/{fid}/join", headers=s2_h)
     msg = client.post(f"/api/v1/forums/{fid}/messages", headers=s2_h, json={"body": "suspicious test text"}).json()
     rep = client.post("/api/v1/reports/message", headers=s1_h, json={"message_id": msg["id"], "reason": "Spam check"})

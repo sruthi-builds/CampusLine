@@ -337,6 +337,7 @@ async def founder_disable_user(
     from app.core.database import temporary_system_rls_context
     from app.models.stage1 import CollegeAdminAppointment
     from app.models.stage2 import ClubRole, ClubRoleInvitation, ClubTeamMember
+    from app.models.stage3 import EventScanner
     from app.models.stage4 import Forum, ForumMember, ForumModerator
 
     target = db.query(User).filter(User.id == user_id).with_for_update().first()
@@ -375,6 +376,9 @@ async def founder_disable_user(
             .filter(ForumModerator.user_id == target.id, ForumModerator.revoked_at.is_(None))
             .update({"revoked_at": now, "revoked_by_user_id": founder.id}, synchronize_session=False)
         )
+        db.query(EventScanner).filter(
+            EventScanner.user_id == target.id, EventScanner.revoked_at.is_(None)
+        ).update({"revoked_at": now}, synchronize_session=False)
         revoked_roles = (
             db.query(ClubRole)
             .filter(ClubRole.user_id == target.id, ClubRole.removed_at.is_(None))

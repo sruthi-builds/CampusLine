@@ -57,6 +57,7 @@ export default function AssignedQrScannerScreen() {
     studentMeta?: string;
     idImageUri?: string | null;
     idImageLoading?: boolean;
+    idImageFailed?: boolean;
   } | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
@@ -221,7 +222,16 @@ export default function AssignedQrScannerScreen() {
       setQrInput('');
       if (rec.has_id_image && rec.id_image_path) {
         const uri = await fetchAuthorizedImageDataUrl(rec.id_image_path, accessToken).catch(() => null);
-        setScanResult((prev) => (prev ? { ...prev, idImageUri: uri, idImageLoading: false } : prev));
+        setScanResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                idImageUri: uri,
+                idImageLoading: false,
+                idImageFailed: !uri,
+              }
+            : prev
+        );
       }
     } catch (err) {
       setScanResult({
@@ -349,6 +359,12 @@ export default function AssignedQrScannerScreen() {
                       source={{ uri: scanResult.idImageUri }}
                       style={[styles.idPreview, { borderColor: t.border }]}
                       resizeMode="contain"
+                    />
+                  ) : scanResult.idImageFailed ? (
+                    <DestBanner
+                      theme="events"
+                      tone="warning"
+                      text="Checked in, but the student's encrypted ID card image could not be loaded. Verify the physical college ID card."
                     />
                   ) : null}
                 </View>

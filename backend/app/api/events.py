@@ -1274,22 +1274,70 @@ def delete_or_cancel_event(
         .count()
     )
     if reg_count == 0:
+        _cid, _club_id = ev.college_id, ev.club_id
         db.delete(ev)
         mode = "deleted"
-    else:
-        ev.is_cancelled = True
-        ev.is_published = False
-        mode = "cancelled"
+        write_audit(
+            db,
+            action="event.deleted",
+            entity_type="event",
+            entity_id=event_id,
+            actor_user_id=user.id,
+            college_id=_cid,
+            metadata={"registration_count": 0},
+        )
+        db.commit()
+        emit_sync(college_id=_cid, domains=("events",), club_id=_club_id, event_id=event_id)
+        return {"id": str(event_id), "result": mode}
+
+    ev.is_cancelled = True
+    ev.is_published = False
+    mode = "cancelled"
+    now = datetime.now(UTC)
+    db.query(EventScanner).filter(
+        EventScanner.college_id == ev.college_id,
+        EventScanner.event_id == ev.id,
+        EventScanner.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
+    affected_user_ids = [
+        uid
+        for (uid,) in db.query(EventRegistration.user_id)
+        .filter(
+            EventRegistration.college_id == ev.college_id,
+            EventRegistration.event_id == ev.id,
+            EventRegistration.status.in_(("confirmed", "pending_payment", "waitlisted", "waitlist_offered")),
+        )
+        .distinct()
+        .all()
+    ]
+    for ruid in affected_user_ids:
+        notify_user(
+            db,
+            user_id=ruid,
+            college_id=ev.college_id,
+            category="event_cancelled",
+            title=f"Event Cancelled: {ev.title}",
+            body=f"{ev.title} has been cancelled by the organiser.",
+            data={"event_id": str(ev.id)},
+        )
     write_audit(
         db,
-        action=f"event.{mode}",
+        action="event.cancelled",
         entity_type="event",
         entity_id=event_id,
         actor_user_id=user.id,
         college_id=ev.college_id,
-        metadata={"registration_count": reg_count},
+        metadata={"registration_count": reg_count, "notified_users": len(affected_user_ids)},
     )
+    _cid, _club_id = ev.college_id, ev.club_id
     db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("events", "wallet", "notifications", "responsibilities"),
+        user_ids=tuple(affected_user_ids),
+        club_id=_club_id,
+        event_id=event_id,
+    )
     return {"id": str(event_id), "result": mode}
 
 
@@ -1524,6 +1572,19 @@ def register_for_event(
             reg_status = "confirmed"
             expires_at = None
 
+        # Ensure strictly monotonic created_at under the `Event FOR UPDATE` lock so FIFO
+        # waitlist promotion is deterministic even when two registrations land on the same clock tick.
+        max_ts = (
+            db.query(func.max(EventRegistration.created_at))
+            .filter(EventRegistration.college_id == ev.college_id, EventRegistration.event_id == ev.id)
+            .scalar()
+        )
+        reg_created_at = now
+        if max_ts is not None:
+            max_utc = max_ts.replace(tzinfo=UTC) if max_ts.tzinfo is None else max_ts.astimezone(UTC)
+            if reg_created_at <= max_utc:
+                reg_created_at = max_utc + timedelta(microseconds=1)
+
         reg = EventRegistration(
             college_id=ev.college_id,
             event_id=ev.id,
@@ -1533,6 +1594,7 @@ def register_for_event(
             answers_json=body.answers_json or {},
             reservation_expires_at=expires_at,
             amount_paise=ev.price_paise,
+            created_at=reg_created_at,
         )
         try:
             with db.begin_nested():

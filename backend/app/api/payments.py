@@ -23,6 +23,7 @@ from app.services.razorpay_service import (
     verify_payment_signature,
     verify_webhook_signature,
 )
+from app.services.sync_hub import emit_sync
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -92,6 +93,7 @@ def confirm_payment(
 
     now = datetime.now(UTC)
     reg, qr_payload = _finalize_paid_order(db, order, body.provider_payment_id, now)
+    _cid, _ev_id, _uid = order.college_id, reg.event_id, user.id
     result = {
         "status": "confirmed",
         "registration_id": str(reg.id),
@@ -99,6 +101,7 @@ def confirm_payment(
         "qr_payload": qr_payload,
     }
     db.commit()
+    emit_sync(college_id=_cid, domains=("events", "wallet", "notifications"), user_ids=(_uid,), event_id=_ev_id)
     return result
 
 
@@ -123,6 +126,12 @@ def fail_payment(
         raise HTTPException(status_code=404, detail="Payment order not found")
     if order.status == "paid":
         raise HTTPException(status_code=409, detail="Order is already paid.")
+    if order.status == "refunded":
+        raise HTTPException(status_code=409, detail="Order has already been refunded.")
+    if order.status == "expired":
+        raise HTTPException(status_code=409, detail="Order has already expired.")
+    if order.status == "failed":
+        return {"status": "failed", "seat_released": False}
     now = datetime.now(UTC)
     reg = (
         db.query(EventRegistration)
@@ -146,7 +155,9 @@ def fail_payment(
         college_id=order.college_id,
         metadata={"reason": body.reason or "client_reported_failure"},
     )
+    _cid, _ev_id, _club_id, _uid = order.college_id, ev.id, ev.club_id, user.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events", "wallet", "notifications"), user_ids=(_uid,), club_id=_club_id, event_id=_ev_id)
     return {"status": "failed", "seat_released": True}
 
 
@@ -311,8 +322,10 @@ def confirm_fest_pass_payment(
         data={"fest_id": str(fest.id), "purchase_id": str(purch.id)},
     )
     write_audit(db, action="fest.pass_payment_confirmed", entity_type="fest_pass_purchase", entity_id=purch.id, actor_user_id=user.id, college_id=purch.college_id)
+    _cid, _uid, _pid = purch.college_id, user.id, str(purch.id)
     db.commit()
-    return {"status": "confirmed", "purchase_id": str(purch.id)}
+    emit_sync(college_id=_cid, domains=("events", "wallet", "notifications"), user_ids=(_uid,))
+    return {"status": "confirmed", "purchase_id": _pid}
 
 
 @router.post("/fest-fail")
@@ -335,10 +348,18 @@ def fail_fest_pass_payment(
         raise HTTPException(status_code=404, detail="Fest pass order not found.")
     if purch.status == "confirmed":
         raise HTTPException(status_code=409, detail="Fest pass is already confirmed.")
+    if purch.status == "refunded":
+        raise HTTPException(status_code=409, detail="Fest pass has already been refunded.")
+    if purch.status == "cancelled":
+        raise HTTPException(status_code=409, detail="Fest pass has already been cancelled.")
+    if purch.status == "expired":
+        return {"status": "expired", "seat_released": False}
     purch.status = "expired"
     purch.reservation_expires_at = None
     write_audit(db, action="fest.pass_payment_failed", entity_type="fest_pass_purchase", entity_id=purch.id, actor_user_id=user.id, college_id=purch.college_id)
+    _cid, _uid = purch.college_id, user.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("events", "wallet"), user_ids=(_uid,))
     return {"status": "expired", "seat_released": True}
 
 
@@ -405,13 +426,16 @@ async def razorpay_webhook(
             return {"status": "duplicate_ignored", "event_key": event_key}
 
         now = datetime.now(UTC)
+        _sync_ev_id = None
         if order is not None:
             if event_type == "payment.captured" and payment_id:
-                _finalize_paid_order(db, order, payment_id, now)
-            elif event_type == "payment.failed" and order.status != "paid":
+                reg, _ = _finalize_paid_order(db, order, payment_id, now)
+                _sync_ev_id = reg.event_id
+            elif event_type == "payment.failed" and order.status == "created":
                 order.status = "failed"
                 reg = db.query(EventRegistration).filter(EventRegistration.id == order.registration_id).with_for_update().one()
                 ev = db.query(Event).filter(Event.id == reg.event_id).with_for_update().one()
+                _sync_ev_id = ev.id
                 if reg.status == "pending_payment":
                     reg.status = "expired"
                     reg.reservation_expires_at = None
@@ -428,4 +452,5 @@ async def razorpay_webhook(
                 fest_purch.reservation_expires_at = None
 
         db.commit()
+    emit_sync(college_id=target_college_id, domains=("events", "wallet", "notifications"), event_id=_sync_ev_id)
     return {"status": "processed", "event_key": event_key}

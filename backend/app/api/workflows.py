@@ -991,6 +991,13 @@ async def deactivate_college_faculty(
         ForumModerator.user_id == target.id,
         ForumModerator.revoked_at.is_(None),
     ).update({"revoked_at": now, "revoked_by_user_id": user.id}, synchronize_session=False)
+    from app.models.stage3 import EventScanner
+
+    db.query(EventScanner).filter(
+        EventScanner.college_id == user.college_id,
+        EventScanner.user_id == target.id,
+        EventScanner.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
     restricted_fids = [
         row[0]
         for row in db.query(Forum.id)

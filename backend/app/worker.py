@@ -118,6 +118,7 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
     has_team_members = inspector.has_table("club_team_members")
     has_role_invites = inspector.has_table("club_role_invitations")
     has_forums = inspector.has_table("forums") and inspector.has_table("forum_members")
+    has_event_scanners = inspector.has_table("event_scanners")
 
     count = 0
     for user, profile in candidates:
@@ -191,6 +192,14 @@ def run_graduation_sweep(db: Session, *, as_of: datetime | None = None) -> int:
                     .delete(synchronize_session=False)
                 )
 
+        if has_event_scanners:
+            from app.models.stage3 import EventScanner
+
+            db.query(EventScanner).filter(
+                EventScanner.user_id == user.id,
+                EventScanner.revoked_at.is_(None),
+            ).update({"revoked_at": now}, synchronize_session=False)
+
         write_audit(
             db,
             action="worker.student_graduated_disabled",
@@ -225,18 +234,29 @@ def release_expired_reservations_and_waitlist(db: Session, *, as_of: datetime | 
     set_rls_context(db, is_system=True)
     released = 0
 
-    expired_regs = (
-        db.query(EventRegistration)
+    expired_ids = [
+        (eid, rid)
+        for eid, rid in db.query(EventRegistration.event_id, EventRegistration.id)
         .filter(
             EventRegistration.status.in_(("pending_payment", "waitlist_offered")),
             EventRegistration.reservation_expires_at.is_not(None),
             EventRegistration.reservation_expires_at <= now,
         )
+        .order_by(EventRegistration.event_id.asc(), EventRegistration.reservation_expires_at.asc(), EventRegistration.id.asc())
         .all()
-    )
-    for reg in expired_regs:
-        ev = db.query(Event).filter(Event.id == reg.event_id).with_for_update().first()
+    ]
+    for ev_id, reg_id in expired_ids:
+        ev = db.query(Event).filter(Event.id == ev_id).with_for_update().first()
         if ev is None:
+            continue
+        reg = db.query(EventRegistration).filter(EventRegistration.id == reg_id).with_for_update().first()
+        if reg is None or reg.status not in ("pending_payment", "waitlist_offered"):
+            continue
+        exp = reg.reservation_expires_at
+        if exp is None:
+            continue
+        exp_utc = exp.replace(tzinfo=UTC) if exp.tzinfo is None else exp.astimezone(UTC)
+        if exp_utc > now:
             continue
         if reg.status == "pending_payment":
             db.query(PaymentOrder).filter(

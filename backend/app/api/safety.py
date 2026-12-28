@@ -16,13 +16,11 @@ from app.models.stage4 import (
     ChatMessage,
     DmThread,
     Forum,
-    ForumMember,
     NotificationPreference,
     PushToken,
 )
 from app.schemas.stage1 import AccountReportRequest
 from app.services.audit import notify_all_founders, write_audit
-from app.services.club_authz import get_active_roles
 
 router = APIRouter(tags=["safety"])
 
@@ -155,23 +153,15 @@ def report_message(
     # Verify caller actually has access to the forum or DM thread containing this message.
     target_type = "forum_message" if msg.forum_id else "chat_message"
     if msg.forum_id is not None:
+        from app.api.forums import _can_access_forum_type, _require_forum_participant
+
         forum = db.query(Forum).filter(Forum.id == msg.forum_id, Forum.college_id == user.college_id).first()
-        if forum is None:
-            raise HTTPException(status_code=404, detail="Forum not found.")
-        if forum.visibility != "public":
-            is_member = (
-                db.query(ForumMember.user_id)
-                .filter(
-                    ForumMember.forum_id == forum.id,
-                    ForumMember.user_id == user.id,
-                    ForumMember.college_id == user.college_id,
-                )
-                .first()
-                is not None
-            )
-            roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
-            if not is_member and not (roles & {"faculty_coordinator", "club_head"}):
-                raise HTTPException(status_code=404, detail="Message not found.")
+        if forum is None or not _can_access_forum_type(db, forum, user):
+            raise HTTPException(status_code=404, detail="Message not found.")
+        try:
+            _require_forum_participant(db, forum, user)
+        except HTTPException:
+            raise HTTPException(status_code=404, detail="Message not found.") from None
     elif msg.dm_thread_id is not None:
         thread = (
             db.query(DmThread)
