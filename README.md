@@ -6,7 +6,7 @@ A multi-college platform for campus clubs, forums, events, payments, signed QR t
   - Health probe: `https://campusline-api.onrender.com/healthz`
   - Readiness probe: `https://campusline-api.onrender.com/readyz`
   - Interactive API docs: `https://campusline-api.onrender.com/docs` (OpenAPI) / `/redoc`
-- **Frontend Web URL:** `<FRONTEND_URL_PENDING_DEPLOYMENT>` *(placeholder — final frontend QA and hosting pending)*
+- **Frontend Web URL:** `<FRONTEND_URL_PENDING_DEPLOYMENT>` *(placeholder — no web hosting CLI/credentials configured in this workspace; build verified via `expo export --platform web`)*
 
 ---
 
@@ -24,7 +24,7 @@ A multi-college platform for campus clubs, forums, events, payments, signed QR t
 
 ```mermaid
 flowchart TD
-    Client["Expo App (iOS / Android / Web)\nExpo Router + TypeScript (~52.0)"] -->|REST + Bearer JWT| API["FastAPI Backend (Render)\nPython 3.12 + SQLAlchemy 2 (--workers 1)"]
+    Client["Primary Expo App (mobile/ — iOS / Android / Web)\nExpo ~58 · React Native 0.88 · TypeScript 6"] -->|REST /api/v1 + Bearer JWT| API["FastAPI Backend (Render)\nPython 3.12 + SQLAlchemy 2 (--workers 1)"]
     Client -->|"WebSocket (/ws/sync, /ws/forums, /ws/dm)"| API
     API -->|"campusline_app (NOBYPASSRLS)\nSET LOCAL RLS GUCs"| DB["Neon PostgreSQL 18.7\n67 tables · 66 FORCE RLS · 84 policies"]
     API -->|"AES-256-GCM (.enc blobs)"| Storage["Backblaze B2 Private Bucket (S3 API)\nor Local Storage (dev)"]
@@ -44,7 +44,8 @@ flowchart TD
 | **Email Delivery** | SMTP adapter with TLS (`smtplib`, supports port `587` STARTTLS and `465` SSL; `local_file` JSON outbox in dev) |
 | **Payments** | Razorpay REST/HMAC/webhook integration (see [Payments & Razorpay Mode](#payments--razorpay-mode) below) |
 | **CI/CD** | GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) — `backend` (Ruff + PG18 + pytest), `frontend` (`tsc --noEmit`), `docker` (Compose config + image build + hygiene check) |
-| **Frontend** | Expo `~52.0.0` / React Native `0.76.9` / Expo Router `~4.0.15` / TypeScript (`45` screens — final device QA & hosting pending) |
+| **Primary Frontend (`mobile/`)** | Scenic CampusLine UI (Neel's `mobile/` app — Ferris Wheel events, Ticket Counter clubs, Departure Board forums, Train Carriage chat, Paper Aeroplane send, Parachute booking) adapted strictly to `/api/v1` (`expo ^58.1.5`, React `19.3.0`, RN `0.88.2`, TS `~6.0.3`; web & Android bundle checks run) |
+| **Previous Frontend (`app/`)** | Earlier Expo Router frontend (`expo ~52.0.0`, RN `0.76.9`) preserved for reference and CI compatibility (`frontend` job runs `app/` `tsc --noEmit`) |
 
 ---
 
@@ -118,10 +119,18 @@ CampusLine/
 │   │   ├── main.py              # FastAPI entrypoint
 │   │   └── worker.py            # Advisory-locked background worker (--once supported)
 │   └── tests/                   # 33 test files (127 passing tests on isolated PG 18.4)
-└── app/                         # Expo ~52 / React Native 0.76.9 / Expo Router / TypeScript
-    ├── .env.example             # EXPO_PUBLIC_API_URL template
-    ├── package.json             # start, android, ios, web, typecheck
-    └── app/                     # 45 screens ((student)/, (manage)/, auth, admin, founder)
+├── mobile/                      # PRIMARY UI — Scenic Expo ~58 / React Native 0.88 / TS app wired to /api/v1
+│   ├── .env.example             # EXPO_PUBLIC_API_URL=https://campusline-api.onrender.com/api/v1
+│   ├── package.json             # start, android, ios, web, build:web, typecheck
+│   ├── App.tsx                  # Auth/role gate (4 roles), 6-tab floating bar, notifications, CollegeAdminModal
+│   └── src/
+│       ├── api/client.ts        # Normalized /api/v1 client, refresh rotation, FormData, WS URL, offline wallet cache
+│       ├── context/AuthContext.tsx # 4-role UserSummary & college-verification state
+│       ├── components/          # AuthImage, QrCodeSvg, RazorpayCheckoutModal, art/ (scenic SVG/animated scenes)
+│       └── screens/             # Auth, Verification, EventsFerrisWheel, EventDetail, CreateEvent,
+│                                # ClubsTicketCounter, TrainChat, Calendar, Wallet, Chats, Profile,
+│                                # Fests, Teammates, CollegeAdminModal, FounderDashboard
+└── app/                         # Earlier Expo ~52 / Expo Router frontend (preserved fallback + CI check)
 ```
 
 ---
@@ -130,7 +139,8 @@ CampusLine/
 
 - **Backend:** Python `3.12`, FastAPI, Uvicorn (`--workers 1`), SQLAlchemy 2, Alembic, `psycopg[binary]` 3, Pydantic v2 & `pydantic-settings`, PyJWT, `argon2-cffi`, `cryptography` (AES-256-GCM), `boto3` (S3/Backblaze B2), Pillow, NumPy, `openpyxl`, `httpx`, `email-validator`.
 - **Database:** PostgreSQL `18` (`18.4` local/CI, `18.7` Neon production) with strict tenant/role Row-Level Security (`ENABLE` + `FORCE RLS`).
-- **Frontend:** Expo `~52.0.0`, React `18.3.1`, React Native `0.76.9`, Expo Router `~4.0.15`, TypeScript `^5.3.3`, `expo-camera`, `expo-secure-store`, `expo-document-picker`, `expo-image-picker`, `expo-notifications`, `react-native-qrcode-svg`.
+- **Primary Frontend (`mobile/`):** Expo `^58.1.5`, React `19.3.0`, React Native `0.88.2`, TypeScript `~6.0.3`, `expo-camera`, `expo-secure-store`, `expo-haptics`, `expo-linear-gradient`, `react-native-svg`, `qrcode`, `react-native-web`.
+- **Previous Frontend (`app/`):** Expo `~52.0.0`, React `18.3.1`, React Native `0.76.9`, Expo Router `~4.0.15`, TypeScript `^5.3.3`.
 - **Tooling & Quality:** `uv` (`uv.lock`), `pytest`, `pytest-asyncio`, `ruff`, GitHub Actions, Docker Compose.
 
 ---
@@ -228,20 +238,24 @@ docker compose run --rm --no-deps api python -m app.bootstrap_db
 docker compose up -d --build api worker
 ```
 
-### Frontend Setup (Expo — Final QA Pending)
+### Primary Frontend Setup (`mobile/` — Expo Web / Android / iOS)
 
 ```powershell
-cd app
+cd mobile
 Copy-Item .env.example .env
-# For a physical phone on the same Wi-Fi, replace 127.0.0.1 with your laptop's LAN IPv4 address:
-#   EXPO_PUBLIC_API_URL=http://<YOUR_LAN_IP>:8000/api/v1
-# (All HTTP calls and WebSockets derive from EXPO_PUBLIC_API_URL.)
+# Defaults to production backend:
+#   EXPO_PUBLIC_API_URL=https://campusline-api.onrender.com/api/v1
+# For local backend testing on a phone, replace with http://<YOUR_LAN_IP>:8000/api/v1.
 
 npm ci
-npx expo start --clear
+npm run typecheck      # tsc --noEmit
+npm run build:web      # expo export --platform web -> mobile/dist
+npx expo start --clear # Expo Go (Android / iOS) or press w for web
 ```
 
-> Open the QR code in Expo Go (Android / iOS). On university/corporate Wi-Fi with client isolation, use a mobile hotspot or temporary HTTPS tunnel. Final frontend QA, device screenshots, and hosted web/APK/TestFlight builds are pending.
+> **Legacy `app/` fallback:** The earlier Expo `~52` router client remains under `app/` (`cd app; npm ci; npm run typecheck; npx expo start --clear`) and is currently checked by the GitHub Actions `frontend` job. Once deployed, add the production frontend origin to Render's `CORS_ORIGINS`.
+
+> **Frontend integration notes:** Club applications strictly send `answers_json` matching each club's `application_form_json` schema. Ad-hoc non-club group chats are intentionally not supported on `/api/v1` — group conversations live in **Club Forums** under the **Clubs** tab. Paid checkout uses hosted Razorpay links and server reconciliation with **zero** mock/simulated payment confirmation.
 
 ---
 
@@ -331,7 +345,13 @@ uv run ruff check app tests
 # disposable PG18 database (see .github/workflows/ci.yml for the exact variable list).
 uv run pytest -q --tb=short
 
-# Frontend TypeScript check
+# Primary frontend (mobile/) TypeScript check & production web build
+cd ..\mobile
+npm ci
+npm run typecheck
+npm run build:web
+
+# Earlier fallback frontend (app/) TypeScript check (used by CI frontend job)
 cd ..\app
 npm ci
 npm run typecheck
@@ -350,7 +370,8 @@ GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) automatica
 - **Current Limitations (Honest Disclosures):**
   - **Single API worker required:** `SyncHub` and `_RoomHub` WebSocket hubs are in-process — Redis pub/sub must be added before scaling to multiple API workers/replicas.
   - **ID verification checks:** `id_checker.py` uses deterministic blur/glare heuristics rather than neural OCR/face-match ML.
-  - **External services pending full live sign-off:** Live Razorpay checkout/refunds/webhooks, outbound SMTP on Render (some hosts restrict port `587`), Expo Push APNs/FCM credentials, and final multi-device frontend QA.
+  - **External services & live QA pending:** Live Razorpay checkout/refunds/webhooks, outbound SMTP on Render (some hosts restrict port `587`), Expo Push APNs/FCM credentials, hosted web deployment (requires hosting CLI/credentials & adding origin to `CORS_ORIGINS`), and full physical-device QA on `mobile/`.
+  - **Mobile frontend scope notes:** Ad-hoc non-club group chats are replaced by Club Forums; bulk CSV/Excel student import UI, institution supporting-document upload UI, and separate avatar picker remain in `app/` / API and are not yet surfaced in `mobile/`'s compact modals.
   - **Low-risk backlog:** Pagination on remaining high-growth list routes (`events`, `forums`, `founder/users`), `upload_club_logo` reusing `purpose="avatar"` due to `0001` `ck_enc_file_purpose`, and `StarletteDeprecationWarning` on `httpx` in tests.
 
 ---
@@ -378,4 +399,4 @@ GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) automatica
 
 ## AI Tooling Disclosure
 
-Built with AI coding assistance (Google Antigravity) under team review, testing, and verification.
+Built with AI coding assistance (**ChatGPT** and **Google Antigravity**) under team review, integration, testing, and verification.
