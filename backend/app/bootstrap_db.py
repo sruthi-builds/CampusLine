@@ -12,6 +12,34 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import get_settings
 
 
+def grant_rls_helper_functions(conn) -> None:
+    """Lock down SECURITY DEFINER RLS helper functions and grant EXECUTE only to campusline_app."""
+    for func_name, signature in (
+        ("is_active_founder_recovery", "public.is_active_founder_recovery(uuid)"),
+        ("is_open_club_forum", "public.is_open_club_forum(uuid, uuid)"),
+    ):
+        conn.execute(
+            text(
+                f"""
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM pg_proc p
+                        JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'public'
+                          AND p.proname = '{func_name}'
+                    ) THEN
+                        REVOKE ALL ON FUNCTION {signature} FROM PUBLIC;
+                        GRANT EXECUTE ON FUNCTION {signature} TO campusline_app;
+                    END IF;
+                END;
+                $$;
+                """
+            )
+        )
+
+
 def bootstrap_runtime_role() -> None:
     settings = get_settings()
     if not settings.app_db_role_password or settings.app_db_role_password.startswith("CHANGE_ME"):
@@ -57,27 +85,8 @@ def bootstrap_runtime_role() -> None:
                     "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO campusline_app;"
                 )
             )
-            conn.execute(
-                text(
-                    """
-                    DO $$
-                    BEGIN
-                        IF EXISTS (
-                            SELECT 1
-                            FROM pg_proc p
-                            JOIN pg_namespace n ON n.oid = p.pronamespace
-                            WHERE n.nspname = 'public'
-                              AND p.proname = 'is_active_founder_recovery'
-                        ) THEN
-                            REVOKE ALL ON FUNCTION public.is_active_founder_recovery(uuid) FROM PUBLIC;
-                            GRANT EXECUTE ON FUNCTION public.is_active_founder_recovery(uuid) TO campusline_app;
-                        END IF;
-                    END;
-                    $$;
-                    """
-                )
-            )
-            print("Granted DML privileges on public schema tables to campusline_app.")
+            grant_rls_helper_functions(conn)
+            print("Granted DML and RLS helper execute privileges on public schema to campusline_app.")
     except SQLAlchemyError as exc:
         # Never re-raise raw SQLAlchemy error text that could echo SQL containing the role password.
         raise RuntimeError(

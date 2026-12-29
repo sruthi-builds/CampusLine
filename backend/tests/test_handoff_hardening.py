@@ -563,3 +563,77 @@ def test_handoff_config_files_invariants():
         assert "uv sync --frozen" in ci
         assert "ruff check app tests" in ci
         assert "npm run typecheck" in ci
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_DATABASE_MIGRATION_URL") or not os.environ.get("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_MIGRATION_URL / TEST_DATABASE_URL not set",
+)
+def test_bootstrap_grants_rls_helper_functions_without_public_exec():
+    """Reproduce fresh-DB CI order: alembic runs before campusline_app exists, then bootstrap_db runs."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import ProgrammingError
+
+    from app.bootstrap_db import grant_rls_helper_functions
+
+    mig_eng = create_engine(os.environ["TEST_DATABASE_MIGRATION_URL"], isolation_level="AUTOCOMMIT", future=True)
+    app_eng = create_engine(os.environ["TEST_DATABASE_URL"], future=True)
+    try:
+        with mig_eng.connect() as conn:
+            # Simulate fresh-DB migration state where 0018 skipped GRANT because role didn't exist yet.
+            conn.execute(text("REVOKE ALL ON FUNCTION public.is_open_club_forum(uuid, uuid) FROM PUBLIC;"))
+            conn.execute(text("REVOKE ALL ON FUNCTION public.is_open_club_forum(uuid, uuid) FROM campusline_app;"))
+            conn.execute(text("REVOKE ALL ON FUNCTION public.is_active_founder_recovery(uuid) FROM PUBLIC;"))
+            conn.execute(text("REVOKE ALL ON FUNCTION public.is_active_founder_recovery(uuid) FROM campusline_app;"))
+
+            assert (
+                conn.execute(
+                    text("SELECT has_function_privilege('campusline_app', 'public.is_open_club_forum(uuid, uuid)', 'EXECUTE')")
+                ).scalar()
+                is False
+            )
+
+            # Confirm querying as campusline_app fails with InsufficientPrivilege before bootstrap grants.
+            with app_eng.connect() as app_conn:
+                with pytest.raises(ProgrammingError) as exc_info:
+                    app_conn.execute(
+                        text(
+                            "SELECT public.is_open_club_forum("
+                            "'00000000-0000-0000-0000-000000000001'::uuid, "
+                            "'00000000-0000-0000-0000-000000000001'::uuid)"
+                        )
+                    )
+                assert "permission denied" in str(exc_info.value).lower()
+                app_conn.rollback()
+
+            # Now run the exact bootstrap helper function.
+            grant_rls_helper_functions(conn)
+
+            # Both RLS helper functions are executable by campusline_app ONLY, never by PUBLIC.
+            for sig in ("public.is_open_club_forum(uuid, uuid)", "public.is_active_founder_recovery(uuid)"):
+                assert conn.execute(text(f"SELECT has_function_privilege('campusline_app', '{sig}', 'EXECUTE')")).scalar() is True
+                assert conn.execute(text(f"SELECT has_function_privilege('public', '{sig}', 'EXECUTE')")).scalar() is False
+
+            # campusline_app remains strictly unprivileged / NOBYPASSRLS.
+            role = conn.execute(
+                text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'campusline_app'")
+            ).mappings().one()
+            assert role["rolsuper"] is False
+            assert role["rolbypassrls"] is False
+
+        # And campusline_app can evaluate the function cleanly under RLS without error.
+        with app_eng.connect() as app_conn:
+            res = app_conn.execute(
+                text(
+                    "SELECT public.is_open_club_forum("
+                    "'00000000-0000-0000-0000-000000000001'::uuid, "
+                    "'00000000-0000-0000-0000-000000000001'::uuid)"
+                )
+            ).scalar()
+            assert res is False
+    finally:
+        # Ensure grants remain valid even if an assertion above failed midway.
+        with mig_eng.connect() as conn:
+            grant_rls_helper_functions(conn)
+        app_eng.dispose()
+        mig_eng.dispose()
