@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     s3_bucket: str = ""
     s3_region: str = ""
     s3_endpoint_url: str = ""
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
     redis_url: str = ""
     expo_push_access_token: str = ""
     auth_rate_limit_per_min: int = 20
@@ -122,6 +124,12 @@ class Settings(BaseSettings):
             ):
                 if not val.strip() or val.strip().startswith("CHANGE_ME"):
                     raise ValueError(f"{key_name} must be explicitly configured when APP_ENV={env_label}.")
+            if self.storage_backend.strip().lower() == "s3" and (
+                not self.s3_bucket.strip() or self.s3_bucket.strip().startswith("CHANGE_ME")
+            ):
+                raise ValueError(
+                    f"S3_BUCKET must be explicitly configured when STORAGE_BACKEND=s3 and APP_ENV={env_label}."
+                )
         return self
 
     @property

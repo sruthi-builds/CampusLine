@@ -1,4 +1,4 @@
-"""Encrypted private & sanitized media file storage (local AES-256-GCM + S3 adapter hook)."""
+"""Encrypted private & sanitized media file storage (local AES-256-GCM + S3/B2 adapter)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ import hashlib
 import hmac
 import io
 import logging
+import threading
 import uuid
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -25,6 +27,76 @@ logger = logging.getLogger(__name__)
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_MEDIA_DIMENSION = 1600
+
+_S3_CLIENT_LOCK = threading.Lock()
+_S3_CLIENT_CACHE: tuple[tuple[str, str, str, str], Any] | None = None
+
+
+def reset_s3_client_cache() -> None:
+    """Clear the cached S3 client (used in tests when switching storage config)."""
+    global _S3_CLIENT_CACHE
+    with _S3_CLIENT_LOCK:
+        _S3_CLIENT_CACHE = None
+
+
+def _get_s3_client() -> Any:
+    """Return a thread-safe, reusable S3-compatible client tuned for Backblaze B2 / S3."""
+    global _S3_CLIENT_CACHE
+    s = get_settings()
+    endpoint = s.s3_endpoint_url.strip()
+    region = s.s3_region.strip()
+    access_key = s.s3_access_key_id.strip()
+    secret_key = s.s3_secret_access_key.strip()
+    cache_key = (endpoint, region, access_key, secret_key)
+
+    with _S3_CLIENT_LOCK:
+        if _S3_CLIENT_CACHE is not None and _S3_CLIENT_CACHE[0] == cache_key:
+            return _S3_CLIENT_CACHE[1]
+
+        try:
+            import boto3  # type: ignore[import-not-found]
+            from botocore.config import Config  # type: ignore[import-not-found]
+        except ImportError:
+            logger.error("boto3 is not installed for S3-compatible storage")
+            raise EncryptedFileStorageError("Object storage dependency is unavailable.") from None
+
+        client_kwargs: dict[str, Any] = {
+            "region_name": region or None,
+            "endpoint_url": endpoint or None,
+            "config": Config(
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+                connect_timeout=5,
+                read_timeout=15,
+                retries={"max_attempts": 3, "mode": "standard"},
+            ),
+        }
+        # Only override boto3's standard AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env chain
+        # when explicit S3_* credentials are provided in Settings.
+        if access_key or secret_key:
+            client_kwargs["aws_access_key_id"] = access_key or None
+            client_kwargs["aws_secret_access_key"] = secret_key or None
+
+        client = boto3.client("s3", **client_kwargs)
+        _S3_CLIENT_CACHE = (cache_key, client)
+        return client
+
+
+def _get_botocore_errors() -> tuple[type[BaseException], ...]:
+    try:
+        from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-not-found]
+
+        return (ClientError, BotoCoreError, OSError, RuntimeError)
+    except ImportError:
+        return (OSError, RuntimeError)
+
+
+def _extract_s3_error_code(exc: BaseException) -> str:
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        return str((response.get("Error") or {}).get("Code") or "")
+    return ""
 
 
 class EncryptedFileNotFoundError(FileNotFoundError):
@@ -98,57 +170,59 @@ def _safe_storage_path(storage_key: str) -> Path:
 
 def _write_blob(storage_key: str, ciphertext: bytes) -> None:
     s = get_settings()
-    if s.storage_backend == "s3":
-        if not s.s3_bucket:
-            raise RuntimeError("S3_BUCKET must be configured when STORAGE_BACKEND=s3.")
+    if s.storage_backend.strip().lower() == "s3":
+        bucket = s.s3_bucket.strip()
+        if not bucket or bucket.startswith("CHANGE_ME"):
+            logger.error("S3 storage upload requested without S3_BUCKET configured")
+            raise EncryptedFileStorageError("Object storage is not configured.")
+        client = _get_s3_client()
         try:
-            import boto3  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise RuntimeError("Install boto3 to enable S3/R2 object storage backend.") from exc
-        client = boto3.client(
-            "s3",
-            region_name=s.s3_region or None,
-            endpoint_url=s.s3_endpoint_url or None,
-        )
-        client.put_object(Bucket=s.s3_bucket, Key=storage_key, Body=ciphertext)
+            client.put_object(
+                Bucket=bucket,
+                Key=storage_key,
+                Body=ciphertext,
+                ContentType="application/octet-stream",
+            )
+        except _get_botocore_errors() as exc:
+            err_code = _extract_s3_error_code(exc) or type(exc).__name__
+            logger.warning("Encrypted blob upload failed in S3 (error=%s)", err_code)
+            raise EncryptedFileStorageError("Failed to store encrypted file.") from None
         return
-    target = _safe_storage_path(storage_key)
-    target.write_bytes(ciphertext)
+
+    try:
+        target = _safe_storage_path(storage_key)
+    except ValueError:
+        logger.warning("Invalid storage key rejected during local write")
+        raise EncryptedFileCorruptionError("Invalid encrypted file metadata.") from None
+
+    try:
+        target.write_bytes(ciphertext)
+    except OSError as exc:
+        logger.warning("Encrypted blob write failed on local storage (error=%s)", type(exc).__name__)
+        raise EncryptedFileStorageError("Failed to store encrypted file.") from None
 
 
 def _read_blob(storage_key: str, file_id: UUID) -> bytes:
     s = get_settings()
-    if s.storage_backend == "s3":
-        if not s.s3_bucket:
+    if s.storage_backend.strip().lower() == "s3":
+        bucket = s.s3_bucket.strip()
+        if not bucket or bucket.startswith("CHANGE_ME"):
             logger.error("S3 storage requested without S3_BUCKET configured (file_id=%s)", file_id)
             raise EncryptedFileStorageError("Object storage is not configured.")
+        client = _get_s3_client()
         try:
-            import boto3  # type: ignore[import-not-found]
-            from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-not-found]
-        except ImportError:
-            boto3 = None
-            BotoCoreError = RuntimeError
-            ClientError = RuntimeError
-        if boto3 is None:
-            logger.error("boto3 is not installed for S3 storage (file_id=%s)", file_id)
-            raise EncryptedFileStorageError("Object storage dependency is unavailable.")
-        try:
-            client = boto3.client(
-                "s3",
-                region_name=s.s3_region or None,
-                endpoint_url=s.s3_endpoint_url or None,
-            )
-            resp = client.get_object(Bucket=s.s3_bucket, Key=storage_key)
+            resp = client.get_object(Bucket=bucket, Key=storage_key)
             return resp["Body"].read()
-        except (ClientError, BotoCoreError, OSError, RuntimeError) as exc:
-            err_code = ""
-            response = getattr(exc, "response", None)
-            if isinstance(response, dict):
-                err_code = str((response.get("Error") or {}).get("Code") or "")
+        except _get_botocore_errors() as exc:
+            err_code = _extract_s3_error_code(exc)
             if err_code in ("NoSuchKey", "404", "NotFound"):
                 logger.warning("Encrypted blob missing in S3 (file_id=%s)", file_id)
                 raise EncryptedFileNotFoundError("Encrypted blob missing.") from None
-            logger.warning("Encrypted blob read failed in S3 (file_id=%s, error=%s)", file_id, type(exc).__name__)
+            logger.warning(
+                "Encrypted blob read failed in S3 (file_id=%s, error=%s)",
+                file_id,
+                err_code or type(exc).__name__,
+            )
             raise EncryptedFileStorageError("Failed to read encrypted blob from storage.") from None
 
     try:

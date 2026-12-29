@@ -57,15 +57,18 @@ async def upload_my_avatar(
     """
     assert user.college_id is not None
     clean_bytes, out_ct = await _read_and_sanitize(file)
-    rec = store_encrypted_file(
-        db,
-        college_id=user.college_id,
-        owner_user_id=user.id,
-        purpose="avatar",
-        content_type=out_ct,
-        raw_bytes=clean_bytes,
-        is_private=False,
-    )
+    try:
+        rec = store_encrypted_file(
+            db,
+            college_id=user.college_id,
+            owner_user_id=user.id,
+            purpose="avatar",
+            content_type=out_ct,
+            raw_bytes=clean_bytes,
+            is_private=False,
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     user.avatar_file_id = rec.id
     write_audit(db, action="profile.avatar_updated", entity_type="user", entity_id=user.id, actor_user_id=user.id, college_id=user.college_id)
     db.commit()
@@ -109,15 +112,18 @@ async def upload_club_logo(
 ):
     club, _ = require_club_capability(db, club_id, user, ClubCapability.EDIT_CLUB)
     clean_bytes, out_ct = await _read_and_sanitize(file)
-    rec = store_encrypted_file(
-        db,
-        college_id=club.college_id,
-        owner_user_id=user.id,
-        purpose="avatar",
-        content_type=out_ct,
-        raw_bytes=clean_bytes,
-        is_private=False,
-    )
+    try:
+        rec = store_encrypted_file(
+            db,
+            college_id=club.college_id,
+            owner_user_id=user.id,
+            purpose="avatar",
+            content_type=out_ct,
+            raw_bytes=clean_bytes,
+            is_private=False,
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     club.logo_file_id = rec.id
     write_audit(db, action="club.logo_updated", entity_type="club", entity_id=club.id, actor_user_id=user.id, college_id=club.college_id)
     db.commit()
@@ -151,15 +157,18 @@ async def upload_event_poster(
         raise HTTPException(status_code=404, detail="Event not found.")
     require_club_capability(db, ev.club_id, user, ClubCapability.MANAGE_EVENTS)
     clean_bytes, out_ct = await _read_and_sanitize(file)
-    rec = store_encrypted_file(
-        db,
-        college_id=ev.college_id,
-        owner_user_id=user.id,
-        purpose="poster",
-        content_type=out_ct,
-        raw_bytes=clean_bytes,
-        is_private=False,
-    )
+    try:
+        rec = store_encrypted_file(
+            db,
+            college_id=ev.college_id,
+            owner_user_id=user.id,
+            purpose="poster",
+            content_type=out_ct,
+            raw_bytes=clean_bytes,
+            is_private=False,
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     ev.poster_file_id = rec.id
     write_audit(db, action="event.poster_updated", entity_type="event", entity_id=ev.id, actor_user_id=user.id, college_id=ev.college_id)
     db.commit()

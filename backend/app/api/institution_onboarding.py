@@ -611,7 +611,10 @@ async def upload_institution_document(
     storage_key = f"inst_doc_{doc_id.hex}.enc"
     aad = f"institution_onboarding:{app_row.id}:{doc_id}".encode()
     blob = encrypt_bytes(raw_bytes, get_file_key(), aad=aad)
-    _write_blob(storage_key, blob.ciphertext)
+    try:
+        _write_blob(storage_key, blob.ciphertext)
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
 
     doc = InstitutionOnboardingDocument(
         id=doc_id,

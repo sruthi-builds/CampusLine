@@ -13,7 +13,7 @@ Set these in your host's secret manager (never commit `.env` files):
 - `QR_SIGNING_SECRET` (minimum 32 random bytes; required in `APP_ENV=production`)
 - `FILE_ENCRYPTION_KEY` (base64-encoded 32 bytes for AES-256-GCM; required in `APP_ENV=production`)
 - `EMAIL_PAYLOAD_ENCRYPTION_KEY` (base64-encoded 32 bytes; required in `APP_ENV=production`)
-- `STORAGE_BACKEND` (`local` or `s3`), plus `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL` when using `s3`
+- `STORAGE_BACKEND` (`local` or `s3`), plus `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL`, and `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (or standard `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`) when using `s3`. For **Backblaze B2**, always use a **private bucket** with a bucket-scoped read/write application key and endpoint `https://s3.<region>.backblazeb2.com` (`boto3` is locked in `backend/uv.lock` and uses path-style addressing + `when_required` checksums). Existing `.enc` files keep their bare `storage_key` filenames and AES-256-GCM encryption unchanged — zero DB migration is required.
 - `REDIS_URL` (optional; recommended for distributed rate limiting / multi-replica deployments)
 - `AUTH_RATE_LIMIT_PER_MIN` (sliding-window per-IP limit for auth endpoints; default configured in `config.py`)
 - `EXPO_PUSH_ACCESS_TOKEN` (optional; used by `push_service.py` for Expo Push API delivery)

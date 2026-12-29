@@ -192,6 +192,8 @@ def test_decrypt_encrypted_blob_unit_error_cases(tmp_path, monkeypatch):
 
 
 def test_read_blob_s3_nosuchkey_maps_to_not_found(monkeypatch):
+    from app.services.file_storage import reset_s3_client_cache
+
     class _FakeNoSuchKey(RuntimeError):
         def __init__(self):
             super().__init__("missing")
@@ -204,18 +206,183 @@ def test_read_blob_s3_nosuchkey_maps_to_not_found(monkeypatch):
     fake_boto3 = types.ModuleType("boto3")
     fake_boto3.client = lambda *_args, **_kwargs: _FakeClient()
     fake_botocore = types.ModuleType("botocore")
+    fake_botocore_cfg = types.ModuleType("botocore.config")
+    fake_botocore_cfg.Config = lambda **kwargs: kwargs
     fake_botocore_exc = types.ModuleType("botocore.exceptions")
     fake_botocore_exc.BotoCoreError = RuntimeError
     fake_botocore_exc.ClientError = _FakeNoSuchKey
 
+    reset_s3_client_cache()
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
     monkeypatch.setitem(sys.modules, "botocore", fake_botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", fake_botocore_cfg)
     monkeypatch.setitem(sys.modules, "botocore.exceptions", fake_botocore_exc)
     monkeypatch.setattr(get_settings(), "storage_backend", "s3")
     monkeypatch.setattr(get_settings(), "s3_bucket", "unit-test-bucket")
 
-    with pytest.raises(EncryptedFileNotFoundError):
-        _read_blob("avatar_missing.enc", uuid.uuid4())
+    try:
+        with pytest.raises(EncryptedFileNotFoundError):
+            _read_blob("avatar_missing.enc", uuid.uuid4())
+    finally:
+        reset_s3_client_cache()
+
+
+def test_s3_storage_client_reuse_roundtrip_and_safe_errors(monkeypatch):
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+    from app.services.file_storage import (
+        EncryptedFileStorageError,
+        _write_blob,
+        encrypted_file_http_error,
+        reset_s3_client_cache,
+    )
+
+    store: dict[tuple[str, str], bytes] = {}
+    client_calls: list[dict] = []
+    fail_mode: dict[str, str | None] = {"put": None, "get": None}
+
+    class _FakeClientError(Exception):
+        def __init__(self, code: str, msg: str = "super-secret-provider-detail"):
+            super().__init__(msg)
+            self.response = {"Error": {"Code": code}}
+
+    class _FakeBotoCoreError(Exception):
+        pass
+
+    class _FakeBody:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+    class _FakeS3Client:
+        def put_object(self, *, Bucket: str, Key: str, Body: bytes, ContentType: str):
+            assert ContentType == "application/octet-stream"
+            if fail_mode["put"] == "client":
+                raise _FakeClientError("AccessDenied", "bad-secret-key-xyz")
+            if fail_mode["put"] == "core":
+                raise _FakeBotoCoreError("endpoint-timeout-secret")
+            store[(Bucket, Key)] = Body
+
+        def get_object(self, *, Bucket: str, Key: str):
+            if fail_mode["get"] == "client":
+                raise _FakeClientError("InternalError", "bad-secret-key-xyz")
+            if fail_mode["get"] == "core":
+                raise _FakeBotoCoreError("endpoint-timeout-secret")
+            if (Bucket, Key) not in store:
+                raise _FakeClientError("NoSuchKey", "not found")
+            return {"Body": _FakeBody(store[(Bucket, Key)])}
+
+    def _fake_boto3_client(service_name: str, **kwargs):
+        assert service_name == "s3"
+        client_calls.append(kwargs)
+        return _FakeS3Client()
+
+    fake_boto3 = types.ModuleType("boto3")
+    fake_boto3.client = _fake_boto3_client
+    fake_botocore = types.ModuleType("botocore")
+    fake_botocore_cfg = types.ModuleType("botocore.config")
+    fake_botocore_cfg.Config = lambda **kwargs: kwargs
+    fake_botocore_exc = types.ModuleType("botocore.exceptions")
+    fake_botocore_exc.BotoCoreError = _FakeBotoCoreError
+    fake_botocore_exc.ClientError = _FakeClientError
+
+    s = get_settings()
+    reset_s3_client_cache()
+    monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setitem(sys.modules, "botocore", fake_botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", fake_botocore_cfg)
+    monkeypatch.setitem(sys.modules, "botocore.exceptions", fake_botocore_exc)
+    monkeypatch.setattr(s, "storage_backend", "s3")
+    monkeypatch.setattr(s, "s3_bucket", "campusline-private-test")
+    monkeypatch.setattr(s, "s3_region", "us-west-004")
+    monkeypatch.setattr(s, "s3_endpoint_url", "https://s3.us-west-004.backblazeb2.com")
+    monkeypatch.setattr(s, "s3_access_key_id", "test-key-id")
+    monkeypatch.setattr(s, "s3_secret_access_key", "test-secret-key")
+
+    try:
+        # 1. Production Settings enforce S3_BUCKET when STORAGE_BACKEND=s3
+        with pytest.raises(ValidationError, match="S3_BUCKET"):
+            Settings(
+                _env_file=None,
+                app_env="production",
+                jwt_secret="j" * 40,
+                qr_signing_secret="q" * 40,
+                file_encryption_key="A" * 43 + "=",
+                email_payload_encryption_key="B" * 43 + "=",
+                storage_backend="s3",
+                s3_bucket="",
+            )
+
+        # 2. Encrypted upload + download round-trip reuses client & preserves bare key + AAD
+        fid = uuid.uuid4()
+        key = f"id_card_{fid.hex}.enc"
+        aad = b"col1:user1:id_card"
+        enc = encrypt_bytes(b"secret-id-bytes", get_file_key(), aad=aad)
+        _write_blob(key, enc.ciphertext)
+        assert (s.s3_bucket, key) in store
+        assert store[(s.s3_bucket, key)] == enc.ciphertext
+
+        plaintext = decrypt_encrypted_blob(
+            file_id=fid,
+            storage_key=key,
+            nonce_b64=enc.nonce_b64,
+            aad=aad,
+            expected_sha256=hashlib.sha256(enc.ciphertext).hexdigest(),
+            purpose="id_card",
+        )
+        assert plaintext == b"secret-id-bytes"
+
+        # Client cached & reused across upload + download with B2-compatible config
+        assert len(client_calls) == 1
+        cfg = client_calls[0]["config"]
+        assert cfg["s3"]["addressing_style"] == "path"
+        assert cfg["request_checksum_calculation"] == "when_required"
+        assert cfg["response_checksum_validation"] == "when_required"
+        assert client_calls[0]["endpoint_url"] == "https://s3.us-west-004.backblazeb2.com"
+        assert client_calls[0]["aws_access_key_id"] == "test-key-id"
+        assert client_calls[0]["aws_secret_access_key"] == "test-secret-key"
+
+        # Changing endpoint invalidates cache cleanly
+        monkeypatch.setattr(s, "s3_endpoint_url", "https://s3.eu-central-003.backblazeb2.com")
+        assert _read_blob(key, fid) == enc.ciphertext
+        assert len(client_calls) == 2
+
+        # 3. Missing object -> 404
+        with pytest.raises(EncryptedFileNotFoundError) as exc_404:
+            _read_blob("missing_blob.enc", fid)
+        assert encrypted_file_http_error(exc_404.value).status_code == 404
+
+        # 4. Upload & download provider errors -> safe 503 with zero secret leakage
+        for mode in ("client", "core"):
+            fail_mode["put"] = mode
+            with pytest.raises(EncryptedFileStorageError) as exc_put:
+                _write_blob("err.enc", b"cipher")
+            http_put = encrypted_file_http_error(exc_put.value)
+            assert http_put.status_code == 503
+            assert "secret" not in http_put.detail.lower()
+            assert "test-secret-key" not in str(exc_put.value)
+            fail_mode["put"] = None
+
+            fail_mode["get"] = mode
+            with pytest.raises(EncryptedFileStorageError) as exc_get:
+                _read_blob(key, fid)
+            http_get = encrypted_file_http_error(exc_get.value)
+            assert http_get.status_code == 503
+            assert "secret" not in http_get.detail.lower()
+            assert "test-secret-key" not in str(exc_get.value)
+            fail_mode["get"] = None
+
+        # 5. Missing S3_BUCKET at runtime -> EncryptedFileStorageError
+        monkeypatch.setattr(s, "s3_bucket", "")
+        with pytest.raises(EncryptedFileStorageError):
+            _write_blob("x.enc", b"cipher")
+        with pytest.raises(EncryptedFileStorageError):
+            _read_blob("x.enc", fid)
+    finally:
+        reset_s3_client_cache()
 
 
 @pytest.mark.skipif(

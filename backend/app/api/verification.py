@@ -146,15 +146,18 @@ async def submit_id_check(
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"Could not decode ID card image: {exc}")
 
-    id_file = store_encrypted_file(
-        db,
-        college_id=locked_user.college_id,
-        owner_user_id=locked_user.id,
-        purpose="id_card",
-        content_type=id_ct,
-        raw_bytes=id_bytes,
-        is_private=True,
-    )
+    try:
+        id_file = store_encrypted_file(
+            db,
+            college_id=locked_user.college_id,
+            owner_user_id=locked_user.id,
+            purpose="id_card",
+            content_type=id_ct,
+            raw_bytes=id_bytes,
+            is_private=True,
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
 
     # Keep selfie_file_id NULL when nullable (migration 0011+); never store a fake selfie file.
     nullable_selfie = _selfie_column_is_nullable(db)
