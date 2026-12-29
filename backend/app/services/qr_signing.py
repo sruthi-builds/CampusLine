@@ -11,8 +11,12 @@ from app.core.config import get_settings
 
 def _get_key() -> bytes:
     s = get_settings()
-    raw = s.qr_signing_secret or f"{s.jwt_secret}:campusline-qr-v1"
-    return raw.encode("utf-8")
+    raw = s.qr_signing_secret.strip()
+    if raw and not raw.startswith("CHANGE_ME"):
+        return raw.encode("utf-8")
+    if s.is_strict_env:
+        raise RuntimeError(f"QR_SIGNING_SECRET must be explicitly set in {s.app_env}.")
+    return f"{s.jwt_secret}:campusline-qr-v1".encode()
 
 
 def sign_ticket_payload(registration_id: UUID, event_id: UUID, user_id: UUID) -> str:

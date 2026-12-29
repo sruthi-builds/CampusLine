@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import _build_action_urls
 from app.api.workflows import _require_college_admin
 from app.core.config import get_settings
-from app.core.database import get_db, temporary_system_rls_context
+from app.core.database import get_db
 from app.core.security import generate_opaque_token, hash_password, hash_token
 from app.models.stage1 import (
     AccountActivation,
@@ -293,14 +293,16 @@ async def preview_student_import(
     candidate_emails = sorted({r["email"].lower() for r in raw_rows if r["email"]})
     candidate_regs = sorted({r["reg_number"] for r in raw_rows if r["reg_number"]})
 
-    # Global duplicate email check (read-only) inside temporary system RLS context
+    # Check existing emails strictly within caller's own college to prevent cross-college leakage.
+    # Emails outside the caller's approved college domains are already rejected by domain validation.
     existing_emails: set[str] = set()
     if candidate_emails:
-        with temporary_system_rls_context(db):
-            existing_emails = {
-                row[0].lower()
-                for row in db.query(User.email).filter(User.email.in_(candidate_emails)).all()
-            }
+        existing_emails = {
+            row[0].lower()
+            for row in db.query(User.email)
+            .filter(User.college_id == user.college_id, User.email.in_(candidate_emails))
+            .all()
+        }
 
     existing_regs: set[str] = set()
     if candidate_regs:
@@ -789,6 +791,13 @@ def suspend_college_student(
     db.query(UserSession).filter(UserSession.user_id == target.id, UserSession.revoked_at.is_(None)).update(
         {"revoked_at": now}
     )
+    from app.models.stage3 import EventScanner
+
+    db.query(EventScanner).filter(
+        EventScanner.college_id == user.college_id,
+        EventScanner.user_id == target.id,
+        EventScanner.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
     write_audit(
         db,
         action="college_admin.student_suspended",
@@ -799,6 +808,11 @@ def suspend_college_student(
         metadata={"reason": target.disabled_reason},
     )
     db.commit()
+    from app.api.forums import hub as forum_hub
+    from app.services.sync_hub import sync_hub
+
+    sync_hub.disconnect_user(target.id, code=4403)
+    forum_hub.disconnect_user_sync(target.id, code=4403)
     return {"id": str(target.id), "status": target.status}
 
 
@@ -808,6 +822,8 @@ def restore_college_student(
     user: User = Depends(_require_college_admin),
     db: Session = Depends(get_db),
 ):
+    from app.models.stage1 import AuditLog
+
     assert user.college_id is not None
     target = (
         db.query(User)
@@ -819,6 +835,35 @@ def restore_college_student(
         raise HTTPException(status_code=404, detail="Student not found in your college.")
     if target.status != "disabled":
         raise HTTPException(status_code=409, detail=f"Student account is not disabled (status: {target.status}).")
+
+    # Prevent college_admin from overriding a founder suspension.
+    latest_disable = (
+        db.query(AuditLog.action)
+        .filter(
+            AuditLog.entity_type == "user",
+            AuditLog.entity_id == str(target.id),
+            AuditLog.action.in_(("founder.user_disabled", "college_admin.student_suspended")),
+        )
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .first()
+    )
+    if latest_disable is not None and latest_disable[0] == "founder.user_disabled":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account was disabled by a platform founder and can only be restored by a founder.",
+        )
+
+    latest_idv = (
+        db.query(IDVerification)
+        .filter(IDVerification.user_id == target.id, IDVerification.college_id == user.college_id)
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    if latest_idv is not None and latest_idv.status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot restore a student whose latest ID verification was rejected.",
+        )
 
     if target.email_verified_at is None:
         next_status = "pending_activation"

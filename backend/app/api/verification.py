@@ -100,6 +100,16 @@ async def submit_id_check(
     locked_user = db.query(User).filter(User.id == user.id).with_for_update().first()
     if locked_user is None:
         raise HTTPException(status_code=404, detail="Account not found")
+    if locked_user.status in ("rejected", "disabled", "graduated"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account is {locked_user.status} and cannot self-activate via ID check.",
+        )
+    if locked_user.email_verified_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification is required before submitting an ID card.",
+        )
 
     existing = (
         db.query(IDVerification)

@@ -21,27 +21,64 @@ class _Subscriber:
     ws: WebSocket
     college_id: str | None
     user_id: str
+    session_id: str | None
     loop: asyncio.AbstractEventLoop
 
 
 class SyncHub:
-    """Thread-safe in-process pub/sub keyed by college & user."""
+    """Thread-safe in-process pub/sub keyed by college, user, and session."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._subs: set[_Subscriber] = set()
 
-    def subscribe(self, ws: WebSocket, *, college_id: UUID | None, user_id: UUID) -> _Subscriber:
+    def subscribe(
+        self,
+        ws: WebSocket,
+        *,
+        college_id: UUID | None,
+        user_id: UUID,
+        session_id: UUID | None = None,
+    ) -> _Subscriber:
         loop = asyncio.get_running_loop()
         sub = _Subscriber(
             ws=ws,
             college_id=str(college_id) if college_id is not None else None,
             user_id=str(user_id),
+            session_id=str(session_id) if session_id is not None else None,
             loop=loop,
         )
         with self._lock:
             self._subs.add(sub)
         return sub
+
+    def disconnect_session(self, session_id: UUID | str, *, code: int = 4401) -> None:
+        sid_str = str(session_id)
+        with self._lock:
+            targets = [s for s in self._subs if s.session_id == sid_str]
+        for sub in targets:
+            self.unsubscribe(sub)
+            try:
+                sub.loop.call_soon_threadsafe(asyncio.create_task, self._safe_close(sub, code))
+            except RuntimeError:
+                pass
+
+    def disconnect_user(self, user_id: UUID | str, *, code: int = 4401) -> None:
+        uid_str = str(user_id)
+        with self._lock:
+            targets = [s for s in self._subs if s.user_id == uid_str]
+        for sub in targets:
+            self.unsubscribe(sub)
+            try:
+                sub.loop.call_soon_threadsafe(asyncio.create_task, self._safe_close(sub, code))
+            except RuntimeError:
+                pass
+
+    async def _safe_close(self, sub: _Subscriber, code: int) -> None:
+        try:
+            await sub.ws.close(code=code)
+        except (RuntimeError, OSError):
+            pass
 
     def unsubscribe(self, sub: _Subscriber) -> None:
         with self._lock:

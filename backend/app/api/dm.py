@@ -889,9 +889,12 @@ async def mark_dm_read(
 
 @router.websocket("/ws/dm/{thread_id}")
 async def dm_websocket(ws: WebSocket, thread_id: UUID, token: str = Query(...), db: Session = Depends(get_db)):
+    from app.models.stage1 import UserSession
+
     try:
         claims = decode_access_token(token)
         uid = UUID(claims["sub"])
+        sid = UUID(claims["sid"])
         cid = UUID(claims["college_id"])
         role = str(claims.get("role", ""))
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
@@ -901,6 +904,11 @@ async def dm_websocket(ws: WebSocket, thread_id: UUID, token: str = Query(...), 
         await ws.close(code=4403)
         return
     set_rls_context(db, college_id=cid, current_user_id=uid, current_user_role=role)
+    now = datetime.now(UTC)
+    sess = db.query(UserSession).filter(UserSession.id == sid, UserSession.user_id == uid).first()
+    if sess is None or sess.revoked_at is not None or (sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=UTC)) <= now:
+        await ws.close(code=4401)
+        return
     user = db.query(User).filter(User.id == uid, User.college_id == cid, User.status == "active").first()
     if user is None:
         await ws.close(code=4404)
@@ -919,7 +927,7 @@ async def dm_websocket(ws: WebSocket, thread_id: UUID, token: str = Query(...), 
         return
 
     room = f"dm:{thread_id}"
-    await hub.connect(room, ws, user_id=uid)
+    await hub.connect(room, ws, user_id=uid, session_id=sid)
     try:
         while True:
             await ws.receive_text()

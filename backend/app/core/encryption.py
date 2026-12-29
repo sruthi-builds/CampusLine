@@ -32,8 +32,8 @@ def _derive_key(raw_key: str, purpose: str) -> bytes:
         raise ValueError(f"{purpose} must decode to exactly 32 bytes (AES-256)")
 
     settings = get_settings()
-    if settings.app_env == "production":
-        raise RuntimeError(f"{purpose} must be explicitly set in production")
+    if settings.is_strict_env:
+        raise RuntimeError(f"{purpose} must be explicitly set in {settings.app_env}")
 
     # Deterministic dev-only fallback derived from jwt_secret + purpose so local runs work seamlessly.
     return hashlib.sha256(f"dev-only:{purpose}:{settings.jwt_secret}".encode()).digest()

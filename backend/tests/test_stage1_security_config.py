@@ -103,7 +103,14 @@ def test_seed_skips_demo_users_in_production():
 def test_seed_skips_demo_users_in_staging():
     engine, SessionLocal = _make_memory_session()
     try:
-        settings = Settings(_env_file=None, app_env="staging", jwt_secret="s" * 48)
+        settings = Settings(
+            _env_file=None,
+            app_env="staging",
+            jwt_secret="s" * 48,
+            file_encryption_key="a" * 44,
+            email_payload_encryption_key="b" * 44,
+            qr_signing_secret="q" * 40,
+        )
         with SessionLocal() as db:
             result = seed_database(db, settings)
             assert result["demo_users_seeded"] is False

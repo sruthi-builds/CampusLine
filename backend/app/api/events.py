@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import secrets
+import uuid
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -71,6 +72,7 @@ from app.services.razorpay_service import (
     RazorpayProviderError,
     create_razorpay_order,
     create_razorpay_refund,
+    fetch_razorpay_payment_refunds,
 )
 from app.services.sync_hub import emit_sync
 
@@ -1022,6 +1024,11 @@ def create_event(
     club = db.query(Club).filter(Club.id == body.club_id, Club.college_id == user.college_id).first()
     if club is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Club not found")
+    if club.payments_disabled and body.price_paise > 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Paid events are currently disabled for this club.",
+        )
     _, caps = get_effective_capabilities(db, club.id, club.college_id, user.id, user_role=user.role)
     is_activity = cat_norm == "activity"
     if user.role != "college_admin" and ClubCapability.MANAGE_EVENTS not in caps and not (
@@ -1231,6 +1238,21 @@ def update_event(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Student Club Heads cannot convert club events into college-wide main events or fests.",
         )
+    if club.payments_disabled and (
+        (body.price_paise is not None and body.price_paise > 0)
+        or (body.is_published is True and ev.price_paise > 0)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Paid events cannot be created or published while payments are disabled for this club.",
+        )
+    if body.capacity is not None:
+        active_taken = _active_seat_count(db, ev.id, ev.college_id, datetime.now(UTC))
+        if body.capacity < active_taken:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot reduce capacity below active registrations/holds ({active_taken}).",
+            )
     if ev.end_at <= ev.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
     if ev.reg_close_at is not None:
@@ -1566,6 +1588,12 @@ def register_for_event(
             reg_status = "waitlisted"
             expires_at = None
         elif ev.price_paise > 0:
+            club_row = db.query(Club).filter(Club.id == ev.club_id, Club.college_id == ev.college_id).first()
+            if club_row is not None and club_row.payments_disabled:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Paid event registrations are currently disabled for this club.",
+                )
             reg_status = "pending_payment"
             expires_at = now + timedelta(minutes=settings.payment_hold_minutes)
         else:
@@ -1616,29 +1644,75 @@ def register_for_event(
                 data={"event_id": str(ev.id), "registration_id": str(reg.id)},
             )
         elif reg_status == "pending_payment":
+            # Phase 1: commit the seat hold BEFORE calling Razorpay so row locks are never held across network I/O.
+            _ev_id = ev.id
+            _ev_cid = ev.college_id
+            _ev_club_id = ev.club_id
+            _ev_title = ev.title
+            _ev_price = ev.price_paise
+            _ev_currency = ev.currency
+            _reg_id = reg.id
+            db.commit()
+
             try:
                 rzp = create_razorpay_order(
-                    amount_paise=ev.price_paise,
-                    currency=ev.currency,
-                    receipt=f"ev_{reg.id.hex[:16]}",
-                    notes={"event_id": str(ev.id), "registration_id": str(reg.id)},
+                    amount_paise=_ev_price,
+                    currency=_ev_currency,
+                    receipt=f"ev_{_reg_id.hex[:16]}",
+                    notes={"event_id": str(_ev_id), "registration_id": str(_reg_id)},
                 )
-            except RazorpayProviderError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
-            except RuntimeError as exc:
+            except (RazorpayProviderError, RuntimeError) as exc:
+                # Compensating release: free the reserved seat and promote waitlist if Razorpay failed.
+                comp_ev = db.query(Event).filter(Event.id == _ev_id, Event.college_id == _ev_cid).with_for_update().first()
+                comp_reg = db.query(EventRegistration).filter(EventRegistration.id == _reg_id, EventRegistration.college_id == _ev_cid).with_for_update().first()
+                if comp_reg is not None and comp_reg.status == "pending_payment":
+                    comp_reg.status = "expired"
+                    comp_reg.reservation_expires_at = None
+                    db.flush()
+                    if comp_ev is not None:
+                        promote_next_waitlisted(db, comp_ev, datetime.now(UTC))
+                    db.commit()
+                if isinstance(exc, RazorpayProviderError):
+                    raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
                 raise HTTPException(status_code=503, detail=str(exc)) from None
+
+            # Phase 2: re-lock canonically (Event -> EventRegistration) and attach PaymentOrder.
+            ev = db.query(Event).filter(Event.id == _ev_id, Event.college_id == _ev_cid).with_for_update().one()
+            reg = db.query(EventRegistration).filter(EventRegistration.id == _reg_id, EventRegistration.college_id == _ev_cid).with_for_update().one()
+            if reg.status != "pending_payment":
+                db.rollback()
+                raise HTTPException(status_code=409, detail="Reservation is no longer active; please retry.")
             order = PaymentOrder(
-                college_id=ev.college_id,
-                registration_id=reg.id,
+                college_id=_ev_cid,
+                registration_id=_reg_id,
                 user_id=user.id,
                 provider=rzp["provider"],
                 provider_order_id=rzp["provider_order_id"],
-                amount_paise=ev.price_paise,
-                currency=ev.currency,
+                amount_paise=_ev_price,
+                currency=_ev_currency,
                 status="created",
             )
             db.add(order)
             db.flush()
+            write_audit(
+                db,
+                action="event.registered",
+                entity_type="event_registration",
+                entity_id=reg.id,
+                actor_user_id=user.id,
+                college_id=_ev_cid,
+                metadata={"event_id": str(_ev_id), "status": reg_status, "amount_paise": _ev_price},
+            )
+            db.flush()
+            out = _serialize_reg(reg, event_title=_ev_title, member=user, qr_payload=None, order=order)
+            db.commit()
+            emit_sync(
+                college_id=_ev_cid,
+                domains=("events", "wallet", "notifications"),
+                club_id=_ev_club_id,
+                event_id=_ev_id,
+            )
+            return out
 
         write_audit(
             db,
@@ -1696,6 +1770,7 @@ def cancel_registration(
         paid_order = (
             db.query(PaymentOrder)
             .filter(PaymentOrder.registration_id == reg.id, PaymentOrder.status == "paid")
+            .with_for_update()
             .first()
         )
         ev_start = ev.start_at if ev.start_at.tzinfo is not None else ev.start_at.replace(tzinfo=UTC)
@@ -1708,22 +1783,77 @@ def cancel_registration(
                     status_code=409,
                     detail="Refund unavailable: missing payment reference. Please contact support.",
                 )
-            try:
-                rfnd = create_razorpay_refund(
-                    payment_id=payment_id,
-                    amount_paise=paid_order.amount_paise,
-                    notes={"registration_id": str(reg.id)},
+            if paid_order.refund_id and paid_order.refund_id.startswith("pending:"):
+                # Safe reconciliation: check if a prior attempt already succeeded externally
+                # before the DB commit completed, so we NEVER issue a duplicate refund.
+                _ev_id, _ev_cid, _ev_club_id = ev.id, ev.college_id, ev.club_id
+                _reg_id, _po_id, _amount_paise = reg.id, paid_order.id, paid_order.amount_paise
+                db.commit()
+                try:
+                    existing_refunds = fetch_razorpay_payment_refunds(payment_id)
+                except RazorpayProviderError:
+                    existing_refunds = []
+                matched = next(
+                    (
+                        rf
+                        for rf in existing_refunds
+                        if isinstance(rf, dict)
+                        and rf.get("id")
+                        and int(rf.get("amount") or -1) == _amount_paise
+                        and str(rf.get("status") or "").lower() in ("processed", "pending")
+                    ),
+                    None,
                 )
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from None
-            except RazorpayProviderError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
-            except RuntimeError as exc:
-                raise HTTPException(status_code=503, detail=str(exc)) from None
-            reg.status = "refunded"
-            paid_order.status = "refunded"
-            paid_order.refund_id = rfnd["refund_id"]
-            paid_order.refunded_at = now
+                if matched is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="A refund is already being processed for this registration.",
+                    )
+                now = datetime.now(UTC)
+                ev = db.query(Event).filter(Event.id == _ev_id, Event.college_id == _ev_cid).with_for_update().one()
+                reg = db.query(EventRegistration).filter(EventRegistration.id == _reg_id, EventRegistration.college_id == _ev_cid).with_for_update().one()
+                paid_order = db.query(PaymentOrder).filter(PaymentOrder.id == _po_id, PaymentOrder.college_id == _ev_cid).with_for_update().one()
+                was_holding_seat = reg.status in ("confirmed", "pending_payment", "waitlist_offered")
+                reg.status = "refunded"
+                paid_order.status = "refunded"
+                paid_order.refund_id = str(matched["id"])
+                paid_order.refunded_at = now
+            else:
+                # Phase 1: atomically claim the refund before releasing row locks for external Razorpay call.
+                claim_token = f"pending:{uuid.uuid4().hex[:12]}"
+                paid_order.refund_id = claim_token
+                _ev_id, _ev_cid, _ev_club_id = ev.id, ev.college_id, ev.club_id
+                _reg_id, _po_id, _amount_paise = reg.id, paid_order.id, paid_order.amount_paise
+                db.commit()
+
+                try:
+                    rfnd = create_razorpay_refund(
+                        payment_id=payment_id,
+                        amount_paise=_amount_paise,
+                        notes={"registration_id": str(_reg_id)},
+                    )
+                except (ValueError, RazorpayProviderError, RuntimeError) as exc:
+                    # Release claim so the student can safely retry refund later.
+                    rel_po = db.query(PaymentOrder).filter(PaymentOrder.id == _po_id, PaymentOrder.college_id == _ev_cid).with_for_update().first()
+                    if rel_po is not None and rel_po.refund_id == claim_token:
+                        rel_po.refund_id = None
+                        db.commit()
+                    if isinstance(exc, ValueError):
+                        raise HTTPException(status_code=409, detail=str(exc)) from None
+                    if isinstance(exc, RazorpayProviderError):
+                        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+                    raise HTTPException(status_code=503, detail=str(exc)) from None
+
+                # Phase 2: re-lock canonically (Event -> EventRegistration -> PaymentOrder) and finalize refund.
+                now = datetime.now(UTC)
+                ev = db.query(Event).filter(Event.id == _ev_id, Event.college_id == _ev_cid).with_for_update().one()
+                reg = db.query(EventRegistration).filter(EventRegistration.id == _reg_id, EventRegistration.college_id == _ev_cid).with_for_update().one()
+                paid_order = db.query(PaymentOrder).filter(PaymentOrder.id == _po_id, PaymentOrder.college_id == _ev_cid).with_for_update().one()
+                was_holding_seat = reg.status in ("confirmed", "pending_payment", "waitlist_offered")
+                reg.status = "refunded"
+                paid_order.status = "refunded"
+                paid_order.refund_id = rfnd["refund_id"]
+                paid_order.refunded_at = now
         else:
             reg.status = "cancelled"
         reg.cancelled_at = now
@@ -1808,32 +1938,77 @@ def accept_waitlist_offer(
         qr_payload: str | None = None
         order: PaymentOrder | None = None
         if ev.price_paise > 0:
+            club_row = db.query(Club).filter(Club.id == ev.club_id, Club.college_id == ev.college_id).first()
+            if club_row is not None and club_row.payments_disabled:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Paid event registrations are currently disabled for this club.",
+                )
             settings = get_settings()
+            prev_exp = reg.reservation_expires_at
             reg.status = "pending_payment"
             reg.reservation_expires_at = now + timedelta(minutes=settings.payment_hold_minutes)
+            _ev_id, _ev_cid, _ev_club_id = ev.id, ev.college_id, ev.club_id
+            _ev_title, _ev_price, _ev_currency = ev.title, ev.price_paise, ev.currency
+            _reg_id = reg.id
+            db.commit()
+
             try:
                 rzp = create_razorpay_order(
-                    amount_paise=ev.price_paise,
-                    currency=ev.currency,
-                    receipt=f"wl_{reg.id.hex[:16]}",
-                    notes={"event_id": str(ev.id), "registration_id": str(reg.id)},
+                    amount_paise=_ev_price,
+                    currency=_ev_currency,
+                    receipt=f"wl_{_reg_id.hex[:16]}",
+                    notes={"event_id": str(_ev_id), "registration_id": str(_reg_id)},
                 )
-            except RazorpayProviderError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
-            except RuntimeError as exc:
+            except (RazorpayProviderError, RuntimeError) as exc:
+                comp_ev = db.query(Event).filter(Event.id == _ev_id, Event.college_id == _ev_cid).with_for_update().first()
+                comp_reg = db.query(EventRegistration).filter(EventRegistration.id == _reg_id, EventRegistration.college_id == _ev_cid).with_for_update().first()
+                if comp_reg is not None and comp_reg.status == "pending_payment":
+                    comp_now = datetime.now(UTC)
+                    prev_exp_utc = prev_exp.replace(tzinfo=UTC) if prev_exp and prev_exp.tzinfo is None else prev_exp
+                    if prev_exp_utc is not None and prev_exp_utc > comp_now:
+                        comp_reg.status = "waitlist_offered"
+                        comp_reg.reservation_expires_at = prev_exp_utc
+                        db.query(WaitlistOffer).filter(
+                            WaitlistOffer.registration_id == _reg_id, WaitlistOffer.status == "accepted"
+                        ).update({"status": "offered", "responded_at": None})
+                    else:
+                        comp_reg.status = "expired"
+                        comp_reg.reservation_expires_at = None
+                        db.flush()
+                        if comp_ev is not None:
+                            promote_next_waitlisted(db, comp_ev, comp_now)
+                    db.commit()
+                if isinstance(exc, RazorpayProviderError):
+                    raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
                 raise HTTPException(status_code=503, detail=str(exc)) from None
+
+            ev = db.query(Event).filter(Event.id == _ev_id, Event.college_id == _ev_cid).with_for_update().one()
+            reg = db.query(EventRegistration).filter(EventRegistration.id == _reg_id, EventRegistration.college_id == _ev_cid).with_for_update().one()
+            if reg.status != "pending_payment":
+                db.rollback()
+                raise HTTPException(status_code=409, detail="Waitlist reservation is no longer active.")
             order = PaymentOrder(
-                college_id=ev.college_id,
-                registration_id=reg.id,
+                college_id=_ev_cid,
+                registration_id=_reg_id,
                 user_id=user.id,
                 provider=rzp["provider"],
                 provider_order_id=rzp["provider_order_id"],
-                amount_paise=ev.price_paise,
-                currency=ev.currency,
+                amount_paise=_ev_price,
+                currency=_ev_currency,
                 status="created",
             )
             db.add(order)
             db.flush()
+            out = _serialize_reg(reg, event_title=_ev_title, member=user, qr_payload=None, order=order)
+            db.commit()
+            emit_sync(
+                college_id=_ev_cid,
+                domains=("events", "wallet", "notifications"),
+                club_id=_ev_club_id,
+                event_id=_ev_id,
+            )
+            return out
         else:
             reg.status = "confirmed"
             reg.reservation_expires_at = None

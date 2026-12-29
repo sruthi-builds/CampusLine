@@ -266,7 +266,7 @@ def test_paid_fest_pass_flow_and_webhook_idempotency(s5_env):
     buy2 = client.post(f"/api/v1/fests/passes/{pass_id}/purchase", headers=s2_h, json={"selected_event_ids": []}).json()
     oid2 = buy2["payment_order"]["provider_order_id"]
     payload = json.dumps(
-        {"event": "payment.captured", "payload": {"payment": {"entity": {"order_id": oid2, "id": "pay_wh_2"}}}}
+        {"event": "payment.captured", "payload": {"payment": {"entity": {"order_id": oid2, "id": "pay_wh_2", "amount": buy2["amount_paise"], "currency": "INR"}}}}
     ).encode()
     wh_sig = _sign_webhook(payload, "test-rzp-wh-secret-32-bytes-min!!")
     r1 = client.post(

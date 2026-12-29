@@ -91,9 +91,19 @@ class Settings(BaseSettings):
     expo_push_access_token: str = ""
     auth_rate_limit_per_min: int = 20
 
+    @property
+    def is_local_dev(self) -> bool:
+        return self.app_env.strip().lower() in {"development", "dev", "local", "test"}
+
+    @property
+    def is_strict_env(self) -> bool:
+        """True for production, staging, and any non-local environment."""
+        return not self.is_local_dev
+
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        if self.app_env.strip().lower() == "production":
+        if self.is_strict_env:
+            env_label = self.app_env.strip().lower() or "non-local"
             secret = self.jwt_secret.strip()
             if (
                 not secret
@@ -103,7 +113,7 @@ class Settings(BaseSettings):
             ):
                 raise ValueError(
                     "JWT_SECRET must be explicitly set to a strong secret (at least 32 characters) "
-                    "and cannot use the development fallback when APP_ENV=production."
+                    f"and cannot use the development fallback when APP_ENV={env_label}."
                 )
             for key_name, val in (
                 ("FILE_ENCRYPTION_KEY", self.file_encryption_key),
@@ -111,12 +121,8 @@ class Settings(BaseSettings):
                 ("QR_SIGNING_SECRET", self.qr_signing_secret),
             ):
                 if not val.strip() or val.strip().startswith("CHANGE_ME"):
-                    raise ValueError(f"{key_name} must be explicitly configured when APP_ENV=production.")
+                    raise ValueError(f"{key_name} must be explicitly configured when APP_ENV={env_label}.")
         return self
-
-    @property
-    def is_local_dev(self) -> bool:
-        return self.app_env.strip().lower() in {"development", "dev", "local", "test"}
 
     @property
     def cors_origin_list(self) -> list[str]:

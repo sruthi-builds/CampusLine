@@ -188,7 +188,11 @@ def get_my_responsibilities(
 
 @router.websocket("/ws/sync")
 async def sync_websocket(websocket: WebSocket):
-    """Authenticated lightweight invalidation stream (no sensitive data pushed over socket)."""
+    """Authenticated lightweight invalidation stream (verifies live non-revoked session)."""
+    from datetime import UTC, datetime
+
+    from app.models.stage1 import UserSession
+
     token = (websocket.query_params.get("token") or "").strip()
     if not token:
         await websocket.close(code=4401)
@@ -196,6 +200,7 @@ async def sync_websocket(websocket: WebSocket):
     try:
         payload = decode_access_token(token)
         uid = UUID(str(payload["sub"]))
+        sid = UUID(str(payload["sid"]))
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         await websocket.close(code=4401)
         return
@@ -203,6 +208,11 @@ async def sync_websocket(websocket: WebSocket):
     college_id: UUID | None = None
     with SessionLocal() as db:
         set_rls_context(db, is_system=True)
+        now = datetime.now(UTC)
+        sess = db.query(UserSession).filter(UserSession.id == sid, UserSession.user_id == uid).first()
+        if sess is None or sess.revoked_at is not None or (sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=UTC)) <= now:
+            await websocket.close(code=4401)
+            return
         u = db.query(User).filter(User.id == uid).first()
         if u is None or u.status != "active":
             await websocket.close(code=4403)
@@ -210,7 +220,7 @@ async def sync_websocket(websocket: WebSocket):
         college_id = u.college_id
 
     await websocket.accept()
-    sub = sync_hub.subscribe(websocket, college_id=college_id, user_id=uid)
+    sub = sync_hub.subscribe(websocket, college_id=college_id, user_id=uid, session_id=sid)
     try:
         await websocket.send_json({"type": "ready"})
         while True:

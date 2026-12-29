@@ -183,7 +183,7 @@ def test_events_payments_webhooks_waitlist_qr_and_sheet_restore(s3_env):
     qr_payload = conf.json()["qr_payload"]
 
     # Duplicate Razorpay webhook is safely ignored (idempotent).
-    wh_body = json.dumps({"event": "payment.captured", "payload": {"payment": {"entity": {"order_id": order_id, "id": good_pay_id}}}}).encode()
+    wh_body = json.dumps({"event": "payment.captured", "payload": {"payment": {"entity": {"order_id": order_id, "id": good_pay_id, "amount": 25000, "currency": "INR"}}}}).encode()
     wh_sig = _sign_webhook(wh_body)
     assert verify_webhook_signature(wh_body, wh_sig) is True
     w1 = client.post("/api/v1/payments/webhook", content=wh_body, headers={"X-Razorpay-Signature": wh_sig, "X-Razorpay-Event-Id": "evt_dup_1", "Content-Type": "application/json"})

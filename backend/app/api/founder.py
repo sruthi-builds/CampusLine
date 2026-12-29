@@ -453,6 +453,9 @@ async def founder_disable_user(
         },
     )
     db.commit()
+    from app.services.sync_hub import sync_hub
+
+    sync_hub.disconnect_user(target.id, code=4403)
     await hub.disconnect_user_all(target.id)
     return {
         "id": str(target.id),
@@ -475,8 +478,25 @@ def founder_restore_user(
         raise HTTPException(status_code=404, detail="User not found")
     if target.role == "founder":
         raise HTTPException(status_code=400, detail="Founder account is managed via environment")
+    if target.status != "disabled":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only disabled accounts can be restored (current status: {target.status}).",
+        )
+    latest_idv = (
+        db.query(IDVerification)
+        .filter(IDVerification.user_id == target.id)
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    if latest_idv is not None and latest_idv.status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot restore an account whose latest ID verification was rejected. Review the ID decision first.",
+        )
 
-    target.status = "active"
+    next_status = "pending_activation" if target.email_verified_at is None else "active"
+    target.status = next_status
     target.disabled_reason = None
     write_audit(
         db,
@@ -485,7 +505,7 @@ def founder_restore_user(
         entity_id=target.id,
         actor_user_id=founder.id,
         college_id=target.college_id,
-        metadata={"reason": body.reason.strip()},
+        metadata={"reason": body.reason.strip(), "restored_status": next_status},
     )
     db.commit()
     return {"id": str(target.id), "status": target.status}

@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -313,7 +314,14 @@ class FestPassPurchase(Base):
             "status IN ('pending_payment', 'confirmed', 'cancelled', 'refunded', 'expired')",
             name="ck_fest_pass_purchases_status",
         ),
-        UniqueConstraint("pass_id", "user_id", name="uq_fest_pass_user"),
+        Index(
+            "uq_fest_pass_user_active",
+            "pass_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending_payment', 'confirmed')"),
+            sqlite_where=text("status IN ('pending_payment', 'confirmed')"),
+        ),
         ForeignKeyConstraint(["college_id", "pass_id"], ["fest_passes.college_id", "fest_passes.id"], name="fk_fest_pass_purchases_college_pass", ondelete="CASCADE"),
         ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_fest_pass_purchases_college_user", ondelete="CASCADE"),
     )

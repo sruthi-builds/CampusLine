@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import uuid
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -41,6 +42,7 @@ from app.services.razorpay_service import (
     RazorpayProviderError,
     create_razorpay_order,
     create_razorpay_refund,
+    fetch_razorpay_payment_refunds,
 )
 
 router = APIRouter(tags=["social-fests-profile"])
@@ -1203,49 +1205,90 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
                     clashes.append(f"{evs[i].title} overlaps with {evs[j].title}")
 
     now = datetime.now(UTC)
-    payment_order_info: dict | None = None
     if p.price_paise > 0:
         settings = get_settings()
+        # Phase 1: commit the pass hold BEFORE calling Razorpay so row locks are never held across network I/O.
+        purch = FestPassPurchase(
+            college_id=user.college_id,
+            pass_id=p.id,
+            user_id=user.id,
+            selected_event_ids_json=[str(x) for x in body.selected_event_ids],
+            status="pending_payment",
+            amount_paise=p.price_paise,
+            provider="razorpay_pending",
+            provider_order_id=None,
+            reservation_expires_at=now + timedelta(minutes=settings.payment_hold_minutes),
+            paid_at=None,
+        )
+        try:
+            with db.begin_nested():
+                db.add(purch)
+                db.flush()
+        except IntegrityError:
+            raise HTTPException(status_code=409, detail="You already hold or have a pending order for this fest pass.") from None
+        _purch_id, _pass_id, _fest_id = purch.id, p.id, fest.id
+        _cid, _amount = user.college_id, p.price_paise
+        db.commit()
+
         try:
             rzp = create_razorpay_order(
-                amount_paise=p.price_paise,
+                amount_paise=_amount,
                 currency="INR",
-                receipt=f"fp_{p.id.hex[:16]}",
-                notes={"fest_pass_id": str(p.id), "user_id": str(user.id)},
+                receipt=f"fp_{_purch_id.hex[:16]}",
+                notes={"fest_pass_id": str(_pass_id), "purchase_id": str(_purch_id), "user_id": str(user.id)},
             )
-        except RazorpayProviderError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
-        except RuntimeError as exc:
+        except (RazorpayProviderError, RuntimeError) as exc:
+            # Compensating release on Razorpay failure so capacity returns immediately & retry works.
+            db.query(Fest).filter(Fest.id == _fest_id, Fest.college_id == _cid).with_for_update().first()
+            db.query(FestPass).filter(FestPass.id == _pass_id, FestPass.college_id == _cid).with_for_update().first()
+            cp = db.query(FestPassPurchase).filter(FestPassPurchase.id == _purch_id, FestPassPurchase.college_id == _cid).with_for_update().first()
+            if cp is not None and cp.status == "pending_payment":
+                cp.status = "expired"
+                cp.reservation_expires_at = None
+                db.commit()
+            if isinstance(exc, RazorpayProviderError):
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
             raise HTTPException(status_code=503, detail=str(exc)) from None
-        purch_status = "pending_payment"
-        provider = rzp["provider"]
-        order_id = rzp["provider_order_id"]
-        expires_at = now + timedelta(minutes=settings.payment_hold_minutes)
+
+        # Phase 2: re-lock canonically (Fest -> FestPass -> FestPassPurchase) and attach provider order ID.
+        db.query(Fest).filter(Fest.id == _fest_id, Fest.college_id == _cid).with_for_update().one()
+        db.query(FestPass).filter(FestPass.id == _pass_id, FestPass.college_id == _cid).with_for_update().one()
+        purch = db.query(FestPassPurchase).filter(FestPassPurchase.id == _purch_id, FestPassPurchase.college_id == _cid).with_for_update().one()
+        if purch.status != "pending_payment":
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Fest pass reservation is no longer active; please retry.")
+        purch.provider = rzp["provider"]
+        purch.provider_order_id = rzp["provider_order_id"]
         payment_order_info = {
-            "provider": provider,
-            "provider_order_id": order_id,
-            "amount_paise": p.price_paise,
+            "provider": rzp["provider"],
+            "provider_order_id": rzp["provider_order_id"],
+            "amount_paise": _amount,
             "currency": "INR",
             "razorpay_key_id": rzp["razorpay_key_id"],
             "is_mock": rzp["is_mock"],
         }
-    else:
-        purch_status = "confirmed"
-        provider = "free"
-        order_id = None
-        expires_at = None
+        out = {
+            "id": str(purch.id),
+            "pass_id": str(_pass_id),
+            "status": purch.status,
+            "amount_paise": purch.amount_paise,
+            "payment_order": payment_order_info,
+            "time_clashes": clashes,
+        }
+        db.commit()
+        return out
 
     purch = FestPassPurchase(
         college_id=user.college_id,
         pass_id=p.id,
         user_id=user.id,
         selected_event_ids_json=[str(x) for x in body.selected_event_ids],
-        status=purch_status,
-        amount_paise=p.price_paise,
-        provider=provider,
-        provider_order_id=order_id,
-        reservation_expires_at=expires_at,
-        paid_at=now if p.price_paise == 0 else None,
+        status="confirmed",
+        amount_paise=0,
+        provider="free",
+        provider_order_id=None,
+        reservation_expires_at=None,
+        paid_at=now,
     )
     try:
         with db.begin_nested():
@@ -1258,7 +1301,7 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
         "pass_id": str(p.id),
         "status": purch.status,
         "amount_paise": purch.amount_paise,
-        "payment_order": payment_order_info,
+        "payment_order": None,
         "time_clashes": clashes,
     }
     db.commit()
@@ -1267,39 +1310,105 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
 
 @router.post("/fests/passes/purchases/{purchase_id}/cancel")
 def cancel_fest_pass_purchase(purchase_id: UUID, user: User = Depends(require_student), db: Session = Depends(get_db)):
-    purch = (
-        db.query(FestPassPurchase)
-        .filter(FestPassPurchase.id == purchase_id, FestPassPurchase.college_id == user.college_id, FestPassPurchase.user_id == user.id)
-        .with_for_update()
+    # Lookup unlocked first so locks are always acquired in canonical order: Fest -> FestPass -> FestPassPurchase.
+    meta = (
+        db.query(FestPassPurchase.id, FestPassPurchase.pass_id, FestPass.fest_id)
+        .join(FestPass, FestPass.id == FestPassPurchase.pass_id)
+        .filter(
+            FestPassPurchase.id == purchase_id,
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.user_id == user.id,
+        )
         .first()
     )
-    if purch is None:
+    if meta is None:
         raise HTTPException(status_code=404, detail="Fest pass purchase not found.")
+    purch_pk, pass_pk, fest_pk = meta
+    fest = db.query(Fest).filter(Fest.id == fest_pk, Fest.college_id == user.college_id).with_for_update().one()
+    db.query(FestPass).filter(FestPass.id == pass_pk, FestPass.college_id == user.college_id).with_for_update().one()
+    purch = (
+        db.query(FestPassPurchase)
+        .filter(FestPassPurchase.id == purch_pk, FestPassPurchase.college_id == user.college_id, FestPassPurchase.user_id == user.id)
+        .with_for_update()
+        .one()
+    )
     if purch.status in ("cancelled", "refunded", "expired"):
         raise HTTPException(status_code=409, detail=f"Purchase is already {purch.status}.")
     now = datetime.now(UTC)
     if purch.status == "confirmed" and purch.amount_paise > 0:
+        if _to_utc(fest.start_at) <= now:
+            raise HTTPException(
+                status_code=409,
+                detail="Refund window has closed; the fest has already started.",
+            )
         payment_id = (purch.provider_payment_id or "").strip()
         if not payment_id:
             raise HTTPException(
                 status_code=409,
                 detail="Refund unavailable: missing payment reference. Please contact support.",
             )
-        try:
-            rfnd = create_razorpay_refund(
-                payment_id=payment_id,
-                amount_paise=purch.amount_paise,
-                notes={"purchase_id": str(purch.id)},
+        if purch.refund_id and purch.refund_id.startswith("pending:"):
+            # Safe reconciliation: check if a prior attempt already succeeded externally
+            # before the DB commit completed, so we NEVER issue a duplicate refund.
+            _cid, _amount = user.college_id, purch.amount_paise
+            db.commit()
+            try:
+                existing_refunds = fetch_razorpay_payment_refunds(payment_id)
+            except RazorpayProviderError:
+                existing_refunds = []
+            matched = next(
+                (
+                    rf
+                    for rf in existing_refunds
+                    if isinstance(rf, dict)
+                    and rf.get("id")
+                    and int(rf.get("amount") or -1) == _amount
+                    and str(rf.get("status") or "").lower() in ("processed", "pending")
+                ),
+                None,
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
-        except RazorpayProviderError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from None
-        purch.status = "refunded"
-        purch.refund_id = rfnd["refund_id"]
-        purch.refunded_at = now
+            if matched is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="A refund is already being processed for this fest pass.",
+                )
+            now = datetime.now(UTC)
+            db.query(Fest).filter(Fest.id == fest_pk, Fest.college_id == _cid).with_for_update().one()
+            db.query(FestPass).filter(FestPass.id == pass_pk, FestPass.college_id == _cid).with_for_update().one()
+            purch = db.query(FestPassPurchase).filter(FestPassPurchase.id == purch_pk, FestPassPurchase.college_id == _cid).with_for_update().one()
+            purch.status = "refunded"
+            purch.refund_id = str(matched["id"])
+            purch.refunded_at = now
+        else:
+            claim_token = f"pending:{uuid.uuid4().hex[:12]}"
+            purch.refund_id = claim_token
+            _cid, _amount = user.college_id, purch.amount_paise
+            db.commit()
+
+            try:
+                rfnd = create_razorpay_refund(
+                    payment_id=payment_id,
+                    amount_paise=_amount,
+                    notes={"purchase_id": str(purch_pk)},
+                )
+            except (ValueError, RazorpayProviderError, RuntimeError) as exc:
+                rel = db.query(FestPassPurchase).filter(FestPassPurchase.id == purch_pk, FestPassPurchase.college_id == _cid).with_for_update().first()
+                if rel is not None and rel.refund_id == claim_token:
+                    rel.refund_id = None
+                    db.commit()
+                if isinstance(exc, ValueError):
+                    raise HTTPException(status_code=409, detail=str(exc)) from None
+                if isinstance(exc, RazorpayProviderError):
+                    raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+                raise HTTPException(status_code=503, detail=str(exc)) from None
+
+            now = datetime.now(UTC)
+            db.query(Fest).filter(Fest.id == fest_pk, Fest.college_id == _cid).with_for_update().one()
+            db.query(FestPass).filter(FestPass.id == pass_pk, FestPass.college_id == _cid).with_for_update().one()
+            purch = db.query(FestPassPurchase).filter(FestPassPurchase.id == purch_pk, FestPassPurchase.college_id == _cid).with_for_update().one()
+            purch.status = "refunded"
+            purch.refund_id = rfnd["refund_id"]
+            purch.refunded_at = now
     else:
         purch.status = "cancelled"
     purch.reservation_expires_at = None

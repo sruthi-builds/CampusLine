@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -33,6 +33,42 @@ engine = _make_engine(_settings.database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
+def _apply_rls_gucs(target, ctx: dict[str, str]) -> None:
+    target.execute(
+        text(
+            """
+            SELECT
+                set_config('app.current_college_id', :college_id, true),
+                set_config('app.is_founder', :is_founder, true),
+                set_config('app.current_user_id', :user_id, true),
+                set_config('app.is_system', :is_system, true),
+                set_config('app.recovery_club_id', :recovery_club_id, true),
+                set_config('app.current_user_role', :user_role, true)
+            """
+        ),
+        ctx,
+    )
+
+
+@event.listens_for(Session, "after_begin")
+def _reapply_rls_on_new_transaction(session: Session, transaction, connection) -> None:
+    """Re-apply session-scoped RLS context as SET LOCAL whenever a new transaction begins
+    (e.g. immediately after `db.commit()` inside a multi-step route handler or worker)."""
+    ctx = session.info.get("rls_context")
+    if ctx is None or connection.dialect.name != "postgresql":
+        return
+    if transaction.nested:
+        # SAVEPOINTs inherit outer transaction GUCs; never overwrite temporary_system/recovery contexts.
+        return
+    if session.info.get("_rls_applying"):
+        return
+    session.info["_rls_applying"] = True
+    try:
+        _apply_rls_gucs(connection, ctx)
+    finally:
+        session.info["_rls_applying"] = False
+
+
 def set_rls_context(
     db: Session,
     *,
@@ -46,39 +82,27 @@ def set_rls_context(
     """Bind transaction-local GUCs read by PostgreSQL Row-Level Security policies.
 
     Using SET LOCAL (is_local=true) guarantees the values clear automatically when the
-    transaction ends, preventing context leaks across pooled connections.
+    transaction ends, preventing context leaks across pooled connections. The session
+    context is also stored on `db.info['rls_context']` so any new transaction started on
+    this same `Session` after `db.commit()` re-applies the authoritative GUCs automatically.
     """
+    ctx = {
+        "college_id": str(college_id) if college_id else "",
+        "is_founder": "true" if is_founder else "false",
+        "user_id": str(current_user_id) if current_user_id else "",
+        "is_system": "true" if is_system else "false",
+        "recovery_club_id": str(recovery_club_id) if recovery_club_id else "",
+        "user_role": current_user_role or "",
+    }
+    db.info["rls_context"] = ctx
     if db.bind is None or db.bind.dialect.name != "postgresql":
         return
 
-    college_val = str(college_id) if college_id else ""
-    user_val = str(current_user_id) if current_user_id else ""
-    founder_val = "true" if is_founder else "false"
-    system_val = "true" if is_system else "false"
-    recovery_val = str(recovery_club_id) if recovery_club_id else ""
-    role_val = current_user_role or ""
-
-    db.execute(
-        text(
-            """
-            SELECT
-                set_config('app.current_college_id', :college_id, true),
-                set_config('app.is_founder', :is_founder, true),
-                set_config('app.current_user_id', :user_id, true),
-                set_config('app.is_system', :is_system, true),
-                set_config('app.recovery_club_id', :recovery_club_id, true),
-                set_config('app.current_user_role', :user_role, true)
-            """
-        ),
-        {
-            "college_id": college_val,
-            "is_founder": founder_val,
-            "user_id": user_val,
-            "is_system": system_val,
-            "recovery_club_id": recovery_val,
-            "user_role": role_val,
-        },
-    )
+    db.info["_rls_applying"] = True
+    try:
+        _apply_rls_gucs(db, ctx)
+    finally:
+        db.info["_rls_applying"] = False
 
 
 def _snapshot_rls_guccs(db: Session) -> tuple[str, str, str, str, str, str]:
@@ -150,7 +174,8 @@ def temporary_system_rls_context(db: Session) -> Generator[None, None, None]:
                 set_config('app.is_founder', 'false', true),
                 set_config('app.current_user_id', '', true),
                 set_config('app.is_system', 'true', true),
-                set_config('app.recovery_club_id', '', true)
+                set_config('app.recovery_club_id', '', true),
+                set_config('app.current_user_role', '', true)
             """
         )
     )
@@ -193,7 +218,8 @@ def temporary_founder_recovery_rls_context(
                 set_config('app.is_founder', 'true', true),
                 set_config('app.current_user_id', :user_id, true),
                 set_config('app.is_system', 'false', true),
-                set_config('app.recovery_club_id', :club_id, true)
+                set_config('app.recovery_club_id', :club_id, true),
+                set_config('app.current_user_role', '', true)
             """
         ),
         {"user_id": str(founder_user_id), "club_id": str(club_id)},

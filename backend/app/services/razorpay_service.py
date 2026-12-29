@@ -67,8 +67,8 @@ def _key_secret() -> bytes:
     secret = s.razorpay_key_secret.strip()
     if secret and not secret.startswith("CHANGE_ME"):
         return secret.encode("utf-8")
-    if s.app_env.strip().lower() == "production":
-        raise RuntimeError("RAZORPAY_KEY_SECRET must be set in production.")
+    if s.is_strict_env:
+        raise RuntimeError(f"RAZORPAY_KEY_SECRET must be set in {s.app_env}.")
     return b"rzp_test_dev_secret_campusline"
 
 
@@ -77,8 +77,8 @@ def _webhook_secret() -> bytes:
     secret = s.razorpay_webhook_secret.strip()
     if secret and not secret.startswith("CHANGE_ME"):
         return secret.encode("utf-8")
-    if s.app_env.strip().lower() == "production":
-        raise RuntimeError("RAZORPAY_WEBHOOK_SECRET must be set in production.")
+    if s.is_strict_env:
+        raise RuntimeError(f"RAZORPAY_WEBHOOK_SECRET must be set in {s.app_env}.")
     return b"rzp_webhook_dev_secret_campusline"
 
 
@@ -125,8 +125,8 @@ def create_razorpay_order(
             "is_mock": False,
         }
 
-    if s.app_env.strip().lower() == "production":
-        raise RuntimeError("Razorpay credentials are not configured in production.")
+    if s.is_strict_env:
+        raise RuntimeError(f"Razorpay credentials are not configured in {s.app_env}.")
 
     return {
         "provider": "razorpay_mock_dev",
@@ -212,10 +212,54 @@ def create_razorpay_refund(
             raise RazorpayProviderError("Payment provider returned an incomplete refund response.", status_code=502)
         return {"refund_id": refund_id, "status": data.get("status", "processed"), "is_mock": False}
 
-    if s.app_env.strip().lower() == "production":
-        raise RuntimeError("Real Razorpay refund credentials required in production.")
+    if s.is_strict_env:
+        raise RuntimeError(f"Real Razorpay refund credentials required in {s.app_env}.")
 
     return {"refund_id": f"rfnd_mock_{uuid.uuid4().hex[:12]}", "status": "mock_processed", "is_mock": True}
+
+
+def fetch_razorpay_order_payments(order_id: str) -> list[dict]:
+    """Fetch payments recorded against a Razorpay order for server-side reconciliation."""
+    oid = (order_id or "").strip()
+    if not oid or not has_live_or_test_credentials() or oid.startswith("order_test_"):
+        return []
+    s = get_settings()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                f"{RAZORPAY_API_BASE}/orders/{oid}/payments",
+                auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        raise _handle_http_error(exc, "payment reconciliation") from None
+    except ValueError:
+        raise RazorpayProviderError("Payment provider returned an invalid response during reconciliation.", status_code=502) from None
+    items = data.get("items") if isinstance(data, dict) else None
+    return items if isinstance(items, list) else []
+
+
+def fetch_razorpay_payment_refunds(payment_id: str) -> list[dict]:
+    """Fetch refunds already issued for a Razorpay payment (safe crash/timeout reconciliation)."""
+    pid = (payment_id or "").strip()
+    if not pid or not has_live_or_test_credentials() or pid.startswith(("pay_test_", "pay_demo_")):
+        return []
+    s = get_settings()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                f"{RAZORPAY_API_BASE}/payments/{pid}/refunds",
+                auth=(s.razorpay_key_id.strip(), s.razorpay_key_secret.strip()),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        raise _handle_http_error(exc, "refund reconciliation") from None
+    except ValueError:
+        raise RazorpayProviderError("Payment provider returned an invalid response during refund reconciliation.", status_code=502) from None
+    items = data.get("items") if isinstance(data, dict) else None
+    return items if isinstance(items, list) else []
 
 
 def compute_payment_signature(order_id: str, payment_id: str) -> str:

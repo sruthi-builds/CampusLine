@@ -1030,6 +1030,9 @@ async def deactivate_college_faculty(
         },
     )
     db.commit()
+    from app.services.sync_hub import sync_hub
+
+    sync_hub.disconnect_user(target.id, code=4403)
     await hub.disconnect_user_all(target.id)
     return {
         "id": str(target.id),

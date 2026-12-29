@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+import threading
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -36,37 +38,101 @@ router = APIRouter(tags=["forums-chat"])
 
 class _RoomHub:
     def __init__(self) -> None:
-        self.rooms: dict[str, dict[WebSocket, UUID | None]] = defaultdict(dict)
+        self._lock = threading.Lock()
+        self.rooms: dict[str, dict[WebSocket, tuple[UUID | None, UUID | None, asyncio.AbstractEventLoop | None]]] = defaultdict(dict)
 
-    async def connect(self, room: str, ws: WebSocket, user_id: UUID | None = None) -> None:
+    async def connect(
+        self,
+        room: str,
+        ws: WebSocket,
+        user_id: UUID | None = None,
+        session_id: UUID | None = None,
+    ) -> None:
         await ws.accept()
-        self.rooms[room][ws] = user_id
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            self.rooms[room][ws] = (user_id, session_id, loop)
 
     def disconnect(self, room: str, ws: WebSocket) -> None:
-        self.rooms[room].pop(ws, None)
+        with self._lock:
+            self.rooms[room].pop(ws, None)
+
+    async def _safe_close(self, ws: WebSocket, code: int) -> None:
+        try:
+            await ws.close(code=code)
+        except (OSError, RuntimeError, WebSocketDisconnect):
+            pass
+
+    def disconnect_user_sync(self, user_id: UUID, *, code: int = 4403) -> None:
+        """Thread-safe disconnect callable from synchronous FastAPI threadpool routes."""
+        targets: list[tuple[WebSocket, asyncio.AbstractEventLoop | None]] = []
+        with self._lock:
+            for room in list(self.rooms.keys()):
+                for ws, (uid, _sid, loop) in list(self.rooms.get(room, {}).items()):
+                    if uid == user_id:
+                        self.rooms[room].pop(ws, None)
+                        targets.append((ws, loop))
+        for ws, loop in targets:
+            if loop is not None:
+                try:
+                    loop.call_soon_threadsafe(asyncio.create_task, self._safe_close(ws, code))
+                except RuntimeError:
+                    pass
+
+    def disconnect_session_sync(self, session_id: UUID, *, code: int = 4401) -> None:
+        """Thread-safe session disconnect callable from synchronous FastAPI threadpool routes."""
+        targets: list[tuple[WebSocket, asyncio.AbstractEventLoop | None]] = []
+        with self._lock:
+            for room in list(self.rooms.keys()):
+                for ws, (_uid, sid, loop) in list(self.rooms.get(room, {}).items()):
+                    if sid == session_id:
+                        self.rooms[room].pop(ws, None)
+                        targets.append((ws, loop))
+        for ws, loop in targets:
+            if loop is not None:
+                try:
+                    loop.call_soon_threadsafe(asyncio.create_task, self._safe_close(ws, code))
+                except RuntimeError:
+                    pass
 
     async def disconnect_user(self, room: str, user_id: UUID) -> None:
-        targets = [ws for ws, uid in list(self.rooms.get(room, {}).items()) if uid == user_id]
+        targets: list[WebSocket] = []
+        with self._lock:
+            for ws, (uid, _sid, _loop) in list(self.rooms.get(room, {}).items()):
+                if uid == user_id:
+                    self.rooms[room].pop(ws, None)
+                    targets.append(ws)
         for ws in targets:
-            self.rooms[room].pop(ws, None)
-            try:
-                await ws.close(code=4403)
-            except (OSError, RuntimeError, WebSocketDisconnect):
-                pass
+            await self._safe_close(ws, 4403)
 
     async def disconnect_user_all(self, user_id: UUID) -> None:
         for room in list(self.rooms.keys()):
             await self.disconnect_user(room, user_id)
 
+    async def disconnect_session(self, session_id: UUID, *, code: int = 4401) -> None:
+        targets: list[WebSocket] = []
+        with self._lock:
+            for room in list(self.rooms.keys()):
+                for ws, (_uid, sid, _loop) in list(self.rooms.get(room, {}).items()):
+                    if sid == session_id:
+                        self.rooms[room].pop(ws, None)
+                        targets.append(ws)
+        for ws in targets:
+            await self._safe_close(ws, code)
+
     async def broadcast(self, room: str, data: dict) -> None:
+        with self._lock:
+            sockets = list(self.rooms.get(room, {}).keys())
         dead: list[WebSocket] = []
-        for ws in list(self.rooms.get(room, {}).keys()):
+        for ws in sockets:
             try:
                 await ws.send_json(data)
             except (OSError, RuntimeError, WebSocketDisconnect):
                 dead.append(ws)
-        for ws in dead:
-            self.rooms[room].pop(ws, None)
+        if dead:
+            with self._lock:
+                for ws in dead:
+                    self.rooms[room].pop(ws, None)
 
 
 hub = _RoomHub()
@@ -987,9 +1053,12 @@ async def post_forum_message(forum_id: UUID, body: MessageCreateRequest, user: U
 
 @router.websocket("/ws/forums/{forum_id}")
 async def forum_websocket(ws: WebSocket, forum_id: UUID, token: str = Query(...), db: Session = Depends(get_db)):
+    from app.models.stage1 import UserSession
+
     try:
         claims = decode_access_token(token)
         uid = UUID(claims["sub"])
+        sid = UUID(claims["sid"])
         cid = UUID(claims["college_id"])
         role = str(claims.get("role", ""))
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
@@ -999,6 +1068,11 @@ async def forum_websocket(ws: WebSocket, forum_id: UUID, token: str = Query(...)
         await ws.close(code=4403)
         return
     set_rls_context(db, college_id=cid, current_user_id=uid, current_user_role=role)
+    now = datetime.now(UTC)
+    sess = db.query(UserSession).filter(UserSession.id == sid, UserSession.user_id == uid).first()
+    if sess is None or sess.revoked_at is not None or (sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=UTC)) <= now:
+        await ws.close(code=4401)
+        return
     user = db.query(User).filter(User.id == uid, User.college_id == cid, User.status == "active").first()
     if user is None:
         await ws.close(code=4404)
@@ -1013,7 +1087,7 @@ async def forum_websocket(ws: WebSocket, forum_id: UUID, token: str = Query(...)
         await ws.close(code=4403)
         return
     room = f"forum:{forum_id}"
-    await hub.connect(room, ws, user_id=uid)
+    await hub.connect(room, ws, user_id=uid, session_id=sid)
     try:
         while True:
             await ws.receive_text()

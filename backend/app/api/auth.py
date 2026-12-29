@@ -804,6 +804,11 @@ def logout(
         college_id=user.college_id,
     )
     db.commit()
+    from app.api.forums import hub as forum_hub
+    from app.services.sync_hub import sync_hub
+
+    sync_hub.disconnect_session(session_id, code=4401)
+    forum_hub.disconnect_session_sync(session_id, code=4401)
     return {"message": "Logged out"}
 
 
@@ -932,6 +937,11 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
         college_id=user.college_id,
     )
     db.commit()
+    from app.api.forums import hub as forum_hub
+    from app.services.sync_hub import sync_hub
+
+    sync_hub.disconnect_user(user.id, code=4401)
+    forum_hub.disconnect_user_sync(user.id, code=4401)
     return {"message": "Password updated. All previous sessions have been revoked."}
 
 
