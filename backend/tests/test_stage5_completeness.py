@@ -445,7 +445,7 @@ def test_rate_limiter_blocks_excess_requests(monkeypatch):
 
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("AUTH_RATE_LIMIT_PER_MIN", "2")
-    monkeypatch.setenv("JWT_SECRET_KEY", "prod-test-jwt-secret-32-bytes-minimum!!")
+    monkeypatch.setenv("JWT_SECRET", "prod-test-jwt-secret-32-bytes-minimum!!")
     monkeypatch.setenv("QR_SIGNING_SECRET", "prod-test-qr-secret-32-bytes-minimum!!")
     monkeypatch.setenv("FILE_ENCRYPTION_KEY", "A" * 43 + "=")
     monkeypatch.setenv("EMAIL_PAYLOAD_ENCRYPTION_KEY", "B" * 43 + "=")
