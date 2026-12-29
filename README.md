@@ -1,94 +1,134 @@
 # CampusLine
 
-A multi-college platform for campus clubs, forums, events, payments, signed QR tickets, OD attendance, direct messaging, and institutional onboarding — replacing fragmented WhatsApp groups, Google Forms, and spreadsheets. Built with a **FastAPI + PostgreSQL 18 + WebSockets + background worker** backend and an **Expo (React Native, TypeScript)** client codebase for iOS, Android, and web.
+**CampusLine** is a unified, multi-college campus management platform built for students, clubs, faculty, college administrators, and platform founders. It replaces fragmented WhatsApp groups, Google Forms, and spreadsheets with one verified, real-time ecosystem for institutional onboarding, club hierarchies, forums, events, fests, payments, signed QR tickets, On-Duty (OD) attendance, direct messaging, and campus safety.
 
+- **Latest Integration Commit:** `139c20c` (`mobile/` integrated with production `/api/v1` backend)
 - **Live Backend API (Render):** `https://campusline-api.onrender.com`
-  - Health probe: `https://campusline-api.onrender.com/healthz`
-  - Readiness probe: `https://campusline-api.onrender.com/readyz`
-  - Interactive API docs: `https://campusline-api.onrender.com/docs` (OpenAPI) / `/redoc`
-- **Frontend Web URL:** `<FRONTEND_URL_PENDING_DEPLOYMENT>` *(placeholder — no web hosting CLI/credentials configured in this workspace; build verified via `expo export --platform web`)*
+- **API Base URL:** `https://campusline-api.onrender.com/api/v1`
+- **Interactive Swagger / OpenAPI Docs:** `https://campusline-api.onrender.com/docs` *(ReDoc: `/redoc`)*
+- **Health & Readiness Probes:** `/healthz` · `/readyz`
+- **Production Frontend Web URL:** `<FRONTEND_URL_PENDING_DEPLOYMENT>` *(placeholder — Vercel/Netlify deployment pending; production web and Android bundles compile cleanly)*
 
 ---
 
-## Problem & Why Current Tools Fail
+## Table of Contents
 
-- **WhatsApp groups** bury deadlines, leak non-college accounts, and mix casual chat with official announcements.
-- **Google Forms** cannot safely lock seats, prevent duplicate payments, or enforce cancellation/refund rules.
-- **Spreadsheets** lose history on accidental edits, drift out of sync with real payments, and lack role-based access control.
-
-**CampusLine** consolidates verified campus identity, clubs, forums, events, payments, tickets, OD attendance, direct messaging, and safety into one multi-college platform with server-side RBAC and PostgreSQL Row-Level Security (`ENABLE` + `FORCE RLS`).
+- [Project Overview](#project-overview)
+- [Technology Stack](#technology-stack)
+- [System Architecture](#system-architecture)
+- [Primary Frontend Features (`mobile/`)](#primary-frontend-features-mobile)
+- [Backend Architecture & Security](#backend-architecture--security)
+- [Repository Structure](#repository-structure)
+- [Local Development Setup](#local-development-setup)
+- [Environment Variables Reference](#environment-variables-reference)
+- [Testing, Linting & Production Builds](#testing-linting--production-builds)
+- [Known Limitations & Verification Status](#known-limitations--verification-status)
+- [Team Contributions & AI Acknowledgements](#team-contributions--ai-acknowledgements)
 
 ---
 
-## Architecture
+## Project Overview
+
+Campus life often breaks down across disconnected tools:
+- **WhatsApp groups** bury deadlines, lose official boundaries, and allow unverified members.
+- **Google Forms** cannot safely lock event capacity, verify payments, or enforce cancellation/refund policies.
+- **Spreadsheets** drift out of sync, overwrite edits without version history, and lack role-based access control.
+
+**CampusLine** brings the entire campus workflow under one verified institutional roof:
+- **Strict 4-Role Model:** `founder`, `college_admin`, `faculty`, and `student` — completely separate from delegated organisational positions (Faculty Coordinator, Faculty Advisor, Club Head, Vertical Head, Senior Core, Junior Core, Event QR Scanners).
+- **Multi-Tenant Isolation:** Every college is strictly isolated via server-side RBAC and PostgreSQL Row-Level Security (`ENABLE` + `FORCE RLS`).
+- **Scenic Primary Frontend (`mobile/`):** Neel’s custom-illustrated, animated Expo application is now the primary CampusLine frontend, wired directly to our production FastAPI `/api/v1` backend and Neon PostgreSQL `18.7` database. *(The earlier `app/` Expo Router client is preserved as a fallback and remains checked by GitHub Actions CI.)*
+
+---
+
+## Technology Stack
+
+### Frontend (`mobile/` — Primary)
+- **Expo** (`^58.1.5`) with **Expo Web** support (`expo export --platform web`)
+- **React Native** (`0.88.2`) & **React** (`19.3.0`)
+- **TypeScript** (`~6.0.3`, strict `tsc --noEmit`)
+- **UI, Media & Utilities:** `react-native-svg`, `expo-linear-gradient`, `expo-haptics`, `expo-camera`, `expo-secure-store`, `@react-native-async-storage/async-storage`, `qrcode`, `react-native-web`
+
+*(Fallback frontend in `app/`: Expo `~52.0.0`, React `18.3.1`, React Native `0.76.9`, Expo Router `~4.0.15`, TypeScript `^5.3.3`.)*
+
+### Backend (`backend/`)
+- **Python** `3.12` (managed with **`uv`** & locked `uv.lock`)
+- **FastAPI** + **Uvicorn** (`--workers 1` for in-process WebSocket hubs)
+- **SQLAlchemy** `2.x` & **Alembic** (`18` migrations: `0001` → `0018_rls_financial_hardening`)
+- **PostgreSQL** `18` (`psycopg[binary]` `3.x`) with **Row-Level Security (`ENABLE` + `FORCE RLS`)**
+- **Authentication & Crypto:** PyJWT (short-lived access + rotating refresh tokens), `argon2-cffi` password hashing, `cryptography` (**AES-256-GCM** encrypted file storage with per-record AAD)
+- **Integrations & Processing:** `boto3` (S3-compatible Backblaze B2), `openpyxl` (CSV/XLSX bulk onboarding & exports), Pillow & NumPy (ID quality heuristics), `httpx`, Pydantic v2
+
+### Infrastructure & Communication
+- **Render:** Production backend API hosting (`https://campusline-api.onrender.com`)
+- **Neon:** Managed PostgreSQL `18.7` (`neondb`, pooled `-pooler` URL for runtime `campusline_app` `NOBYPASSRLS`)
+- **Backblaze B2:** Private S3-compatible bucket for AES-256-GCM encrypted `.enc` blobs
+- **Gmail SMTP:** TLS email delivery for verification, password resets, activation, and onboarding *(with `local_file` JSON outbox for local development)*
+- **Razorpay:** Payment order, hosted payment link, HMAC verification, refund, and webhook integration *(see [Known Limitations](#known-limitations--verification-status) regarding live credentials)*
+- **REST APIs & WebSockets:** `234` FastAPI routes (`231` HTTP + `3` WebSocket: `/ws/sync`, `/ws/forums/{forum_id}`, `/ws/dm/{thread_id}`)
+- **CI/CD:** GitHub Actions (`.github/workflows/ci.yml`) — `backend` (Ruff + PG18 + pytest), `frontend` (`app/` `tsc --noEmit`), and `docker` (Compose validation + image build)
+
+---
+
+## System Architecture
 
 ```mermaid
 flowchart TD
-    Client["Primary Expo App (mobile/ — iOS / Android / Web)\nExpo ~58 · React Native 0.88 · TypeScript 6"] -->|REST /api/v1 + Bearer JWT| API["FastAPI Backend (Render)\nPython 3.12 + SQLAlchemy 2 (--workers 1)"]
-    Client -->|"WebSocket (/ws/sync, /ws/forums, /ws/dm)"| API
-    API -->|"campusline_app (NOBYPASSRLS)\nSET LOCAL RLS GUCs"| DB["Neon PostgreSQL 18.7\n67 tables · 66 FORCE RLS · 84 policies"]
-    API -->|"AES-256-GCM (.enc blobs)"| Storage["Backblaze B2 Private Bucket (S3 API)\nor Local Storage (dev)"]
-    API -->|"Verification / Reset / Onboarding"| Email["Gmail SMTP (TLS)\nor local_file outbox (dev)"]
-    API -->|"HMAC / Webhooks"| Razorpay["Razorpay (Test Mode / Prod)\nNo mock fallback in production"]
-    Worker["Background Worker (app.worker)\nAdvisory Locks · --once supported"] --> DB
-    Worker --> Email
+    Mobile["Primary Frontend: mobile/\nExpo ~58 · React Native 0.88 · Web / Android / iOS"] -->|"REST /api/v1 + Bearer JWT\n(HTTPS)"| API["FastAPI Backend on Render\nhttps://campusline-api.onrender.com\nPython 3.12 · --workers 1"]
+    Mobile -->|"WebSockets (wss://.../api/v1/ws/...)\nSync · Forums · DMs"| API
+    API -->|"campusline_app (NOBYPASSRLS)\nSET LOCAL RLS GUCs"| Neon["Neon PostgreSQL 18.7\n67 tables · 66 FORCE RLS · 84 policies"]
+    API -->|"AES-256-GCM (.enc blobs)\nboto3 path-style S3 API"| B2["Backblaze B2\nPrivate Encrypted Bucket"]
+    API -->|"Verification · Reset · Onboarding"| SMTP["Gmail SMTP (TLS)\nor local_file outbox (dev)"]
+    API -->|"HMAC-SHA256 · Webhooks\nNo mock fallback in prod"| Razorpay["Razorpay\nPayment Links & Orders"]
+    Worker["Background Worker (app.worker)\nAdvisory Locks · --once supported"] --> Neon
+    Worker --> SMTP
 ```
 
-### Live Production Infrastructure Stack
-
-| Layer | Current Setup |
-| :--- | :--- |
-| **Backend API** | FastAPI (`uvicorn --workers 1`, Python 3.12, `uv.lock`) deployed on **Render** (`https://campusline-api.onrender.com`) |
-| **Database** | **Neon PostgreSQL `18.7`** (`neondb`, Alembic `0018_rls_financial_hardening`, `campusline_app` `NOBYPASSRLS` via pooled `-pooler` URL) |
-| **Encrypted File Storage** | **Backblaze B2** private S3-compatible bucket (`boto3`, path-style addressing, `when_required` checksums, AES-256-GCM ciphertext unchanged) |
-| **Email Delivery** | SMTP adapter with TLS (`smtplib`, supports port `587` STARTTLS and `465` SSL; `local_file` JSON outbox in dev) |
-| **Payments** | Razorpay REST/HMAC/webhook integration (see [Payments & Razorpay Mode](#payments--razorpay-mode) below) |
-| **CI/CD** | GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) — `backend` (Ruff + PG18 + pytest), `frontend` (`tsc --noEmit`), `docker` (Compose config + image build + hygiene check) |
-| **Primary Frontend (`mobile/`)** | Scenic CampusLine UI (Neel's `mobile/` app — Ferris Wheel events, Ticket Counter clubs, Departure Board forums, Train Carriage chat, Paper Aeroplane send, Parachute booking) adapted strictly to `/api/v1` (`expo ^58.1.5`, React `19.3.0`, RN `0.88.2`, TS `~6.0.3`; web & Android bundle checks run) |
-| **Previous Frontend (`app/`)** | Earlier Expo Router frontend (`expo ~52.0.0`, RN `0.76.9`) preserved for reference and CI compatibility (`frontend` job runs `app/` `tsc --noEmit`) |
+### Request & Data Flow
+1. **Frontend → Backend:** `mobile/src/api/client.ts` targets `EXPO_PUBLIC_API_URL` (defaulting to `https://campusline-api.onrender.com/api/v1`), attaches Bearer JWTs, rotates refresh tokens automatically on `401`, derives `wss://` WebSocket URLs, handles `FormData` uploads, and caches Wallet tickets locally for offline viewing.
+2. **Backend → Neon PostgreSQL:** Every request runs under the unprivileged **`campusline_app`** role (`rolsuper = false`, `rolbypassrls = false`) with transaction-scoped `SET LOCAL` RLS variables enforcing college, participant, and role isolation directly inside the database.
+3. **Encrypted File Flow → Backblaze B2:** College IDs, avatars, club logos, event posters, and institution onboarding documents are encrypted with **AES-256-GCM** before upload. PostgreSQL stores only bare filenames (`{purpose}_{uuid}.enc`), and every authorized read is authenticated, decrypted server-side, and recorded in `id_file_access_logs`.
 
 ---
 
-## Primary Roles & Hierarchical Authority
+## Primary Frontend Features (`mobile/`)
 
-CampusLine strictly separates **primary account roles** from **organisational positions**. Being appointed to or removed from a club/vertical position never changes or deactivates a user's base account role.
+Neel’s **`mobile/`** frontend brings a distinctive, playful travel-inspired visual identity to CampusLine — complete with light/dark sky modes, painterly backdrops, custom SVG artwork, and non-blocking animations — all integrated directly against our `/api/v1` API:
 
-### Four Primary Account Roles
+### Signature Visual Identity & Animations
+- **Day/Night City & River Backdrop** (`CityRiverBackdrop.tsx`) with smooth 2.5D parallax.
+- **Interactive Ferris Wheel Events Discovery** (`EventsFerrisWheelScreen.tsx`, `FrontFerrisWheelArt.tsx`) with edge-on glass pods, finger-following swipe momentum, haptic snaps, wheel navigation, and an accessible List View toggle.
+- **Ticket Counter Clubs Experience** (`ClubsTicketCounterScreen.tsx`, `TicketCounterArt.tsx`) with layered perforated club ticket bunches and a skippable ticket tear-off animation.
+- **Top-Down Station Platform & Departure Board** (`PlatformTrainTopView.tsx`) linking clubs to their forums and events.
+- **Train Carriage Forum Chat** (`TrainChatModal.tsx`, `TrainCarriageArt.tsx`) featuring drifting panoramic carriage windows and a non-blocking **Paper Aeroplane** send animation.
+- **Parachute Booking Confirmation** (`ParachuteBookingOverlay.tsx`) triggered on confirmed free or verified paid registrations.
 
-| Role | Scope & Core Responsibilities |
-| :--- | :--- |
-| `founder` | Platform-level governance: approve/reject institution onboarding applications, appoint/replace/revoke the primary `college_admin`, toggle college verification suspension, manage domains, resolve reports, disable/restore users, inspect audit logs, and perform scoped coordinator recovery. |
-| `college_admin` | Single active primary administrator per college (enforced at DB level in `0016`): create clubs & fests, manage college events and flexible admin calendar, configure approved domains & verification policies, run bulk CSV/Excel student onboarding, suspend/restore students, update graduation years, and deactivate faculty (automatically revoking active appointments). Cannot scan event QR tickets. |
-| `faculty` | Verified faculty member: browse campus events/fests/calendar, participate in faculty coordination forums and DMs, submit college-admin requests, and oversee assigned clubs/activities when appointed. **Blocked by PostgreSQL RLS** from accessing student-only Open Club Forums. |
-| `student` | Verified student member: discover/join/apply to clubs, join student-only Open Club Forums, register for events & fest passes, view signed QR tickets in Wallet, post/respond in Teammate Finder, use DMs, and complete camera-only college ID verification (with optional separate non-ID avatar replacement). |
-
-### Delegated Organisational Positions (Separate from Primary Role)
-
-- **Faculty Coordinator / Faculty Advisor** — club oversight, leadership invitations, handovers, and authorised event management.
-- **Club Head / Vertical Head / Senior Core / Junior Core** — scoped strictly to assigned club/vertical capabilities (subset of the delegator's effective permissions); `junior_core` has no `create_activity` permission by default.
-- **Event QR Scanners (`event_scanners`)** — per-event ticket check-in duty and audited student ID image preview during scanning; revoked automatically on event cancellation/deletion, user deactivation, or graduation.
+### Implemented Functional Modules
+- **Role-Based Authentication (`AuthScreen.tsx`, `AuthContext.tsx`):** Student and faculty registration against live `/auth/domains`, login, email verification, password reset request/confirm, bulk-invite account activation (`/auth/activate-account`), and runtime Server URL override modal. Zero hardcoded demo passwords or fake inboxes.
+- **Institution Registration & Onboarding (`AuthScreen.tsx`, `FounderDashboardScreen.tsx`):** Public institution application form (`POST /institutions/applications`) remaining pending until Founder approval and primary admin appointment.
+- **Student & Faculty Identity Verification (`VerificationScreen.tsx`):** Unified camera-only College ID capture (`POST /verification/id-check`, multipart `FormData`, no gallery upload, no selfie requirement, encrypted storage) plus status gating for unverified/pending/suspended accounts.
+- **Club Discovery & Membership Applications (`ClubsTicketCounterScreen.tsx`):** Paginated `/clubs` search, open club instant join, application-mode clubs sending **`answers_json`** strictly matching `application_form_json`, club management modal (applications approval/rejection, payment disabling, role invitations, faculty coordinator handovers), and `college_admin`-only club creation.
+- **Event Discovery, Creation & Management (`EventsFerrisWheelScreen.tsx`, `CreateEventModal.tsx`, `EventDetailModal.tsx`):** Category/date/price/participation/availability filtering, bookmarks, conflict-aware creation/drafting/publishing, editable registration sheets with version snapshots & safe restore, CSV/Excel/OD exports, and aggregate analytics.
+- **Event Registration, QR Tickets & Attendance Verification (`EventDetailModal.tsx`, `WalletScreen.tsx`):** Free and paid registration, FIFO waitlist acceptance, cancellation, attendance sessions, signed QR check-in and manual check-in with audited student ID preview (`AuthImage`). `college_admin` accounts are strictly blocked from QR scanning.
+- **Razorpay Payment Integration (`RazorpayCheckoutModal.tsx`):** Hosted Razorpay payment links (`/payments/link`), server-authoritative status polling with reconciliation (`/payments/status?reconcile=true`), and seat release on cancel (`/payments/fail`, `/payments/fest-fail`). Zero simulated payment confirmations.
+- **Wallet & Calendar (`WalletScreen.tsx`, `CalendarScreen.tsx`):** Offline-cached Wallet displaying signed QR passes (`qrcode` + `QrCodeSvg`) and status badges; multi-scope Calendar (`college`, `personal`, `bookmarked`, `fests`, `responsibilities`).
+- **Club Forums & Direct Messaging (`TrainChatModal.tsx`, `ChatsScreen.tsx`):** Real-time WebSocket club forums (student-only Open Club Forums, `private_visible`, `private_hidden`), recipient-specific forum invitations, message reporting, blocking, and email-style request-first 1:1 Direct Messaging (`/dm/search`, `/dm/requests`, `/dm/threads`, `/ws/dm/{id}`).
+- **Notifications, Profiles & Teammates (`App.tsx`, `ProfileScreen.tsx`, `TeammatesModal.tsx`, `FestsModal.tsx`):** Notifications inbox with mark-read/read-all, editable extended profile with notification preferences and active club positions, student-only Teammate Finder posts/requests, and College Fests & tiered passes.
+- **Founder & College Administration Dashboards (`FounderDashboardScreen.tsx`, `CollegeAdminModal.tsx`):** Founder governance (institution applications, audited ID review queue with `AuthImage`, reports, domains, users disable/restore, audit logs) and College Admin console (aggregate event overview, domains, faculty deactivation, student suspend/restore, private admin calendar entries).
 
 ---
 
-## Module & Implementation Status Matrix
+## Backend Architecture & Security
 
-| Module | Migrations | Backend Status | Frontend Status & Honest Notes |
-| :--- | :--- | :--- | :--- |
-| Auth, Sessions, Domain Gating & Password Reset | `0001`, `0010` | **Implemented & Tested** (Argon2id, rotating refresh, live WS session revocation, rate limiting) | Implemented (`login`, `register`, `verify-email`, `forgot-password`, `reset-password`, `activate-account`) — final QA pending |
-| Unified Single-ID Camera Verification & Separate Avatars | `0001`, `0011` | **Implemented & Tested** (`Register → Verify Email → College ID Photo → Active → Home`; AES-256-GCM; audited access logs; separate non-ID avatar upload) | Implemented (`id-check`, `status`, `profile`) — deterministic blur/glare heuristics only (no neural OCR/face match) |
-| Public Institution Onboarding | `0013` | **Implemented & Tested** (`X-Status-Token`, rate-limited, encrypted supporting docs, founder review) | Implemented (`institution-apply`, `founder`) — final QA pending |
-| Bulk CSV/Excel Student Onboarding | `0010` | **Implemented & Tested** (`openpyxl` preview, validation, duplicate detection, commit, activation emails, error report) | Implemented (`college-admin`) — final QA pending |
-| Strict 4-Role Hierarchy & Delegated Club Management | `0002`–`0004`, `0012`, `0015`, `0016` | **Implemented & Tested** (single active `college_admin`, teams/verticals, invitations, handovers, scoped founder recovery RLS) | Implemented (`manage-clubs`, `manage-club/[clubId]`, `coordinator/[clubId]`, `college-admin`) — final QA pending |
-| Clubs Discovery, Open Join & Applications | `0002`–`0003` | **Implemented & Tested** | Implemented (`clubs`, `club/[clubId]`, `my-memberships`, `my-applications`) — final QA pending |
-| Events, Fests, Scheduling Conflicts & Registrations | `0005`, `0006`, `0008`, `0017` | **Implemented & Tested** (explicit fest dates & `reg_close_at`, sub-events, seat locking, FIFO waitlist, sheet snapshots/restore, CSV/XLSX/OD export) | Implemented (`events`, `event/[eventId]`, `fests`, `fest-detail/[festId]`, `manage-events`) — final QA pending |
-| Payments, Refunds, Webhooks & Reconciliation | `0005`, `0008`, `0018` | **Implemented & Tested** (canonical lock order, two-phase Razorpay calls outside locks, webhook signature/amount/currency checks, `reconcile=true`) | Implemented (`payment-return`, `wallet`) — see [Payments & Razorpay Mode](#payments--razorpay-mode) |
-| Signed QR Tickets & Event-Specific Scanners | `0005`, `0008`, `0016` | **Implemented & Tested** (HMAC-SHA256 `cl1.*` tickets, duplicate-scan prevention, RLS-safe audited ID preview for authorised scanners) | Implemented (`wallet`, `scanner`, `event-attendance/[eventId]`) — final physical-device QA pending |
-| Forums, Open Club Forums & Live WebSocket Chat | `0006`, `0012`, `0014`, `0018` | **Implemented & Tested** (public/`private_visible`/`private_hidden`, recipient invites, moderators, `is_open_club_forum` RLS hiding Open Club Forums from staff) | Implemented (`club-platform/[clubId]`, `forums/[clubId]`, `chat/[forumId]`) — final QA pending |
-| Email-Style Direct Messaging & Blocking | `0006`, `0015` | **Implemented & Tested** (search, request/accept/reject/cancel/block/report, `/ws/dm/{threadId}`, participant-only RLS) | Implemented (`messages`) — final QA pending |
-| Admin Calendar, Extended Profile, Teammates & Notifications | `0006`–`0008`, `0014` | **Implemented & Tested** (preferences, read/read-all, 24h reminders, entity-linked navigation) | Implemented (`calendar`, `profile`, `teammates`, `notifications`) — final QA pending |
-| Persistent Encrypted File Storage (Backblaze B2 / Local) | `0001`, `0013` | **Implemented & Tested** (`boto3` S3-compatible client reuse, `404`/`503` safe mapping, `6/6` existing `.enc` blobs uploaded & SHA-256 verified) | Authenticated end-to-end verification in deployed frontend pending |
-| Background Worker & Cross-Portal Sync | `0005`, `0007`, `0018` | **Implemented & Tested** (advisory locks, two-phase SMTP, retry/backoff, stale hold expiry, heartbeat, `/ws/sync`) | Render separate worker/cron deployment pending final decision |
-| GitHub Actions CI & Docker PG18 | — | **Implemented** (`backend`, `frontend`, `docker` jobs in `.github/workflows/ci.yml`; verified green through `d4bd7a6`) | Web/EAS APK/TestFlight builds pending final frontend QA |
+- **REST API & Modular Routers:** `19` active routers across `21` modules in `backend/app/api/` exposing **`234` routes** (`231` HTTP + `3` WebSocket), documented live at `/docs`.
+- **JWT Auth & Role-Based Authorization:** Argon2id password hashing, short-lived Bearer JWT access tokens, rotating refresh tokens, server-side `UserSession` revocation (with thread-safe immediate WebSocket disconnection on logout, password reset, or suspension), and rate limiting.
+- **Database Schema & Migrations (`0001`–`0018`):** `67` tables (`66` application tables + `alembic_version`), `192` foreign keys, `277` indexes, evolving through `0018_rls_financial_hardening` (including single active primary `college_admin` constraint, `event_scanners`, `dm_requests`, explicit `fests.reg_close_at`, and RLS helper hardening).
+- **Row-Level Security:** **`ENABLE` + `FORCE RLS`** on all `66` application tables with `84` policies. Runtime connects strictly as `campusline_app` (`NOBYPASSRLS`). `SECURITY DEFINER` helpers (`is_active_founder_recovery`, `is_open_club_forum`) have `PUBLIC` execute revoked and grant `EXECUTE` only to `campusline_app`. Open Club Forums are hidden from faculty and `college_admin` directly at the PostgreSQL layer.
+- **Encryption & Secure File Storage:** AES-256-GCM encryption at rest with per-record AAD and SHA-256 ciphertext verification (`FILE_ENCRYPTION_KEY`, `EMAIL_PAYLOAD_ENCRYPTION_KEY`). Storage switches cleanly between `local` (dev) and `s3` (Backblaze B2 private bucket) with zero schema changes and redacted `404`/`503` error handling.
+- **Audit Logging:** Immutable `audit_logs` and `id_file_access_logs` capture governance decisions, role/permission changes, payment transitions, and every private ID document access.
+- **Payment Verification:** Canonical lock ordering (`Event → EventRegistration → PaymentOrder`), two-phase Razorpay network calls outside DB locks, HMAC-SHA256 signature validation, amount/currency verification on webhooks, and `reconcile=true` status checks. Production mode (`APP_ENV=production`) refuses mock payment fallback.
+- **WebSockets:** Live `/ws/sync`, `/ws/forums/{forum_id}`, and `/ws/dm/{thread_id}` endpoints authenticated via JWT and kept decoupled from revoked sessions.
+- **Background Worker (`app.worker`):** Advisory-locked periodic loop (`--once` supported) handling graduation sweeps, stale payment/waitlist expiry, 24-hour event reminders, and two-phase SMTP retry/backoff outside database row locks.
 
 ---
 
@@ -96,307 +136,190 @@ CampusLine strictly separates **primary account roles** from **organisational po
 
 ```text
 CampusLine/
-├── .env.example                 # Root Docker Compose + Expo environment template
+├── .env.example                 # Root Docker Compose + Expo env template
 ├── .github/workflows/ci.yml     # CI: backend (Ruff + PG18 + pytest), frontend (tsc), docker
 ├── DEPLOYMENT.md                # Production deployment & EAS build reference
-├── docker-compose.yml           # PostgreSQL 18 Alpine, single-worker API, worker, storage mounts
-├── docs/                        # MAC_IOS_DEVELOPMENT.md, STAGE2_API_CONTRACTS.md, migrations_draft/
+├── docker-compose.yml           # PostgreSQL 18 Alpine, single-worker API, worker
+├── docs/                        # Supporting technical docs & contracts
 ├── backend/
 │   ├── Dockerfile               # Python 3.12-slim, uv sync --frozen --no-dev, --workers 1
-│   ├── .dockerignore            # Blocks .env, dumps, private storage, caches, tests
-│   ├── .env.example             # Complete backend environment template (no secrets)
-│   ├── pyproject.toml           # Backend dependencies (incl. boto3, openpyxl, psycopg[binary])
-│   ├── uv.lock                  # Reproducible dependency lockfile (60 packages)
-│   ├── alembic.ini & alembic/   # 18 migrations (0001 -> 0018_rls_financial_hardening)
+│   ├── .env.example             # Backend environment template (no secrets)
+│   ├── pyproject.toml           # Backend dependencies & Ruff/pytest config
+│   ├── uv.lock                  # Locked backend dependencies
+│   ├── alembic.ini & alembic/   # Migrations 0001 -> 0018_rls_financial_hardening
 │   ├── app/
-│   │   ├── api/                 # 21 files (19 active routers + deps + serializers) — 234 routes
+│   │   ├── api/                 # 19 active routers (234 routes)
 │   │   ├── core/                # config, database, encryption, rate_limit, security
 │   │   ├── models/              # SQLAlchemy 2 ORM models
 │   │   ├── schemas/             # Pydantic v2 schemas
 │   │   ├── services/            # file_storage, email_service, razorpay_service, qr_signing,
 │   │   │                        # club_authz, sync_hub, id_checker, audit
-│   │   ├── bootstrap_db.py      # Creates campusline_app (NOBYPASSRLS) + grants + RLS helpers
+│   │   ├── bootstrap_db.py      # Creates campusline_app (NOBYPASSRLS) + helper grants
 │   │   ├── main.py              # FastAPI entrypoint
 │   │   └── worker.py            # Advisory-locked background worker (--once supported)
-│   └── tests/                   # 33 test files (127 passing tests on isolated PG 18.4)
-├── mobile/                      # PRIMARY UI — Scenic Expo ~58 / React Native 0.88 / TS app wired to /api/v1
+│   └── tests/                   # Automated test suite (PG18 RLS + API + hardening)
+├── mobile/                      # PRIMARY FRONTEND — Neel's scenic Expo ~58 / RN 0.88 / TS app
 │   ├── .env.example             # EXPO_PUBLIC_API_URL=https://campusline-api.onrender.com/api/v1
+│   ├── app.json                 # Expo config, URL scheme, camera permissions
 │   ├── package.json             # start, android, ios, web, build:web, typecheck
-│   ├── App.tsx                  # Auth/role gate (4 roles), 6-tab floating bar, notifications, CollegeAdminModal
+│   ├── App.tsx                  # Auth/role gate (4 roles), 6-tab bar, notifications
 │   └── src/
-│       ├── api/client.ts        # Normalized /api/v1 client, refresh rotation, FormData, WS URL, offline wallet cache
-│       ├── context/AuthContext.tsx # 4-role UserSummary & college-verification state
-│       ├── components/          # AuthImage, QrCodeSvg, RazorpayCheckoutModal, art/ (scenic SVG/animated scenes)
-│       └── screens/             # Auth, Verification, EventsFerrisWheel, EventDetail, CreateEvent,
-│                                # ClubsTicketCounter, TrainChat, Calendar, Wallet, Chats, Profile,
-│                                # Fests, Teammates, CollegeAdminModal, FounderDashboard
-└── app/                         # Earlier Expo ~52 / Expo Router frontend (preserved fallback + CI check)
+│       ├── api/client.ts        # /api/v1 HTTP/WS client, refresh rotation, offline wallet cache
+│       ├── context/AuthContext.tsx # 4-role state & college-verification helpers
+│       ├── theme/ThemeContext.tsx  # Light/dark scenic palettes
+│       ├── components/          # AuthImage, QrCodeSvg, RazorpayCheckoutModal, art/
+│       └── screens/             # 15 integrated screens & modals
+└── app/                         # Earlier Expo ~52 / Expo Router frontend (preserved fallback + CI)
 ```
 
 ---
 
-## Tech Stack
-
-- **Backend:** Python `3.12`, FastAPI, Uvicorn (`--workers 1`), SQLAlchemy 2, Alembic, `psycopg[binary]` 3, Pydantic v2 & `pydantic-settings`, PyJWT, `argon2-cffi`, `cryptography` (AES-256-GCM), `boto3` (S3/Backblaze B2), Pillow, NumPy, `openpyxl`, `httpx`, `email-validator`.
-- **Database:** PostgreSQL `18` (`18.4` local/CI, `18.7` Neon production) with strict tenant/role Row-Level Security (`ENABLE` + `FORCE RLS`).
-- **Primary Frontend (`mobile/`):** Expo `^58.1.5`, React `19.3.0`, React Native `0.88.2`, TypeScript `~6.0.3`, `expo-camera`, `expo-secure-store`, `expo-haptics`, `expo-linear-gradient`, `react-native-svg`, `qrcode`, `react-native-web`.
-- **Previous Frontend (`app/`):** Expo `~52.0.0`, React `18.3.1`, React Native `0.76.9`, Expo Router `~4.0.15`, TypeScript `^5.3.3`.
-- **Tooling & Quality:** `uv` (`uv.lock`), `pytest`, `pytest-asyncio`, `ruff`, GitHub Actions, Docker Compose.
-
----
-
-## Database Schema & Migrations (`0001`–`0018`)
-
-All `66` application tables enforce **`ENABLE` and `FORCE ROW LEVEL SECURITY`** (only `alembic_version` is excluded), with `84` RLS policies, `192` foreign keys, and `277` indexes. Runtime traffic connects as the unprivileged **`campusline_app`** role (`rolsuper = false`, `rolbypassrls = false`).
-
-| Revision | Summary |
-| :--- | :--- |
-| `0001_stage1_initial` | Colleges, domains, users, sessions, email/reset tokens, ID verifications, reports, notifications, audit & file access logs |
-| `0002_stage2_clubs` | `clubs`, `club_roles`, `club_follows`, `club_applications`, `club_handovers`, `club_visits` |
-| `0003_stage2b_joining_mode` | `clubs.joining_mode` (`open` \| `application`) |
-| `0004_stage2b_scoped_founder_rls` | `public.is_active_founder_recovery(uuid)` (`SECURITY DEFINER`), immutability triggers, scoped founder RLS |
-| `0005_stage3_events_payments_qr` | Events, bookmarks, teams, registrations, payment orders, webhooks, QR tickets, attendance, sheet versions |
-| `0006_stage4_forums_chat_fests` | Forums, members, invites, chat messages, DMs, blocks, extended profiles, teammates, fests & passes |
-| `0007_notification_preferences` | Notification preferences & reminder support |
-| `0008_platform_completeness` | Event posters/tags/windows, internships, team size, paid fest passes, `attendance_rejections`, `fest_coordinators`, `chat_read_cursors`, `push_tokens` |
-| `0009_founder_faculty_workflows` | `college_admin_requests`, `college_verification_policies`, `club_role_invitations`, `club_teams`, `club_team_members` |
-| `0010_college_onboarding` | `account_activations`, `bulk_import_batches`, `bulk_import_rows` |
-| `0011_student_id_only` | Nullable `selfie_file_id` for unified single-ID camera verification |
-| `0012_org_hierarchy_forums` | 4-role migration, `college_admin_appointments`, forum invitations & moderators |
-| `0013_institution_onboarding` | Public institution onboarding applications & encrypted supporting documents |
-| `0014_admin_calendar_and_forums` | Flexible admin calendar entries & Open Club Forum uniqueness |
-| `0015_dm_activities_hierarchy` | Email-style `dm_requests`, DM reporting, delegated vertical permissions |
-| `0016_event_scanners_and_single_admin` | Per-event `event_scanners` & single active `college_admin` constraint |
-| `0017_fest_reg_close_at` | Explicit `fests.reg_close_at` and schedule ordering constraint |
-| `0018_rls_financial_hardening` | Fixed `0008` GUC name, `public.is_open_club_forum(uuid, uuid)` restrictive policy, founder appointment RLS, RLS on `sessions`/`password_resets`/`colleges`/`college_domains`/`background_jobs`, partial unique index `uq_fest_pass_user_active` |
-
-> **Important migration/bootstrap order:** Always run `alembic upgrade head` **before** `python -m app.bootstrap_db` on a fresh database so `bootstrap_db` can revoke `PUBLIC` and grant `EXECUTE` to `campusline_app` on both `public.is_active_founder_recovery(uuid)` and `public.is_open_club_forum(uuid, uuid)`.
-
----
-
-## Local Development Setup (Windows PowerShell)
+## Local Development Setup
 
 ### Prerequisites
 - **Python `3.12`** and **`uv`**
 - **PostgreSQL `18`** (local install or Docker Compose)
-- **Node.js `20+`** and **`npm`** (for the Expo client)
+- **Node.js `20+`** and **`npm`**
 
-### Option A: Native Local Backend + Worker
+### 1. Backend Local Setup (`backend/`)
 
 ```powershell
-# 1. Clone the repository
 git clone https://github.com/sruthi-builds/CampusLine.git
-cd CampusLine
+cd CampusLine\backend
 
-# 2. Install locked backend dependencies
-cd backend
+# Install locked dependencies (including dev/test tools)
 uv sync --frozen --extra dev
 
-# 3. Copy the BACKEND environment template (never copy the root .env.example into backend/.env)
+# Create local env file from template and fill in local values
 Copy-Item .env.example .env
-# Edit backend\.env with your local PostgreSQL 18 credentials, strong keys, and mail settings.
 
-# 4. Run migrations and bootstrap the restricted NOBYPASSRLS role (order matters!)
+# Run migrations FIRST, then bootstrap campusline_app (NOBYPASSRLS) + RLS helper grants
 uv run alembic upgrade head
 uv run python -m app.bootstrap_db
 
-# OPTIONAL — ONLY on a brand-new, empty disposable development database:
-# NEVER run app.seed on production, staging, existing, or restored databases.
-# uv run python -m app.seed
-
-# 5. Start FastAPI (single worker required while WebSocket hubs are in-process)
+# Start FastAPI (single worker required while WebSocket hubs are in-process)
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-In a **second PowerShell terminal** (for graduation sweeps, expired payment/waitlist releases, 24h reminders, and retryable emails):
+Optional background worker (in a second terminal):
 
 ```powershell
 cd backend
-uv run python -m app.worker          # continuous loop
-# Or single sweep:
+uv run python -m app.worker         # continuous loop
+# or run one sweep:
 uv run python -m app.worker --once
 ```
 
-### Option B: Docker Compose (PostgreSQL 18 Alpine)
+*(Alternatively, run PostgreSQL 18 + API + worker with Docker Compose from the repository root via `docker compose up -d postgres`, then run `alembic upgrade head` and `python -m app.bootstrap_db` via `docker compose run --rm --no-deps api ...`, then `docker compose up -d --build api worker`. Never run `app.seed` against existing or production databases.)*
 
-Normal API startup intentionally does **not** run migrations or `python -m app.seed`.
-
-```powershell
-# From the repository root:
-Copy-Item backend\.env.example backend\.env
-# Edit backend\.env and export POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, APP_DB_ROLE_PASSWORD
-# (or place those 4 variables in a git-ignored root .env beside docker-compose.yml).
-
-# 1. Start PostgreSQL 18 (dedicated `pgdata18` volume — never touches legacy PG16 volumes)
-docker compose up -d postgres
-
-# 2. Run migrations and bootstrap campusline_app explicitly (never run app.seed on existing/restored DBs)
-docker compose run --rm --no-deps api alembic upgrade head
-docker compose run --rm --no-deps api python -m app.bootstrap_db
-
-# 3. Start single-worker API and background worker
-docker compose up -d --build api worker
-```
-
-### Primary Frontend Setup (`mobile/` — Expo Web / Android / iOS)
+### 2. Primary Frontend Setup (`mobile/`)
 
 ```powershell
 cd mobile
+
+# Configure environment variable (defaults to production Render backend)
 Copy-Item .env.example .env
-# Defaults to production backend:
+# Default in .env.example:
 #   EXPO_PUBLIC_API_URL=https://campusline-api.onrender.com/api/v1
-# For local backend testing on a phone, replace with http://<YOUR_LAN_IP>:8000/api/v1.
+# For a local backend on a phone over Wi-Fi, set:
+#   EXPO_PUBLIC_API_URL=http://<YOUR_LAN_IP>:8000/api/v1
 
 npm ci
-npm run typecheck      # tsc --noEmit
-npm run build:web      # expo export --platform web -> mobile/dist
-npx expo start --clear # Expo Go (Android / iOS) or press w for web
 ```
 
-> **Legacy `app/` fallback:** The earlier Expo `~52` router client remains under `app/` (`cd app; npm ci; npm run typecheck; npx expo start --clear`) and is currently checked by the GitHub Actions `frontend` job. Once deployed, add the production frontend origin to Render's `CORS_ORIGINS`.
+### 3. Running Web & Android (`mobile/`)
 
-> **Frontend integration notes:** Club applications strictly send `answers_json` matching each club's `application_form_json` schema. Ad-hoc non-club group chats are intentionally not supported on `/api/v1` — group conversations live in **Club Forums** under the **Clubs** tab. Paid checkout uses hosted Razorpay links and server reconciliation with **zero** mock/simulated payment confirmation.
+Verified scripts from [mobile/package.json](mobile/package.json):
+
+```powershell
+cd mobile
+
+# Start interactive Expo dev server (Expo Go / simulator / press w for web)
+npm start
+
+# Run directly on web dev server
+npm run web
+
+# Build native Android app locally (requires Android SDK / emulator or device)
+npm run android
+# Or export a standalone Android Hermes JS bundle:
+npx expo export --platform android --output-dir dist-android
+
+# Build production static web bundle -> mobile/dist
+npm run build:web
+```
+
+> **Note for Expo Go on campus/corporate Wi-Fi:** When pointing to a local backend, client isolation on shared Wi-Fi may block phone-to-laptop traffic; use a personal hotspot or the production Render backend URL.
 
 ---
 
 ## Environment Variables Reference
 
-Copy [backend/.env.example](backend/.env.example) → `backend/.env` for backend configuration, and [app/.env.example](app/.env.example) → `app/.env` for Expo. **Never commit `.env` files, keys, passwords, or database dumps.**
+Copy [backend/.env.example](backend/.env.example) → `backend/.env` and [mobile/.env.example](mobile/.env.example) → `mobile/.env`. **Never commit `.env` files, API keys, passwords, encryption keys, or database dumps.**
 
-| Group | Variables | Notes |
+| Scope | Variables | Purpose |
 | :--- | :--- | :--- |
-| **Core & CORS** | `APP_ENV`, `APP_NAME`, `DEBUG`, `PUBLIC_APP_URL`, `API_PREFIX`, `CORS_ORIGINS` | Any `APP_ENV` outside `{development, dev, local, test}` enforces strict secret validation and disables mock payments. |
-| **Database** | `DATABASE_MIGRATION_URL`, `DATABASE_URL`, `APP_DB_ROLE_PASSWORD`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Use `postgresql+psycopg://...` (`?sslmode=require` on Neon). Direct URL for migrations/bootstrap; pooled (`-pooler`) URL with `campusline_app` for runtime API & worker. |
-| **Auth & Signing** | `JWT_SECRET`, `JWT_ALGORITHM`, `ACCESS_TOKEN_MINUTES`, `REFRESH_TOKEN_DAYS`, `AUTH_RATE_LIMIT_PER_MIN`, `QR_SIGNING_SECRET` | `JWT_SECRET` (≥32 chars) and `QR_SIGNING_SECRET` (≥32 chars) are mandatory in `staging`/`production`. |
-| **Encryption at Rest** | `FILE_ENCRYPTION_KEY`, `EMAIL_PAYLOAD_ENCRYPTION_KEY` | Base64-encoded 32-byte AES-256-GCM keys. Mandatory in `staging`/`production`. **Never rotate** `FILE_ENCRYPTION_KEY` if existing `.enc` blobs must remain decryptable. |
-| **Storage** | `STORAGE_BACKEND`, `LOCAL_STORAGE_DIR`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | `local` (dev) or `s3` (Backblaze B2 private bucket recommended). Falls back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` if `S3_*` creds are blank. |
-| **Email** | `EMAIL_BACKEND`, `MAIL_OUTBOX_DIR`, `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_USE_TLS` | `local_file` writes JSON messages to `MAIL_OUTBOX_DIR` in dev; `smtp` sends real multipart HTML/text emails over TLS (`587` STARTTLS or `465` SSL). |
-| **TTLs & Heuristics** | `EMAIL_VERIFY_TTL_MINUTES`, `PASSWORD_RESET_TTL_MINUTES`, `ACCOUNT_ACTIVATION_TTL_HOURS`, `ID_BLUR_MIN_VARIANCE`, `ID_GLARE_MAX_RATIO`, `ID_MIN_WIDTH`, `ID_MIN_HEIGHT`, `ID_AUTO_APPROVE_ENABLED` | Defaults are documented in `backend/.env.example`. |
-| **Payments** | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `PAYMENT_HOLD_MINUTES`, `WAITLIST_OFFER_MINUTES` | See [Payments & Razorpay Mode](#payments--razorpay-mode) below. |
-| **Worker & Optional** | `GRADUATION_CUTOFF_MONTH`, `GRADUATION_CUTOFF_DAY`, `WORKER_POLL_SECONDS`, `REDIS_URL`, `EXPO_PUSH_ACCESS_TOKEN` | `REDIS_URL` is reserved for future multi-worker WS scaling. |
-
-*(No demo credentials, passwords, or secrets are stored in this repository.)*
+| **Frontend (`mobile/`)** | `EXPO_PUBLIC_API_URL` | Base API URL (`https://campusline-api.onrender.com/api/v1`); WebSocket URLs derive automatically (`wss://...`) |
+| **Core & CORS** | `APP_ENV`, `APP_NAME`, `DEBUG`, `PUBLIC_APP_URL`, `API_PREFIX`, `CORS_ORIGINS` | Strict validation & no mock payments outside `{development, dev, local, test}` |
+| **Database** | `DATABASE_MIGRATION_URL`, `DATABASE_URL`, `APP_DB_ROLE_PASSWORD`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Direct URL for migrations/bootstrap; pooled (`-pooler`) URL with `campusline_app` for runtime |
+| **Auth & Signing** | `JWT_SECRET`, `JWT_ALGORITHM`, `ACCESS_TOKEN_MINUTES`, `REFRESH_TOKEN_DAYS`, `AUTH_RATE_LIMIT_PER_MIN`, `QR_SIGNING_SECRET` | `JWT_SECRET` and `QR_SIGNING_SECRET` (≥32 chars) mandatory in production |
+| **Encryption** | `FILE_ENCRYPTION_KEY`, `EMAIL_PAYLOAD_ENCRYPTION_KEY` | Base64-encoded 32-byte AES-256-GCM keys (never rotate if existing `.enc` blobs must stay readable) |
+| **Storage** | `STORAGE_BACKEND`, `LOCAL_STORAGE_DIR`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | `local` (dev) or `s3` (private Backblaze B2 bucket in prod) |
+| **Email** | `EMAIL_BACKEND`, `MAIL_OUTBOX_DIR`, `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_USE_TLS` | `local_file` (dev) or `smtp` (Gmail SMTP App Password with TLS) |
+| **Payments** | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `PAYMENT_HOLD_MINUTES`, `WAITLIST_OFFER_MINUTES` | Required for live/test Razorpay checkout; no mock fallback in production |
+| **Worker & Optional** | `GRADUATION_CUTOFF_MONTH`, `GRADUATION_CUTOFF_DAY`, `WORKER_POLL_SECONDS`, `REDIS_URL`, `EXPO_PUSH_ACCESS_TOKEN` | Worker scheduling & reserved multi-worker / push config |
 
 ---
 
-## Storage & Email Configuration
-
-### Encrypted File Storage (Local vs Backblaze B2)
-
-- Every ID card, avatar, club logo, event poster, and institution onboarding document is encrypted with **AES-256-GCM** using per-record `AAD` and `sha256_ciphertext` integrity checking before storage.
-- Database tables store **only bare filenames** (`{purpose}_{uuid}.enc`, `inst_doc_{uuid}.enc`) — switching between `local` and `s3` requires **zero database migration**.
-- **Local dev:** `STORAGE_BACKEND=local` saves blobs to `LOCAL_STORAGE_DIR` (default `./storage/encrypted_files`).
-- **Production (Backblaze B2 private bucket):** Set `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL` (`https://s3.<region>.backblazeb2.com`), and bucket-scoped `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`. Always keep the bucket **private** — CampusLine authenticates, decrypts, and audit-logs every read. Missing blobs return `404`; corruption/provider failures return safe `503` responses with zero credential leakage.
-
-### Email Delivery (`local_file` vs Gmail SMTP)
-
-- Verification, password-reset, bulk-activation, and institution-onboarding emails use **single-use opaque tokens and clickable links** sent synchronously inside the API request (no worker required for signup/reset emails).
-- For local dev without SMTP, keep `EMAIL_BACKEND=local_file` (saves JSON files to `backend/storage/mail_outbox/`).
-- For real delivery with Gmail SMTP (App Password required, never your account password): set `EMAIL_BACKEND=smtp`, `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, and set `EMAIL_FROM`, `SMTP_USER`, and `SMTP_PASSWORD` in your git-ignored `backend/.env` or secret manager.
-- The background worker (`app.worker`) is needed only for **24-hour upcoming event reminders** and **retrying queued jobs**.
-
----
-
-## Payments & Razorpay Mode
-
-- **Development / test without keys:** When `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are unset in `development`/`test`, CampusLine uses clearly labelled **`razorpay_mock_dev`** order/refund IDs while still enforcing HMAC-SHA256 verification and seat-locking state machines. Existing demo payment records are marked `demo_test` and cannot trigger real charges.
-- **Razorpay Test Mode (`rzp_test_...`):** Supported for orders, hosted payment links, refunds, reconciliation (`GET /api/v1/payments/status?reconcile=true`), and webhook validation (`POST /api/v1/payments/webhook` checking signature, `payment_id`, `amount`, and `currency` before idempotency insert).
-- **Production (`APP_ENV=production`):** Live payments are **not** assumed configured. `razorpay_service.py` intentionally **refuses mock fallback** in production and returns HTTP `503` on paid checkout/refund calls if valid Razorpay credentials are missing.
-
----
-
-## API Overview
-
-The FastAPI backend exposes **`234` routes** (`231` HTTP + `3` WebSocket) across **19 active router modules**, with live OpenAPI docs at `/docs` and `/redoc`.
-
-- **Health:** `/healthz`, `/readyz` (redacts raw DB errors on `503`)
-- **Auth & Sync:** `auth.py` (registration, login, refresh, logout, verify-email, activate-account, password reset, public domains), `sync.py` (`/auth/me/responsibilities`, `WS /ws/sync`)
-- **Verification & Onboarding:** `verification.py` (single-ID camera check, owner-only `my-files`), `institution_onboarding.py` (public application + `X-Status-Token` docs + founder approval), `onboarding.py` (bulk CSV/Excel student import, suspend/restore)
-- **Governance & Hierarchy:** `founder.py`, `founder_clubs.py`, `workflows.py` (single primary admin, club leadership invites, teams/verticals, policies, faculty deactivation, grad-year updates)
-- **Clubs, Events & Fests:** `student_clubs.py`, `manage_clubs.py`, `events.py` (discovery, conflicts, registrations, waitlist, teams, sheet snapshots, exports, `event_scanners`, audited QR ID preview), `social_fests.py` (fests, passes, admin calendar, personal calendar, profile, teammates)
-- **Payments, Wallet & Media:** `payments.py` (confirm/fail/link/status/webhook), `wallet.py`, `media.py` (avatars, club logos, event posters)
-- **Forums, DMs & Safety:** `forums.py` (forums, invites, moderators, blocks, `WS /ws/forums/{forum_id}`), `dm.py` (search, requests, threads, `WS /ws/dm/{thread_id}`), `safety.py` (directory, notifications, preferences, push tokens, reports)
-
----
-
-## Production Deployment Summary (Render + Neon)
-
-See [DEPLOYMENT.md](DEPLOYMENT.md) for the complete checklist.
-
-1. **Neon PostgreSQL `18.7`:** Use the **direct (unpooled)** URL for `alembic upgrade head` and `python -m app.bootstrap_db`, and the **pooled (`-pooler`)** URL with `campusline_app` for runtime `DATABASE_URL` (`postgresql+psycopg://...?sslmode=require`).
-2. **Render Web Service (Docker, root dir `backend`):**
-   - Command: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1` (or set `PORT=8000` to match `backend/Dockerfile`).
-   - Health Check Path: `/readyz`.
-   - Do **not** run `alembic`, `bootstrap_db`, or `app.seed` inside the API start command.
-   - Set all strict env vars (`APP_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `QR_SIGNING_SECRET`, `FILE_ENCRYPTION_KEY`, `EMAIL_PAYLOAD_ENCRYPTION_KEY`, `CORS_ORIGINS`, `PUBLIC_APP_URL`, `STORAGE_BACKEND=s3` + `S3_*`, `EMAIL_*`).
-3. **Background Worker (optional for API startup, required for scheduled jobs):** Deploy as a separate Render Worker (`python -m app.worker` with higher `WORKER_POLL_SECONDS` to preserve Neon compute) or Cron Job (`python -m app.worker --once` every 10–15 minutes).
-
----
-
-## Testing, Linting & CI
+## Testing, Linting & Production Builds
 
 ```powershell
-# Backend lint
+# Backend lint & tests (tests run PG18 RLS/migrations when TEST_DATABASE_* vars are configured)
 cd backend
 uv run ruff check app tests
-
-# Backend tests (latest verified isolated PostgreSQL 18.4 run: 127 passed, 1 warning)
-# Note: PostgreSQL RLS/migration tests activate when TEST_DATABASE_* env vars point to a
-# disposable PG18 database (see .github/workflows/ci.yml for the exact variable list).
 uv run pytest -q --tb=short
 
-# Primary frontend (mobile/) TypeScript check & production web build
+# Primary frontend (mobile/) typecheck & production web build
 cd ..\mobile
 npm ci
-npm run typecheck
-npm run build:web
+npm run typecheck    # tsc --noEmit
+npm run build:web    # expo export --platform web -> mobile/dist
 
-# Earlier fallback frontend (app/) TypeScript check (used by CI frontend job)
+# Fallback frontend (app/) typecheck (checked by CI frontend job)
 cd ..\app
 npm ci
 npm run typecheck
 ```
 
-GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) automatically runs on every push to `main` and every pull request:
-1. **`backend`:** `postgres:18-alpine` service, `uv sync --frozen --extra dev`, `ruff check app tests`, `alembic upgrade head`, `python -m app.bootstrap_db`, full `pytest`.
-2. **`frontend`:** Node `20`, `npm ci`, `npm run typecheck`.
-3. **`docker`:** `docker compose config` validation (PG18, no auto-seed, `--workers 1`, storage mount), `docker build` using `backend/Dockerfile`, and image hygiene check (no `.env`, no `*.enc`, clean `import app.main`).
+---
+
+## Known Limitations & Verification Status
+
+To remain completely transparent with judges and collaborators:
+
+- **Production frontend web deployment:** The `mobile/dist` static bundle and `mobile/vercel.json` SPA config are ready locally, but **no live public frontend URL exists yet** (no hosting CLI/credentials are configured in this workspace). Once deployed, its origin must be added to Render’s `CORS_ORIGINS`.
+- **Physical Android device testing:** The Android Hermes bundle compiles cleanly (`860` modules, `2.5MB` `.hbc`), but end-to-end QA on physical Android/iOS hardware (camera capture, WebSocket reconnects, QR gate scanning, haptics) is still pending.
+- **Live Razorpay payment verification:** Order creation, HMAC verification, hosted payment links, reconciliation, and webhook hardening are implemented, and production refuses mock fallback (`HTTP 503` if keys are missing), but **live Razorpay credentials and real-money transactions have not been verified**.
+- **Background worker deployment:** `app.worker` is implemented and tested locally (advisory locks, `--once` mode, two-phase SMTP), while deploying it as a separate Render worker or cron job remains pending.
+- **Outbound email & push notifications:** Gmail SMTP adapter is implemented (`smtp` / `local_file`), though outbound SMTP delivery from Render and APNs/FCM push credentials remain pending live verification.
+- **Single API worker constraint:** In-process WebSocket hubs (`SyncHub`, `_RoomHub`) require `--workers 1` until Redis pub/sub is introduced for multi-replica scaling.
+- **ID check heuristics:** `id_checker.py` applies deterministic blur/glare/dimension checks rather than neural OCR or face-matching ML.
+- **Compact `mobile/` UI scope notes:** Ad-hoc non-club group chats are intentionally replaced by **Club Forums** on `/api/v1`. Bulk CSV/Excel student import UI, institution supporting-document upload UI, and separate avatar picker UI exist in the backend API (and legacy `app/`), and are not yet surfaced inside `mobile/`’s compact modals.
+- **Legacy CI alignment:** The GitHub Actions `frontend` job currently typechecks `app/`; migrating CI to also typecheck `mobile/` is a natural next step.
 
 ---
 
-## Security Architecture & Known Limitations
+## Team Contributions & AI Acknowledgements
 
-- **Enforced Security:** `ENABLE` + `FORCE RLS` on `66/66` app tables; `campusline_app` is `NOBYPASSRLS`; `SET LOCAL` transaction-scoped GUCs with `after_begin` re-application; locked-down `SECURITY DEFINER` helpers (`public_exec = false`); AES-256-GCM encrypted files with `AAD` & checksum checks; audited private ID reads; live `UserSession` validation & thread-safe WS disconnects on logout/reset/suspend; fail-closed production secret checks; redacted `/readyz` errors; no mock payment fallback in production.
-- **Current Limitations (Honest Disclosures):**
-  - **Single API worker required:** `SyncHub` and `_RoomHub` WebSocket hubs are in-process — Redis pub/sub must be added before scaling to multiple API workers/replicas.
-  - **ID verification checks:** `id_checker.py` uses deterministic blur/glare heuristics rather than neural OCR/face-match ML.
-  - **External services & live QA pending:** Live Razorpay checkout/refunds/webhooks, outbound SMTP on Render (some hosts restrict port `587`), Expo Push APNs/FCM credentials, hosted web deployment (requires hosting CLI/credentials & adding origin to `CORS_ORIGINS`), and full physical-device QA on `mobile/`.
-  - **Mobile frontend scope notes:** Ad-hoc non-club group chats are replaced by Club Forums; bulk CSV/Excel student import UI, institution supporting-document upload UI, and separate avatar picker remain in `app/` / API and are not yet surfaced in `mobile/`'s compact modals.
-  - **Low-risk backlog:** Pagination on remaining high-growth list routes (`events`, `forums`, `founder/users`), `upload_club_logo` reusing `purpose="avatar"` due to `0001` `ck_enc_file_purpose`, and `StarletteDeprecationWarning` on `httpx` in tests.
+CampusLine was developed by the human project team, with distinct ownership across frontend and backend systems:
 
----
+- **Human Team:** Collaborated on product architecture, backend engineering, PostgreSQL RLS and security hardening, Neon/Render/Backblaze B2 deployment, frontend integration, QA, and documentation.
+- **Neel:** Contributed the original **`mobile/`** frontend design, screen architecture, custom artwork, scenic visual identity, and animations (Ferris wheel events, ticket counter clubs, departure board, train carriage chat, paper aeroplane flight, and parachute booking confirmation), which were integrated and adapted to our production `/api/v1` backend.
+- **AI-Assisted Development Tools:** **ChatGPT** and **Google Antigravity** were used as AI-assisted development tools to support the team with:
+  - Planning and architecture discussions
+  - Code generation and development assistance
+  - API integration and debugging
+  - Testing assistance
+  - Documentation and deployment guidance
 
-## Hackathon Demo Flow *(Final Frontend Alignment Pending)*
-
-*(High-level flow — align final screen walkthrough & screenshots once frontend QA is complete.)*
-
-1. **Institution Onboarding & Identity:** Public institution application → Founder approval → College Admin setup → Student/Faculty email verification & camera-only college ID check.
-2. **Clubs & Hierarchy:** Create clubs, delegate vertical/core roles, demonstrate student-only Open Club Forums (hidden from staff via RLS) vs team forums.
-3. **Events, Payments & QR Tickets:** Create events/fests with conflict checks → register → verify Wallet QR pass → scan via authorised `event_scanners` account (with audited ID preview & duplicate-scan protection).
-4. **DMs, Calendar & Safety:** Send/accept/report DM request → check personal vs college vs admin calendar → inspect notifications & audit logs.
-
----
-
-## Team / Contributors
-
-| Name | Role | GitHub |
-| :--- | :--- | :--- |
-| `<TEAM_MEMBER_1_NAME>` | `<ROLE>` | `<GITHUB_HANDLE>` |
-| `<TEAM_MEMBER_2_NAME>` | `<ROLE>` | `<GITHUB_HANDLE>` |
-| `<TEAM_MEMBER_3_NAME>` | `<ROLE>` | `<GITHUB_HANDLE>` |
-
-*(Placeholder table — update with confirmed contributor details.)*
-
-## AI Tooling Disclosure
-
-Built with AI coding assistance (**ChatGPT** and **Google Antigravity**) under team review, integration, testing, and verification.
+All AI-assisted suggestions were reviewed, adapted, verified, and controlled by the human team. AI tools assisted the team and are **not** credited as independent developers or as having built the entire project.
