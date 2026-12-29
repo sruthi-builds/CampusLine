@@ -7,7 +7,7 @@
 - **API Base URL:** `https://campusline-api.onrender.com/api/v1`
 - **Interactive Swagger / OpenAPI Docs:** `https://campusline-api.onrender.com/docs` *(ReDoc: `/redoc`)*
 - **Health & Readiness Probes:** `/healthz` · `/readyz`
-- **Production Frontend Web URL:** `<FRONTEND_URL_PENDING_DEPLOYMENT>` *(placeholder — Vercel/Netlify deployment pending; production web and Android bundles compile cleanly)*
+- **Production Frontend Web URL:** `https://campus-line.vercel.app`
 
 ---
 
@@ -120,7 +120,7 @@ Neel’s **`mobile/`** frontend brings a distinctive, playful travel-inspired vi
 
 ## Backend Architecture & Security
 
-- **REST API & Modular Routers:** `19` active routers across `21` modules in `backend/app/api/` exposing **`234` routes** (`231` HTTP + `3` WebSocket), documented live at `/docs`.
+- **REST API & Modular Routers:** `19` active routers across `22` modules in `backend/app/api/` exposing **`234` routes** (`231` HTTP + `3` WebSocket), documented live at `/docs`.
 - **JWT Auth & Role-Based Authorization:** Argon2id password hashing, short-lived Bearer JWT access tokens, rotating refresh tokens, server-side `UserSession` revocation (with thread-safe immediate WebSocket disconnection on logout, password reset, or suspension), and rate limiting.
 - **Database Schema & Migrations (`0001`–`0018`):** `67` tables (`66` application tables + `alembic_version`), `192` foreign keys, `277` indexes, evolving through `0018_rls_financial_hardening` (including single active primary `college_admin` constraint, `event_scanners`, `dm_requests`, explicit `fests.reg_close_at`, and RLS helper hardening).
 - **Row-Level Security:** **`ENABLE` + `FORCE RLS`** on all `66` application tables with `84` policies. Runtime connects strictly as `campusline_app` (`NOBYPASSRLS`). `SECURITY DEFINER` helpers (`is_active_founder_recovery`, `is_open_club_forum`) have `PUBLIC` execute revoked and grant `EXECUTE` only to `campusline_app`. Open Club Forums are hidden from faculty and `college_admin` directly at the PostgreSQL layer.
@@ -297,7 +297,7 @@ npm run typecheck
 
 To remain completely transparent with judges and collaborators:
 
-- **Production frontend web deployment:** The `mobile/dist` static bundle and `mobile/vercel.json` SPA config are ready locally, but **no live public frontend URL exists yet** (no hosting CLI/credentials are configured in this workspace). Once deployed, its origin must be added to Render’s `CORS_ORIGINS`.
+- **Production frontend web deployment:** Deployed at `https://campus-line.vercel.app`. Ensure `https://campus-line.vercel.app` is included in Render’s `CORS_ORIGINS` (preserving existing origins) so browser requests and WebSockets work cleanly from the deployed site.
 - **Physical Android device testing:** The Android Hermes bundle compiles cleanly (`860` modules, `2.5MB` `.hbc`), but end-to-end QA on physical Android/iOS hardware (camera capture, WebSocket reconnects, QR gate scanning, haptics) is still pending.
 - **Live Razorpay payment verification:** Order creation, HMAC verification, hosted payment links, reconciliation, and webhook hardening are implemented, and production refuses mock fallback (`HTTP 503` if keys are missing), but **live Razorpay credentials and real-money transactions have not been verified**.
 - **Background worker deployment:** `app.worker` is implemented and tested locally (advisory locks, `--once` mode, two-phase SMTP), while deploying it as a separate Render worker or cron job remains pending.

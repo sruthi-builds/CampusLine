@@ -792,13 +792,11 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
             {ticketClub &&
               !(ticketClub.my_roles?.length > 0) &&
               ticketClub.joining_mode === 'application' &&
-              user?.role === 'student' && (
+              user?.role === 'student' &&
+              (Array.isArray(ticketClub.application_form_json) && ticketClub.application_form_json.length > 0 ? (
                 <View style={{ gap: 8, marginTop: 12 }}>
-                  {(Array.isArray(ticketClub.application_form_json) && ticketClub.application_form_json.length > 0
-                    ? ticketClub.application_form_json
-                    : [{ key: 'motivation', label: 'Why would you like to join this club?' }]
-                  ).map((q: any, idx: number) => {
-                    const qKey = q.key || q.id || `q_${idx}`;
+                  {ticketClub.application_form_json.map((q: any, idx: number) => {
+                    const qKey = q.id || q.key || q.name || `q_${idx}`;
                     return (
                       <View key={qKey}>
                         <Text style={{ fontSize: 12, fontWeight: '700', color: theme.text, marginBottom: 4 }}>
@@ -815,7 +813,11 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                     );
                   })}
                 </View>
-              )}
+              ) : (
+                <Text style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 12 }}>
+                  No additional application questions — submit your membership application below.
+                </Text>
+              ))}
 
             <View style={{ gap: 8, marginTop: 16 }}>
               {ticketClub && !(ticketClub.my_roles?.length > 0) && user?.role === 'student' && (
@@ -829,10 +831,13 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                         setTicketClub({ ...ticketClub, my_roles: ['member'] });
                         loadClubs();
                       } else {
-                        // Uses exact backend contract: answers_json (NOT answers)
+                        // Uses exact backend contract: answers_json (empty object when form has no questions)
+                        const hasQuestions =
+                          Array.isArray(ticketClub.application_form_json) &&
+                          ticketClub.application_form_json.length > 0;
                         await apiRequest(`/clubs/${ticketClub.id}/applications`, {
                           method: 'POST',
-                          body: { answers_json: applyAnswers },
+                          body: { answers_json: hasQuestions ? applyAnswers : {} },
                         });
                         setStatusBanner('Application submitted! Club leaders will review it soon.');
                         loadClubs();

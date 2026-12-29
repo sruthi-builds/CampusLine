@@ -608,13 +608,13 @@ export const EventDetailModal: React.FC<Props> = ({
                   <View style={[styles.statMini, { backgroundColor: theme.primarySoft }]}>
                     <Text style={{ fontSize: 11, color: theme.textMuted }}>Confirmed</Text>
                     <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text }}>
-                      {analytics.confirmed_count ?? analytics.confirmed ?? ev.seats_taken ?? 0}
+                      {analytics.confirmed_registrations ?? ev.seats_taken ?? 0}
                     </Text>
                   </View>
                   <View style={[styles.statMini, { backgroundColor: 'rgba(245,158,11,0.14)' }]}>
                     <Text style={{ fontSize: 11, color: theme.textMuted }}>Waitlisted</Text>
                     <Text style={{ fontSize: 18, fontWeight: '900', color: '#D97706' }}>
-                      {analytics.waitlist_count ?? ev.waitlist_count ?? 0}
+                      {analytics.waitlisted_registrations ?? ev.waitlist_count ?? 0}
                     </Text>
                   </View>
                   <View style={[styles.statMini, { backgroundColor: 'rgba(5,150,105,0.14)' }]}>

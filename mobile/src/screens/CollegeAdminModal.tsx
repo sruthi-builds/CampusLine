@@ -129,8 +129,8 @@ export const CollegeAdminModal: React.FC<Props> = ({ visible, onClose }) => {
                   <View key={item.event_id || item.id} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                     <Text style={{ fontWeight: '900', color: theme.text, fontSize: 15 }}>{item.title}</Text>
                     <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
-                      {item.club_name} · Confirmed: {item.confirmed_count ?? item.seats_taken ?? 0} / {item.capacity ?? '—'}
-                      {item.waitlist_count ? ` · Waitlist: ${item.waitlist_count}` : ''}
+                      {item.club_name} · Confirmed: {item.confirmed_registrations ?? 0} / {item.capacity ?? '—'}
+                      {item.waitlisted_registrations ? ` · Waitlist: ${item.waitlisted_registrations}` : ''}
                     </Text>
                   </View>
                 ))
