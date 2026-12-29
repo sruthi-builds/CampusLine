@@ -22,6 +22,7 @@ from app.core.database import (
     configure_mutation_timeouts,
     get_db,
     handle_pg_concurrency_error,
+    temporary_system_rls_context,
 )
 from app.models.stage1 import EncryptedFile, IDVerification, StudentProfile, User
 from app.models.stage2 import Club
@@ -66,7 +67,13 @@ from app.services.club_authz import (
     require_club_capability,
     require_club_read_private,
 )
-from app.services.file_storage import read_encrypted_file_with_audit
+from app.services.file_storage import (
+    EncryptedFileCorruptionError,
+    EncryptedFileNotFoundError,
+    EncryptedFileStorageError,
+    encrypted_file_http_error,
+    read_encrypted_file_with_audit,
+)
 from app.services.qr_signing import sign_ticket_payload, verify_ticket_payload
 from app.services.razorpay_service import (
     RazorpayProviderError,
@@ -2512,25 +2519,34 @@ def get_scanned_student_id_image(
     if idv is None:
         raise HTTPException(status_code=404, detail="No submitted college ID image found for this attendee.")
 
-    file_row = (
-        db.query(EncryptedFile)
-        .filter(
-            EncryptedFile.id == idv.id_card_file_id,
-            EncryptedFile.college_id == ev.college_id,
-            EncryptedFile.purpose == "id_card",
+    # `encrypted_files` RLS restricts `is_private=true` rows to owner/founder/system.
+    # Only after confirming authorized QR-scanner duty and a confirmed attendee registration
+    # in the same college do we briefly enter `temporary_system_rls_context` to read and
+    # audit-log that exact attendee's ID card image.
+    with temporary_system_rls_context(db):
+        file_row = (
+            db.query(EncryptedFile)
+            .filter(
+                EncryptedFile.id == idv.id_card_file_id,
+                EncryptedFile.college_id == ev.college_id,
+                EncryptedFile.owner_user_id == reg.user_id,
+                EncryptedFile.purpose == "id_card",
+            )
+            .first()
         )
-        .first()
-    )
-    if file_row is None:
-        raise HTTPException(status_code=404, detail="Encrypted ID image file not found.")
+        if file_row is None:
+            raise HTTPException(status_code=404, detail="Encrypted ID image file not found.")
 
-    plaintext = read_encrypted_file_with_audit(
-        db,
-        file_record=file_row,
-        viewer_user_id=user.id,
-        reason=f"qr_scan_id_view:event={ev.id}:reg={reg.id}",
-        ip_address=request.client.host if request.client else None,
-    )
+        try:
+            plaintext = read_encrypted_file_with_audit(
+                db,
+                file_record=file_row,
+                viewer_user_id=user.id,
+                reason=f"qr_scan_id_view:event={ev.id}:reg={reg.id}",
+                ip_address=request.client.host if request.client else None,
+            )
+        except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+            raise encrypted_file_http_error(exc) from None
     db.commit()
     return Response(
         content=plaintext,

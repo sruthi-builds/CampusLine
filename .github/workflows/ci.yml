@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Ruff + PG18 Migrations + Pytest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: campusline_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d campusline_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      APP_ENV: test
+      EMAIL_BACKEND: local_file
+      APP_DB_ROLE_PASSWORD: ci_app_role_password
+      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      DATABASE_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_DATABASE_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_PHASE0_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_PHASE0_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE2A_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE2A_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE2B_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE2B_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE3_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE3_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE4_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_STAGE4_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_STUDENT_CLUBS_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_STUDENT_CLUBS_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+      TEST_STUDENT_JOIN_MIGRATION_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/campusline_ci
+      TEST_STUDENT_JOIN_APP_URL: postgresql+psycopg://campusline_app:ci_app_role_password@127.0.0.1:5432/campusline_ci
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked backend dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Lint backend with Ruff
+        run: uv run ruff check app tests
+
+      - name: Migrate fresh PostgreSQL 18 database and bootstrap NOBYPASSRLS role
+        run: |
+          uv run alembic upgrade head
+          uv run python -m app.bootstrap_db
+
+      - name: Run full backend test suite
+        run: uv run pytest -q --tb=short
+
+  frontend:
+    name: Frontend (TypeScript Typecheck)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck TypeScript
+        run: npm run typecheck
+
+  docker:
+    name: Docker (Compose Config + Backend Image Build)
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_DB: campusline_ci
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci_postgres_password
+      APP_DB_ROLE_PASSWORD: ci_app_role_password
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration (PostgreSQL 18, no auto-seed, single worker)
+        run: |
+          cp backend/.env.example backend/.env
+          trap 'rm -f backend/.env /tmp/compose-resolved.json' EXIT
+          docker compose config --quiet
+          docker compose config --format json > /tmp/compose-resolved.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/compose-resolved.json", encoding="utf-8") as f:
+              cfg = json.load(f)
+          pg = cfg["services"]["postgres"]
+          assert pg["image"] == "postgres:18-alpine"
+          assert pg["environment"]["PGDATA"] == "/var/lib/postgresql/data"
+          assert "pgdata18" in cfg["volumes"]
+          api = cfg["services"]["api"]
+          api_cmd = " ".join(api["command"]) if isinstance(api["command"], list) else str(api["command"])
+          assert "--workers 1" in api_cmd
+          assert "app.seed" not in api_cmd
+          assert "alembic upgrade head" not in api_cmd
+          assert any(v.get("target") == "/app/storage/encrypted_files" for v in api.get("volumes", []))
+          PY
+
+      - name: Build backend Docker image
+        run: docker build -f backend/Dockerfile -t campusline-backend:ci backend
+
+      - name: Verify image excludes secrets/private files and imports cleanly (no server or DB started)
+        run: |
+          docker run --rm --entrypoint sh campusline-backend:ci -c '
+            set -e
+            test ! -e /app/.env
+            test ! -e /app/.demo_seed_manifest.json
+            test -z "$(find /app/storage/encrypted_files -name "*.enc" 2>/dev/null || true)"
+            python -c "import app.main"
+          '
+

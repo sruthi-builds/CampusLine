@@ -1,0 +1,27 @@
+# Secrets, local env, and runtime artifacts must never be baked into Docker images
+.env
+.env.*
+!.env.example
+.demo_seed_manifest.json
+*.dump
+*.sql
+*.tar.gz
+*.pem
+*.key
+
+# Private encrypted files and local email outbox are mounted at runtime, never copied
+storage/encrypted_files/*
+!storage/encrypted_files/.gitkeep
+storage/mail_outbox/*
+!storage/mail_outbox/.gitkeep
+
+# Local virtualenvs and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Tests and docs are not needed in the runtime image
+tests/

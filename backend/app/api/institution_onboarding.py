@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_founder
 from app.core.database import get_db, set_rls_context
-from app.core.encryption import decrypt_bytes, encrypt_bytes, get_file_key
+from app.core.encryption import encrypt_bytes, get_file_key
 from app.core.rate_limit import enforce_rate_limit
 from app.core.security import generate_opaque_token, hash_password, hash_token
 from app.models.stage1 import (
@@ -44,7 +44,14 @@ from app.models.stage1 import (
 )
 from app.services.audit import notify_all_founders, notify_user, write_audit
 from app.services.email_service import send_email
-from app.services.file_storage import _read_blob, _write_blob
+from app.services.file_storage import (
+    EncryptedFileCorruptionError,
+    EncryptedFileNotFoundError,
+    EncryptedFileStorageError,
+    _write_blob,
+    decrypt_encrypted_blob,
+    encrypted_file_http_error,
+)
 
 router = APIRouter(prefix="/institutions", tags=["institution-onboarding"])
 logger = logging.getLogger(__name__)
@@ -717,9 +724,18 @@ def founder_view_institution_document(
     if doc is None:
         raise HTTPException(status_code=404, detail="Supporting document not found.")
 
-    ciphertext = _read_blob(doc.storage_key, doc.id)
     aad = f"institution_onboarding:{app_row.id}:{doc.id}".encode()
-    plaintext = decrypt_bytes(ciphertext, doc.nonce_b64, get_file_key(), aad=aad)
+    try:
+        plaintext = decrypt_encrypted_blob(
+            file_id=doc.id,
+            storage_key=doc.storage_key,
+            nonce_b64=doc.nonce_b64,
+            aad=aad,
+            expected_sha256=doc.sha256_ciphertext,
+            purpose="institution_document",
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
 
     write_audit(
         db,

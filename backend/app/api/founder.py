@@ -31,7 +31,13 @@ from app.schemas.stage1 import (
     ReportResolveRequest,
 )
 from app.services.audit import notify_user, write_audit
-from app.services.file_storage import read_encrypted_file_with_audit
+from app.services.file_storage import (
+    EncryptedFileCorruptionError,
+    EncryptedFileNotFoundError,
+    EncryptedFileStorageError,
+    encrypted_file_http_error,
+    read_encrypted_file_with_audit,
+)
 
 router = APIRouter(prefix="/founder", tags=["founder"])
 
@@ -221,13 +227,16 @@ def founder_view_id_file(
     if file_row is None:
         raise HTTPException(status_code=404, detail="Encrypted file record missing")
 
-    plaintext = read_encrypted_file_with_audit(
-        db,
-        file_record=file_row,
-        viewer_user_id=founder.id,
-        reason=f"founder_review_queue:{kind}:idv={verification_id}",
-        ip_address=request.client.host if request.client else None,
-    )
+    try:
+        plaintext = read_encrypted_file_with_audit(
+            db,
+            file_record=file_row,
+            viewer_user_id=founder.id,
+            reason=f"founder_review_queue:{kind}:idv={verification_id}",
+            ip_address=request.client.host if request.client else None,
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     write_audit(
         db,
         action="founder.id_file_viewed",

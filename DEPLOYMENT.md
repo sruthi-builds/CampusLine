@@ -24,14 +24,31 @@ Set these in your host's secret manager (never commit `.env` files):
 - `FOUNDER_*` bootstrap email/password env vars (never allow public founder registration)
 
 ### Startup Sequence
+Normal API startup intentionally does **not** run migrations or `python -m app.seed`.
+Always run schema migrations and role bootstrap explicitly, and keep `--workers 1` while WebSocket hubs (`SyncHub` and `_RoomHub`) are in-process (add Redis pub/sub before scaling to multiple API workers or replicas):
+
 ```bash
-docker compose up --build -d
-# Or manually on cloud container:
+# 1. Fresh empty PostgreSQL 18 database
+docker compose up -d postgres
+docker compose run --rm --no-deps api alembic upgrade head
+docker compose run --rm --no-deps api python -m app.bootstrap_db
+docker compose up -d --build api worker
+
+# 2. Restored database dump
+# Restore dump into $POSTGRES_DB first, then:
+docker compose run --rm --no-deps api python -m app.bootstrap_db
+docker compose run --rm --no-deps api alembic upgrade head
+docker compose up -d --build api worker
+
+# Or manually on a cloud container (single API worker):
 alembic upgrade head
 python -m app.bootstrap_db
-python -m app.seed   # Skips demo users automatically in production/staging
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
+*(Run `python -m app.seed` only manually on a brand-new disposable dev database — never against an existing or restored database.)*
+
+Dependencies are locked in `backend/uv.lock` and installed reproducibly via `uv sync --frozen --no-dev`.
+Local Docker Compose uses `postgres:18-alpine` with a dedicated `pgdata18` volume (`PGDATA=/var/lib/postgresql/data`) and mounts `./backend/storage/encrypted_files:/app/storage/encrypted_files` and `./backend/storage/mail_outbox:/app/storage/mail_outbox`.
 Run the background worker as a second process/service:
 ```bash
 python -m app.worker

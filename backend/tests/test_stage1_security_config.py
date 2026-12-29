@@ -280,21 +280,29 @@ def test_upsert_college_does_not_reassign_existing_domain():
         engine.dispose()
 
 
-# --- 4. Docker Compose startup order & secret safety ---
-def test_docker_compose_runs_migrate_bootstrap_seed_before_uvicorn():
+# --- 4. Docker Compose startup safety & secret safety ---
+def test_docker_compose_runs_safe_pg18_single_worker_without_auto_seed():
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
     raw = compose_path.read_text(encoding="utf-8")
     assert "campusline_dev_only" not in raw
     assert "campusline_app_dev" not in raw
 
     data = yaml.safe_load(raw)
-    api_cmd = data["services"]["api"]["command"]
-    idx_migrate = api_cmd.index("alembic upgrade head")
-    idx_bootstrap = api_cmd.index("python -m app.bootstrap_db")
-    idx_seed = api_cmd.index("python -m app.seed")
-    idx_uvicorn = api_cmd.index("uvicorn app.main:app")
-    assert idx_migrate < idx_bootstrap < idx_seed < idx_uvicorn
+    postgres = data["services"]["postgres"]
+    assert postgres["image"] == "postgres:18-alpine"
+    assert postgres["environment"]["PGDATA"] == "/var/lib/postgresql/data"
+    assert "pgdata18" in data["volumes"]
+
+    api = data["services"]["api"]
+    api_cmd = " ".join(api["command"]) if isinstance(api["command"], list) else str(api["command"])
+    assert "uvicorn" in api_cmd
+    assert "--workers 1" in api_cmd
+    assert "app.seed" not in api_cmd
+    assert "alembic upgrade head" not in api_cmd
+    assert api["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert "./backend/storage/encrypted_files:/app/storage/encrypted_files" in api["volumes"]
 
     worker = data["services"]["worker"]
+    assert worker["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert worker["depends_on"]["api"]["condition"] == "service_healthy"
     assert "DATABASE_MIGRATION_URL" not in worker["environment"]

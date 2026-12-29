@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import logging
 import smtplib
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
@@ -592,13 +594,20 @@ def verify_email(body: VerifyEmailRequest, db: Session = Depends(get_db)):
     _check_domain_role_allowed(domain_row, ev.role_intent)
 
     aad = f"{ev.college_id}:{ev.email}:{ev.role_intent}".encode()
-    raw_json = decrypt_bytes(
-        base64.b64decode(ev.payload_ciphertext),
-        ev.payload_nonce,
-        get_email_payload_key(),
-        aad=aad,
-    )
-    data = json.loads(raw_json.decode("utf-8"))
+    try:
+        raw_json = decrypt_bytes(
+            base64.b64decode(ev.payload_ciphertext),
+            ev.payload_nonce,
+            get_email_payload_key(),
+            aad=aad,
+        )
+        data = json.loads(raw_json.decode("utf-8"))
+    except (InvalidTag, binascii.Error, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        logger.warning("Pending registration payload decryption failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Registration payload could not be verified. Please request a new verification email.",
+        ) from None
 
     # Explicitly forbid founder or college_admin creation through public email verification.
     if data.get("role") not in ("student", "faculty"):

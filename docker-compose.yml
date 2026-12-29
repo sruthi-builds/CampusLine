@@ -1,16 +1,38 @@
+# CampusLine Docker Compose (Development / Local Handoff)
+#
+# Notes:
+# - PostgreSQL 18 Alpine uses a dedicated named volume (`pgdata18`) so legacy
+#   PostgreSQL 16 volumes (`pgdata`) are never accidentally reused or damaged.
+# - Normal API startup does NOT run migrations or `python -m app.seed`.
+#   Run schema bootstrap/migrations explicitly before starting `worker`:
+#     1) Fresh empty database:
+#          docker compose up -d postgres
+#          docker compose run --rm --no-deps api alembic upgrade head
+#          docker compose run --rm --no-deps api python -m app.bootstrap_db
+#          docker compose up -d --build api worker
+#     2) Restored database dump:
+#          (restore dump into `$POSTGRES_DB` first, then run:)
+#          docker compose run --rm --no-deps api python -m app.bootstrap_db
+#          docker compose run --rm --no-deps api alembic upgrade head
+#          docker compose up -d --build api worker
+# - Single API worker (`--workers 1`) is REQUIRED while WebSocket hubs
+#   (`SyncHub` and `_RoomHub`) are in-process. Configure Redis pub/sub before
+#   scaling to multiple API workers or replicas.
+
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment:
-      POSTGRES_DB: campusline
-      POSTGRES_USER: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-campusline}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment before starting Compose}
+      PGDATA: /var/lib/postgresql/data
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d campusline"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-campusline}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,16 +41,20 @@ services:
     build: ./backend
     env_file: ./backend/.env
     environment:
-      DATABASE_MIGRATION_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/campusline
-      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD}@postgres:5432/campusline
-      APP_DB_ROLE_PASSWORD: ${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD}
+      DATABASE_MIGRATION_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment before starting Compose}@postgres:5432/${POSTGRES_DB:-campusline}
+      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD in your environment before starting Compose}@postgres:5432/${POSTGRES_DB:-campusline}
+      APP_DB_ROLE_PASSWORD: ${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD in your environment before starting Compose}
+      LOCAL_STORAGE_DIR: /app/storage/encrypted_files
+      MAIL_OUTBOX_DIR: /app/storage/mail_outbox
     ports:
       - "8000:8000"
+    volumes:
+      - ./backend/storage/encrypted_files:/app/storage/encrypted_files
+      - ./backend/storage/mail_outbox:/app/storage/mail_outbox
     depends_on:
       postgres:
         condition: service_healthy
-    command: >
-      sh -c "set -e; alembic upgrade head && python -m app.bootstrap_db && python -m app.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/readyz >/dev/null || exit 1"]
       interval: 10s
@@ -40,11 +66,16 @@ services:
     build: ./backend
     env_file: ./backend/.env
     environment:
-      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD}@postgres:5432/campusline
+      DATABASE_URL: postgresql+psycopg://campusline_app:${APP_DB_ROLE_PASSWORD:?Set APP_DB_ROLE_PASSWORD in your environment before starting Compose}@postgres:5432/${POSTGRES_DB:-campusline}
+      MAIL_OUTBOX_DIR: /app/storage/mail_outbox
+    volumes:
+      - ./backend/storage/mail_outbox:/app/storage/mail_outbox
     depends_on:
+      postgres:
+        condition: service_healthy
       api:
         condition: service_healthy
-    command: python -m app.worker
+    command: ["python", "-m", "app.worker"]
 
 volumes:
-  pgdata:
+  pgdata18:

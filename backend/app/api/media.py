@@ -19,6 +19,10 @@ from app.services.club_authz import ClubCapability, require_club_capability
 from app.services.file_storage import (
     ALLOWED_IMAGE_TYPES,
     MAX_IMAGE_BYTES,
+    EncryptedFileCorruptionError,
+    EncryptedFileNotFoundError,
+    EncryptedFileStorageError,
+    encrypted_file_http_error,
     read_encrypted_file_with_audit,
     sanitize_and_reencode_image,
     store_encrypted_file,
@@ -82,7 +86,10 @@ def get_user_avatar(user_id: UUID, user: User = Depends(require_college_member),
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Student ID images are private and restricted to authorized verification staff.",
         )
-    data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="avatar_view")
+    try:
+        data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="avatar_view")
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     if f.purpose == "id_card":
         db.commit()
         return Response(
@@ -125,7 +132,10 @@ def get_club_logo(club_id: UUID, user: User = Depends(require_college_member), d
     f = db.query(EncryptedFile).filter(EncryptedFile.id == club.logo_file_id, EncryptedFile.college_id == user.college_id).first()
     if f is None:
         raise HTTPException(status_code=404, detail="Club logo file missing.")
-    data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="club_logo_view")
+    try:
+        data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="club_logo_view")
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     return Response(content=data, media_type=f.content_type)
 
 
@@ -164,5 +174,8 @@ def get_event_poster(event_id: UUID, user: User = Depends(require_college_member
     f = db.query(EncryptedFile).filter(EncryptedFile.id == ev.poster_file_id, EncryptedFile.college_id == user.college_id).first()
     if f is None:
         raise HTTPException(status_code=404, detail="Event poster file missing.")
-    data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="event_poster_view")
+    try:
+        data = read_encrypted_file_with_audit(db, file_record=f, viewer_user_id=user.id, reason="event_poster_view")
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     return Response(content=data, media_type=f.content_type)

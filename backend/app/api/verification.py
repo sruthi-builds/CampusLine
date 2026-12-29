@@ -27,6 +27,10 @@ from app.services.audit import write_audit
 from app.services.file_storage import (
     ALLOWED_IMAGE_TYPES,
     MAX_IMAGE_BYTES,
+    EncryptedFileCorruptionError,
+    EncryptedFileNotFoundError,
+    EncryptedFileStorageError,
+    encrypted_file_http_error,
     read_encrypted_file_with_audit,
     store_encrypted_file,
 )
@@ -295,13 +299,16 @@ def get_my_encrypted_file(
     if file_row is None or file_row.owner_user_id != user.id:
         raise HTTPException(status_code=404, detail="File not found")
 
-    plaintext = read_encrypted_file_with_audit(
-        db,
-        file_record=file_row,
-        viewer_user_id=user.id,
-        reason="owner_view_own_id_file",
-        ip_address=request.client.host if request.client else None,
-    )
+    try:
+        plaintext = read_encrypted_file_with_audit(
+            db,
+            file_record=file_row,
+            viewer_user_id=user.id,
+            reason="owner_view_own_id_file",
+            ip_address=request.client.host if request.client else None,
+        )
+    except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+        raise encrypted_file_http_error(exc) from None
     db.commit()
     return Response(
         content=plaintext,
