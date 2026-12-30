@@ -133,6 +133,10 @@ const expectedModels = [
   'attendant.glb',
   'passenger.glb',
   'train_locomotive.glb',
+  'alpine_mountains.glb',
+  'alpine_trees.glb',
+  'alpine_village.glb',
+  'alpine_station.glb',
 ];
 const parsedModels = {};
 for (const filename of expectedModels) {
@@ -570,6 +574,8 @@ const assetLoaderMock = {
   },
 };
 
+const alpineMaterials = loadTsModule('../src/graphics3d/alpineMaterials.ts');
+
 const lightingWithPmrem = loadTsModule('../src/graphics3d/lighting.ts', {
   './assetLoader': assetLoaderMock,
   './shaders': shaders,
@@ -577,17 +583,40 @@ const lightingWithPmrem = loadTsModule('../src/graphics3d/lighting.ts', {
 
 const graphicsIndexMock = {
   ...materials,
+  ...alpineMaterials,
   ...shaders,
   ...lightingWithPmrem,
   ...assetLoaderMock,
   ...glCompat,
 };
 
+const spatialAudioMock = {
+  SpatialAudio: {
+    setEnabled: () => {},
+    setVolume: () => {},
+    setTrainAmbienceActive: () => {},
+    syncCameraListenerAndTrainAudio: () => {},
+    unlockFromGesture: () => {},
+    dispose: () => {},
+  },
+};
+
+const alpineWorldMod = loadTsModule('../src/graphics3d/scenes/alpineWorldBuilder.ts', {
+  '../alpineMaterials': alpineMaterials,
+  '../materials': materials,
+  '../shaders': shaders,
+  '../assetLoader': assetLoaderMock,
+});
+
 const londonEyeMod = loadTsModule('../src/graphics3d/scenes/LondonEyeScene.ts', { '../index': graphicsIndexMock });
 const parachuteMod = loadTsModule('../src/graphics3d/scenes/ParachuteScene.ts', { '../index': graphicsIndexMock });
 const ticketMod = loadTsModule('../src/graphics3d/scenes/TicketCounterScene.ts', { '../index': graphicsIndexMock });
 const platformMod = loadTsModule('../src/graphics3d/scenes/PlatformTrainScene.ts', { '../index': graphicsIndexMock });
-const carriageMod = loadTsModule('../src/graphics3d/scenes/TrainCarriageScene.ts', { '../index': graphicsIndexMock });
+const carriageMod = loadTsModule('../src/graphics3d/scenes/TrainCarriageScene.ts', {
+  '../index': graphicsIndexMock,
+  '../../audio/spatialAudio': spatialAudioMock,
+  './alpineWorldBuilder': alpineWorldMod,
+});
 
 const HIGH_CFG = {
   profile: 'high',

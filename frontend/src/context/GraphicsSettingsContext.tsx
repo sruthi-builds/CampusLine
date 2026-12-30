@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { SpatialAudio } from '../audio/spatialAudio';
 
 export type GraphicsProfile = 'high' | 'ultra';
 export type ShadowSoftness = 'soft' | 'crisp';
@@ -35,6 +36,7 @@ const STORAGE_KEY_PROFILE = 'campusline_graphics_profile_v1';
 const STORAGE_KEY_SOFTNESS = 'campusline_shadow_softness_v1';
 const STORAGE_KEY_GYRO = 'campusline_gyro_parallax_v1';
 const STORAGE_KEY_AUDIO = 'campusline_spatial_audio_v1';
+const STORAGE_KEY_AUDIO_VOL = 'campusline_spatial_audio_vol_v1';
 
 /**
  * Computes genuine rendering parameters for HIGH vs ULTRA across iOS, Android, and Web.
@@ -99,12 +101,14 @@ interface GraphicsSettingsContextValue {
   shadowSoftness: ShadowSoftness;
   gyroEnabled: boolean;
   soundEnabled: boolean;
+  soundVolume: number;
   config: GraphicsProfileConfig;
   lowFpsAdvisory: LowFpsAdvisory | null;
   setProfile: (next: GraphicsProfile) => void;
   setShadowSoftness: (next: ShadowSoftness) => void;
   setGyroEnabled: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
+  setSoundVolume: (volume: number) => void;
   reportMeasuredFps: (sceneId: string, avgFps: number) => void;
   dismissAdvisory: () => void;
 }
@@ -116,12 +120,14 @@ const GraphicsSettingsContext = createContext<GraphicsSettingsContextValue>({
   shadowSoftness: 'soft',
   gyroEnabled: true,
   soundEnabled: false,
+  soundVolume: 0.75,
   config: resolveGraphicsProfileConfig(DEFAULT_PROFILE, 'soft'),
   lowFpsAdvisory: null,
   setProfile: () => {},
   setShadowSoftness: () => {},
   setGyroEnabled: () => {},
   setSoundEnabled: () => {},
+  setSoundVolume: () => {},
   reportMeasuredFps: () => {},
   dismissAdvisory: () => {},
 });
@@ -130,7 +136,8 @@ export const GraphicsSettingsProvider: React.FC<{ children: React.ReactNode }> =
   const [profile, setProfileState] = useState<GraphicsProfile>(DEFAULT_PROFILE);
   const [shadowSoftness, setSoftnessState] = useState<ShadowSoftness>('soft');
   const [gyroEnabled, setGyroState] = useState<boolean>(true);
-  const [soundEnabled, setSoundState] = useState<boolean>(false); // Off by default (Part 18.4)
+  const [soundEnabled, setSoundState] = useState<boolean>(false); // Off by default until user enables
+  const [soundVolume, setSoundVolumeState] = useState<number>(0.75);
   const [lowFpsAdvisory, setLowFpsAdvisory] = useState<LowFpsAdvisory | null>(null);
   const [advisoryDismissed, setAdvisoryDismissed] = useState<boolean>(false);
 
@@ -140,12 +147,19 @@ export const GraphicsSettingsProvider: React.FC<{ children: React.ReactNode }> =
       AsyncStorage.getItem(STORAGE_KEY_SOFTNESS),
       AsyncStorage.getItem(STORAGE_KEY_GYRO),
       AsyncStorage.getItem(STORAGE_KEY_AUDIO),
+      AsyncStorage.getItem(STORAGE_KEY_AUDIO_VOL),
     ])
-      .then(([savedProf, savedSoft, savedGyro, savedAudio]) => {
+      .then(([savedProf, savedSoft, savedGyro, savedAudio, savedVol]) => {
         if (savedProf === 'high' || savedProf === 'ultra') setProfileState(savedProf);
         if (savedSoft === 'soft' || savedSoft === 'crisp') setSoftnessState(savedSoft);
         if (savedGyro === 'true' || savedGyro === 'false') setGyroState(savedGyro === 'true');
         if (savedAudio === 'true' || savedAudio === 'false') setSoundState(savedAudio === 'true');
+        if (savedVol) {
+          const parsed = Number(savedVol);
+          if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+            setSoundVolumeState(parsed);
+          }
+        }
       })
       .catch(() => {});
   }, []);
@@ -169,7 +183,19 @@ export const GraphicsSettingsProvider: React.FC<{ children: React.ReactNode }> =
 
   const setSoundEnabled = useCallback((enabled: boolean) => {
     setSoundState(enabled);
+    // Synchronously unlock & ramp AudioContext inside the browser user-gesture callstack!
+    SpatialAudio.unlockFromGesture(enabled);
+    if (enabled) {
+      SpatialAudio.playBookingConfirmed();
+    }
     AsyncStorage.setItem(STORAGE_KEY_AUDIO, String(enabled)).catch(() => {});
+  }, []);
+
+  const setSoundVolume = useCallback((vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    setSoundVolumeState(clamped);
+    SpatialAudio.setVolume(clamped);
+    AsyncStorage.setItem(STORAGE_KEY_AUDIO_VOL, String(clamped)).catch(() => {});
   }, []);
 
   // Thermal/performance advisory: informs user if ULTRA runs slowly & offers HIGH without silently downgrading!
@@ -199,12 +225,14 @@ export const GraphicsSettingsProvider: React.FC<{ children: React.ReactNode }> =
       shadowSoftness,
       gyroEnabled,
       soundEnabled,
+      soundVolume,
       config,
       lowFpsAdvisory,
       setProfile,
       setShadowSoftness,
       setGyroEnabled,
       setSoundEnabled,
+      setSoundVolume,
       reportMeasuredFps,
       dismissAdvisory,
     }),
@@ -213,12 +241,14 @@ export const GraphicsSettingsProvider: React.FC<{ children: React.ReactNode }> =
       shadowSoftness,
       gyroEnabled,
       soundEnabled,
+      soundVolume,
       config,
       lowFpsAdvisory,
       setProfile,
       setShadowSoftness,
       setGyroEnabled,
       setSoundEnabled,
+      setSoundVolume,
       reportMeasuredFps,
       dismissAdvisory,
     ]

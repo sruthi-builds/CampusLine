@@ -16,15 +16,29 @@ All 3D models, rigs, animations, offline HDRI PMREM environment atlases, and pro
 | `pod_student_jacket.glb` | `build_pod_characters.py` + `human_rig_lib.py` → `source/pod_student_jacket.blend` | Original rigged campus student in maroon varsity bomber jacket, chinos, neck headphones, and curly Afro hair (`StandingLean` clip) for Ferris Wheel pods. | Original CampusLine Asset |
 | `pod_student_cardigan.glb` | `build_pod_characters.py` + `human_rig_lib.py` → `source/pod_student_cardigan.blend` | Original rigged campus student in mustard knit cardigan, spectacles, canvas tote, and high bun (`SeatedPod` clip) seated on pod bench. | Original CampusLine Asset |
 | `pod_student_tee.glb` | `build_pod_characters.py` + `human_rig_lib.py` → `source/pod_student_tee.blend` | Original rigged campus student in olive overshirt over white tee, cargo trousers, vintage camera sling, and parted medium hair (`StandingPhoto` clip) for Ferris Wheel pods. | Original CampusLine Asset |
+| `alpine_mountains.glb` | `build_alpine_world.py` → `source/alpine_mountains.blend` | High-poly sculpted Japanese Alps multi-peak mountain ranges (LOD0 Hero Massif 15.4k tris, LOD1 Mid Ridge 7.6k tris, LOD2 Far Horizon 3.9k tris) + stratified granite crags with baked cavity AO, snow accumulation, and rock strata attributes. | Original CampusLine Asset |
+| `alpine_trees.glb` | `build_alpine_world.py` → `source/alpine_trees.blend` | Custom multi-branch Japanese spruce, snow-laden alpine fir, Japanese white pine, mid/far slope LOD conifer, and alpine snow shrub with detailed trunks, branch hierarchy, 3D needle frond clusters, and sculpted snow caps (separated into Bark/Needles/Snow meshes for instancing). | Original CampusLine Asset |
+| `alpine_village.glb` | `build_alpine_world.py` → `source/alpine_village.blend` | Coherent Japanese alpine settlement architecture: traditional *minka* house, two-story wooden alpine lodge, mountain roadside shop, contemporary alpine chalet, and snow-capped streetlamp — all with deep stone foundations anchored into sloped terrain. | Original CampusLine Asset |
+| `alpine_station.glb` | `build_alpine_world.py` → `source/alpine_station.blend` | Complete operating Japanese alpine railway station kit: main alpine station building, structural steel-and-glass platform shelter, slatted timber bench, illuminated direction signboard, galvanized steel overhead catenary mast with insulators, and 3-aspect railway block signal. | Original CampusLine Asset |
 
-## 2. Offline GGX-Prefiltered HDRI PMREM CubeUV Atlases (`mobile/assets/3d/hdri/`)
+## 2. Offline GGX-Prefiltered HDRI PMREM CubeUV Atlases (`frontend/assets/3d/hdri/`)
 
-Generated offline at build time via `mobile/scripts/generate_hdri_pmrem.mjs` (336×256 RGBA8 `maxMip=6`, 64×64 mirror faces + 32×32 satin faces + 7×16×16 rough/diffuse tiles — zero runtime `PMREMGenerator` / `HalfFloatType` / `EXT_color_buffer_float` on mobile):
-- `morning_pmrem.cub` — Crisp London morning blue sky, 16° morning sun, peach horizon, soft clouds.
+Generated offline at build time via `frontend/scripts/generate_hdri_pmrem.mjs` (336×256 RGBA8 `maxMip=6`, 64×64 mirror faces + 32×32 satin faces + 7×16×16 rough/diffuse tiles — zero runtime `PMREMGenerator` / `HalfFloatType` / `EXT_color_buffer_float` on mobile):
+- `morning_pmrem.cub` — Crisp morning blue sky, 16° sunrise/morning sun, peach horizon, soft clouds.
 - `afternoon_pmrem.cub` — Golden afternoon sun & luminous sky reflections.
-- `dusk_pmrem.cub` — Amber-rose-violet London sunset transition.
-- `night_pmrem.cub` — Deep midnight-indigo `#0B1230` zenith with golden London architectural skyline & Thames reflections.
+- `dusk_pmrem.cub` — Amber-rose-violet sunset transition.
+- `night_pmrem.cub` — Deep midnight-indigo `#0B1230` zenith with golden skyline & water reflections.
 
-## 3. Procedural PBR Maps & Shaders (`mobile/src/graphics3d/`)
-- `materials.ts`: 100% original procedural RGBA8 normal, roughness, metalness, baked corner AO, contact shadow, Victorian red-brick, limestone, glass tower, warehouse, asphalt road, puddle roughness, heritage carpet, tufted velvet, steam puff, and sakura petal textures.
-- `shaders.ts` & `postProcess.ts`: Original GLSL ES 3.00 / WebGL2 shaders for Schlick Fresnel, selective skin SSS, Thames planar water reflections & caustics, and RGBA8-safe combined cinematic post-processing.
+## 3. Original Synthesized Spatial Audio Assets (`frontend/assets/audio/`)
+
+Synthesized 100% procedurally via `frontend/scripts/generate_alpine_audio.py` (Python/NumPy + FFmpeg, zero copyrighted recordings):
+- `train_wheels_rails.mp3` — Steel wheel rolling rumble, flange hum, and double-bogie rail-joint clickety-clack.
+- `carriage_vibration.mp3` — Warm mahogany cabin body resonance and gentle timber suspension creaks.
+- `alpine_wind_snow.mp3` — Stereo mountain gale gusts past exterior window seals and high-frequency snowfall shimmer.
+- `station_ambience.mp3` — Original pentatonic Japanese alpine station bell chime, snow footsteps, and distant crossing chime.
+- `mountain_valley_distant.mp3` — Flowing glacial alpine river rush and valley pine wind.
+- `passenger_ambience.mp3` — Ultra-subtle warm cabin life, gentle page rustle, and distant teacup clink.
+
+## 4. Procedural PBR Maps & Shaders (`frontend/src/graphics3d/`)
+- `materials.ts` & `alpineMaterials.ts`: 100% original procedural RGBA8 normal, roughness, metalness, baked corner AO, contact shadow, alpine granite rock, wind-rippled snow, crystalline ice, dark cedar/alpine wood, galvanized steel, snow-plowed winter asphalt, railway ballast, corrugated *kawara* roof tiles, conifer needles, snow-cleared station platform pavers, alpine station signboard, and 6-pointed crystalline snowflake textures.
+- `shaders.ts`, `alpineMaterials.ts` & `postProcess.ts`: Original GLSL ES 3.00 / WebGL2 shaders for Schlick Fresnel, selective skin SSS, Thames planar water, layered alpine rock/snow/scree/ice with golden-hour SSS & sparkle, volumetric valley height fog & Mie sunrise haze, golden-hour winter sunrise sky dome & crepuscular light shafts, frozen glacial alpine river, 8-feature exterior window snow/frost/sliding/melting/streak glass shader, and RGBA8-safe combined cinematic post-processing.

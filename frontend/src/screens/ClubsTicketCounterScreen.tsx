@@ -40,6 +40,7 @@ import { PlatformTrainTopView } from '../components/art/PlatformTrainTopView';
 import { TicketCounterHeader } from '../components/art/TicketCounterArt';
 import { TrainCarriageBackdrop } from '../components/art/TrainCarriageArt';
 import { useAuth } from '../context/AuthContext';
+import { useGraphicsSettings } from '../context/GraphicsSettingsContext';
 import { useSync } from '../context/SyncContext';
 import { useDebouncedValue, useLatestAsyncController } from '../hooks/useDebouncedValue';
 import { useTheme } from '../theme/ThemeContext';
@@ -111,6 +112,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
 }) => {
   const { theme } = useTheme();
   const { user } = useAuth();
+  const { soundEnabled, setSoundEnabled } = useGraphicsSettings();
   const { domainTicks, refreshResponsibilities, bumpDomain } = useSync();
 
   const [clubs, setClubs] = useState<ClubSummaryOut[]>([]);
@@ -456,30 +458,50 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                       </View>
                       <SplitFlapText text={`${activeClub.name} FORUMS`} maxChars={48} size={11} />
                     </View>
-                    {isCoord && (
-                      <View style={{ flexDirection: 'row', gap: 6 }}>
-                        <TouchableOpacity
-                          onPress={async () => {
-                            try {
-                              await forumsDmApi.provisionClubCommunityForums(activeClub.id);
-                              await refreshForums(activeClub.id);
-                              setStatusBanner('Provisioned club community forums.');
-                            } catch (e: any) {
-                              setStatusBanner(e.message);
-                            }
-                          }}
-                          style={{ backgroundColor: 'rgba(56,189,248,0.22)', paddingHorizontal: 9, paddingVertical: 7, borderRadius: 10 }}
-                        >
-                          <Text style={{ color: '#7DD3FC', fontWeight: '900', fontSize: 10.5 }}>Provision</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => setShowCreateForum(true)}
-                          style={{ backgroundColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 }}
-                        >
-                          <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 11 }}>+ NEW</Text>
-                        </TouchableOpacity>
-                      </View>
-                    )}
+                    <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                      <TouchableOpacity
+                        onPress={() => setSoundEnabled(!soundEnabled)}
+                        style={{
+                          backgroundColor: soundEnabled ? 'rgba(251,191,36,0.24)' : 'rgba(148,163,184,0.18)',
+                          paddingHorizontal: 8,
+                          paddingVertical: 7,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: soundEnabled ? 'rgba(251,191,36,0.55)' : 'rgba(148,163,184,0.32)',
+                        }}
+                        accessibilityLabel={soundEnabled ? 'Mute spatial railway audio' : 'Enable spatial railway audio'}
+                      >
+                        <Ionicons
+                          name={soundEnabled ? 'volume-high' : 'volume-mute-outline'}
+                          size={15}
+                          color={soundEnabled ? '#FDE68A' : '#CBD5E1'}
+                        />
+                      </TouchableOpacity>
+                      {isCoord && (
+                        <>
+                          <TouchableOpacity
+                            onPress={async () => {
+                              try {
+                                await forumsDmApi.provisionClubCommunityForums(activeClub.id);
+                                await refreshForums(activeClub.id);
+                                setStatusBanner('Provisioned club community forums.');
+                              } catch (e: any) {
+                                setStatusBanner(e.message);
+                              }
+                            }}
+                            style={{ backgroundColor: 'rgba(56,189,248,0.22)', paddingHorizontal: 9, paddingVertical: 7, borderRadius: 10 }}
+                          >
+                            <Text style={{ color: '#7DD3FC', fontWeight: '900', fontSize: 10.5 }}>Provision</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => setShowCreateForum(true)}
+                            style={{ backgroundColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 }}
+                          >
+                            <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 11 }}>+ NEW</Text>
+                          </TouchableOpacity>
+                        </>
+                      )}
+                    </View>
                   </View>
 
                   {statusBanner && (

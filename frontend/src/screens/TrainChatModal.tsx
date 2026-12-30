@@ -18,6 +18,7 @@ import type { DirectoryUserOut, ForumMemberOut, ForumMessageOut, ForumOut } from
 import { ReconnectingWsClient, WsConnectionState } from '../api/wsClient';
 import { PaperAeroplaneFlight, TrainCarriageBackdrop } from '../components/art/TrainCarriageArt';
 import { useAuth } from '../context/AuthContext';
+import { useGraphicsSettings } from '../context/GraphicsSettingsContext';
 import { useDebouncedValue, useLatestAsyncController } from '../hooks/useDebouncedValue';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -49,6 +50,7 @@ export const TrainChatModal: React.FC<Props> = ({
 }) => {
   const { theme } = useTheme();
   const { user } = useAuth();
+  const { soundEnabled, setSoundEnabled } = useGraphicsSettings();
   const tz = getUserTimezone(user);
 
   const [messages, setMessages] = useState<UiForumMessage[]>([]);
@@ -227,6 +229,13 @@ export const TrainChatModal: React.FC<Props> = ({
             {forum.name}
           </Text>
         </View>
+        <TouchableOpacity
+          onPress={() => setSoundEnabled(!soundEnabled)}
+          style={{ padding: 6 }}
+          accessibilityLabel={soundEnabled ? 'Mute spatial railway audio' : 'Enable spatial railway audio'}
+        >
+          <Ionicons name={soundEnabled ? 'volume-high' : 'volume-mute-outline'} size={20} color={soundEnabled ? '#FBBF24' : '#CBD5E1'} />
+        </TouchableOpacity>
         <TouchableOpacity onPress={() => setShowSettings(true)} style={{ padding: 6 }}>
           <Ionicons name="people-outline" size={22} color="#FDE68A" />
         </TouchableOpacity>
@@ -317,7 +326,16 @@ export const TrainChatModal: React.FC<Props> = ({
           <PaperAeroplaneFlight launchKey={planeTick} />
 
           {canPost ? (
-            <View style={[styles.composer, { backgroundColor: theme.bgElevated, borderTopColor: theme.border }]}>
+            <View
+              style={[
+                styles.composer,
+                {
+                  backgroundColor: theme.bgElevated,
+                  borderTopColor: theme.border,
+                  paddingBottom: !renderOwnBackdrop ? (Platform.OS === 'ios' ? 92 : 86) : 20,
+                },
+              ]}
+            >
               <TextInput
                 value={draft}
                 onChangeText={setDraft}
@@ -331,7 +349,16 @@ export const TrainChatModal: React.FC<Props> = ({
               </TouchableOpacity>
             </View>
           ) : (
-            <View style={[styles.composer, { backgroundColor: theme.bgElevated, justifyContent: 'center' }]}>
+            <View
+              style={[
+                styles.composer,
+                {
+                  backgroundColor: theme.bgElevated,
+                  justifyContent: 'center',
+                  paddingBottom: !renderOwnBackdrop ? (Platform.OS === 'ios' ? 92 : 86) : 20,
+                },
+              ]}
+            >
               <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 12.5 }}>
                 Only forum admins can post in this carriage (read-only).
               </Text>

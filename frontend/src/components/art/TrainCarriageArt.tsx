@@ -56,13 +56,15 @@ export const TrainCarriageBackdrop: React.FC<BackdropProps> = ({
           />
         }
       />
-      {/* Subtle readability scrim preserving full scenic Mount Fuji depth while keeping bubbles >=4.5:1 legible */}
-      <View
-        style={[
-          StyleSheet.absoluteFill,
-          { backgroundColor: isDark ? 'rgba(6, 11, 26, 0.28)' : 'rgba(246, 241, 231, 0.20)' },
-        ]}
-      />
+      {/* Keep exterior golden-hour sunrise crisp in Day mode; minimal readability dim only in Night mode */}
+      {isDark ? (
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: 'rgba(6, 11, 26, 0.14)' },
+          ]}
+        />
+      ) : null}
     </View>
   );
 };

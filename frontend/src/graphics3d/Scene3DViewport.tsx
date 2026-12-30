@@ -133,7 +133,9 @@ export const Scene3DViewport: React.FC<Props> = ({
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       postProcRef.current?.updateConfig(nextCfg);
-      const dpr = isSoftGl ? 0.75 : Math.min(window.devicePixelRatio || 1, nextCfg.maxDpr);
+      const dpr = isSoftGl
+        ? Math.min(0.65, Math.sqrt(260000 / Math.max(ctx.width * ctx.height, 1)))
+        : Math.min(window.devicePixelRatio || 1, nextCfg.maxDpr);
       ctx.renderer.setPixelRatio(dpr);
       ctx.renderer.setSize(ctx.width, ctx.height, false);
       ctx.renderer.shadowMap.enabled = nextCfg.enableRealtimeShadows;
@@ -275,16 +277,20 @@ export const Scene3DViewport: React.FC<Props> = ({
 
     setGlobalTextureAnisotropy(profileConfig.anisotropy);
 
-    const dpr = isSoftwareGl ? 0.75 : Math.min(window.devicePixelRatio || 1, profileConfig.maxDpr);
+    const resolveWebDpr = (w: number, h: number) =>
+      isSoftwareGl
+        ? Math.min(0.65, Math.sqrt(260000 / Math.max(w * h, 1)))
+        : Math.min(window.devicePixelRatio || 1, profileConfig.maxDpr);
+
+    const initW = Math.max(host.clientWidth || 360, 1);
+    const initH = Math.max(host.clientHeight || 300, 1);
+    const dpr = resolveWebDpr(initW, initH);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 0.94;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = profileConfig.enableRealtimeShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
-    const initW = Math.max(host.clientWidth || 360, 1);
-    const initH = Math.max(host.clientHeight || 300, 1);
     renderer.setSize(initW, initH, false);
 
     const postProc = new CinematicPostProcessor(renderer, initW * dpr, initH * dpr, profileConfig);
@@ -342,9 +348,10 @@ export const Scene3DViewport: React.FC<Props> = ({
       ctx.height = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      const nextDpr = resolveWebDpr(w, h);
+      renderer.setPixelRatio(nextDpr);
       renderer.setSize(w, h, false);
-      const curDpr = renderer.getPixelRatio();
-      postProc.setSize(w * curDpr, h * curDpr);
+      postProc.setSize(w * nextDpr, h * nextDpr);
       controller.onResize?.(w, h, ctx);
     };
     if (typeof ResizeObserver !== 'undefined') {
@@ -359,20 +366,31 @@ export const Scene3DViewport: React.FC<Props> = ({
     let framesInWindow = 0;
     let windowStart = lastTime;
     let recordedFirstFrame = false;
-    const minFrameGapMs = isSoftwareGl ? 38 : 0;
+    let softTimerId: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNextFrame = () => {
+      if (disposed) return;
+      if (isSoftwareGl) {
+        // Yield after CPU-rasterized software WebGL completes so UI input & compositor stay responsive
+        softTimerId = setTimeout(() => {
+          softTimerId = null;
+          if (!disposed) rafId = requestAnimationFrame(loop);
+        }, 160);
+      } else {
+        rafId = requestAnimationFrame(loop);
+      }
+    };
 
     const loop = (now: number) => {
       if (disposed) return;
-      rafId = requestAnimationFrame(loop);
 
       if (pausedRef.current || (typeof document !== 'undefined' && document.hidden)) {
         lastTime = now;
+        scheduleNextFrame();
         return;
       }
 
       const elapsedMs = now - lastTime;
-      if (minFrameGapMs > 0 && elapsedMs < minFrameGapMs) return;
-
       const rawDt = elapsedMs / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
@@ -395,6 +413,12 @@ export const Scene3DViewport: React.FC<Props> = ({
         });
       } else {
         renderer.render(scene, camera);
+      }
+      if (isSoftwareGl) {
+        // Prevent WebGL command-buffer pileup on CPU software rasterizers (SwiftShader/llvmpipe)
+        try {
+          renderer.getContext().finish();
+        } catch {}
       }
 
       if (!recordedFirstFrame) {
@@ -427,6 +451,8 @@ export const Scene3DViewport: React.FC<Props> = ({
         framesInWindow = 0;
         windowStart = now;
       }
+
+      scheduleNextFrame();
     };
 
     record3DDiagnostic(sceneId, { stage: 'scene_init_start' });
@@ -450,6 +476,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     return () => {
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
+      if (softTimerId) clearTimeout(softTimerId);
       resizeObs?.disconnect();
       window.removeEventListener('resize', handleResize);
       canvas.removeEventListener('webglcontextlost', onContextLost);

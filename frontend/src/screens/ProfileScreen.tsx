@@ -68,10 +68,12 @@ export const ProfileScreen: React.FC = () => {
     shadowSoftness,
     gyroEnabled,
     soundEnabled,
+    soundVolume,
     setProfile: setGfxProfile,
     setShadowSoftness,
     setGyroEnabled,
     setSoundEnabled,
+    setSoundVolume,
   } = useGraphicsSettings();
 
   const role = user?.role;
@@ -563,9 +565,45 @@ export const ProfileScreen: React.FC = () => {
           </View>
 
           <View style={styles.switchRow}>
-            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Spatial Station & Railway Audio (Optional)</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>Spatial Station & Railway Audio</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                {soundEnabled
+                  ? `3D Alpine ambience active · Volume ${Math.round(soundVolume * 100)}%`
+                  : 'Off · Enable for 3D train, wind, snow & station soundscape'}
+              </Text>
+            </View>
             <Switch value={soundEnabled} onValueChange={setSoundEnabled} />
           </View>
+
+          {soundEnabled && (
+            <View style={styles.switchRow}>
+              <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>Master Volume</Text>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {[0.25, 0.5, 0.75, 1.0].map((v) => {
+                  const selected = Math.abs(soundVolume - v) < 0.08;
+                  return (
+                    <TouchableOpacity
+                      key={v}
+                      onPress={() => setSoundVolume(v)}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 4,
+                        borderRadius: 999,
+                        backgroundColor: selected ? theme.primary : theme.bgElevated,
+                        borderWidth: 1,
+                        borderColor: selected ? theme.primary : theme.border,
+                      }}
+                    >
+                      <Text style={{ color: selected ? '#FFF' : theme.text, fontSize: 10.5, fontWeight: '800' }}>
+                        {Math.round(v * 100)}%
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
         </LiquidGlassCard>
       )}
 

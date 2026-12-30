@@ -43,7 +43,7 @@ type MainTab = 'events' | 'clubs' | 'calendar' | 'wallet' | 'admin' | 'faculty' 
 const MainShell: React.FC = () => {
   const { theme } = useTheme();
   const { user, loading, offlineMode, refreshUser } = useAuth();
-  const { soundEnabled, lowFpsAdvisory, setProfile, dismissAdvisory } = useGraphicsSettings();
+  const { soundEnabled, soundVolume, lowFpsAdvisory, setProfile, dismissAdvisory } = useGraphicsSettings();
   const {
     responsibilities,
     unreadNotifications,
@@ -78,13 +78,18 @@ const MainShell: React.FC = () => {
       'train_locomotive',
       'passenger',
       'parachutist',
+      'alpine_mountains',
+      'alpine_trees',
+      'alpine_village',
+      'alpine_station',
     ]);
     preloadCorePmrems();
   }, []);
 
   useEffect(() => {
+    SpatialAudio.setVolume(soundVolume);
     SpatialAudio.setEnabled(soundEnabled);
-  }, [soundEnabled]);
+  }, [soundEnabled, soundVolume]);
 
   useEffect(() => {
     if (!user) {
