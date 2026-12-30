@@ -104,6 +104,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
+        if self.is_local_dev and self.razorpay_key_id.strip().startswith("rzp_live_"):
+            raise ValueError(
+                "Live Razorpay keys (rzp_live_*) are not allowed when APP_ENV is a local/dev/test environment. "
+                "Use rzp_test_* keys instead."
+            )
         if self.is_strict_env:
             env_label = self.app_env.strip().lower() or "non-local"
             secret = self.jwt_secret.strip()
