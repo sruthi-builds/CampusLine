@@ -110,6 +110,35 @@ jobs:
       - name: Typecheck TypeScript
         run: npm run typecheck
 
+  frontend-new:
+    name: Frontend (frontend/ Typecheck + Web Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck TypeScript
+        run: npm run typecheck
+
+      - name: Export web production bundle
+        env:
+          EXPO_NO_TELEMETRY: "1"
+        run: npm run build:web
+
   docker:
     name: Docker (Compose Config + Backend Image Build)
     runs-on: ubuntu-latest

@@ -546,6 +546,8 @@ async def razorpay_webhook(
         reg: EventRegistration | None = None
         ev: Event | None = None
         fest_purch: FestPassPurchase | None = None
+        fest_row: Fest | None = None
+        fp_def: FestPass | None = None
 
         if order_meta is not None:
             o_pk, r_pk, target_college_id, e_pk = order_meta
@@ -556,8 +558,8 @@ async def razorpay_webhook(
             expected_currency = (order.currency or "INR").upper()
         else:
             fp_pk, pass_pk, target_college_id, fest_pk = fest_meta  # type: ignore[misc]
-            db.query(Fest).filter(Fest.id == fest_pk, Fest.college_id == target_college_id).with_for_update().one()
-            db.query(FestPass).filter(FestPass.id == pass_pk, FestPass.college_id == target_college_id).with_for_update().one()
+            fest_row = db.query(Fest).filter(Fest.id == fest_pk, Fest.college_id == target_college_id).with_for_update().one()
+            fp_def = db.query(FestPass).filter(FestPass.id == pass_pk, FestPass.college_id == target_college_id).with_for_update().one()
             fest_purch = db.query(FestPassPurchase).filter(FestPassPurchase.id == fp_pk, FestPassPurchase.college_id == target_college_id).with_for_update().one()
             expected_amount = fest_purch.amount_paise
             expected_currency = "INR"
@@ -631,6 +633,25 @@ async def razorpay_webhook(
                 fest_purch.provider_payment_id = payment_id
                 fest_purch.paid_at = now
                 fest_purch.reservation_expires_at = None
+                if fest_row is not None and fp_def is not None:
+                    notify_user(
+                        db,
+                        user_id=fest_purch.user_id,
+                        college_id=target_college_id,
+                        category="event_booking",
+                        title=f"Fest Pass Confirmed: {fp_def.name}",
+                        body=f"Your pass for {fest_row.name} is now active!",
+                        data={"fest_id": str(fest_row.id), "purchase_id": str(fest_purch.id)},
+                    )
+                write_audit(
+                    db,
+                    action="fest.pass_payment_confirmed",
+                    entity_type="fest_pass_purchase",
+                    entity_id=fest_purch.id,
+                    actor_user_id=fest_purch.user_id,
+                    college_id=target_college_id,
+                    metadata={"provider_order_id": order_id, "provider_payment_id": payment_id, "via": "webhook"},
+                )
             elif event_type in ("payment.failed", "payment_link.cancelled", "payment_link.expired") and fest_purch.status == "pending_payment":
                 fest_purch.status = "expired"
                 fest_purch.reservation_expires_at = None
