@@ -33,6 +33,7 @@ from app.core.security import decode_access_token
 from app.models.stage1 import Report, User
 from app.models.stage4 import ChatMessage, ChatReadCursor, DmRequest, DmThread, UserBlock
 from app.services.audit import notify_user, write_audit
+from app.services.content_moderation import moderate_str, moderate_text
 
 router = APIRouter(tags=["direct-messages"])
 
@@ -285,7 +286,7 @@ def send_dm_request(
         )
         raise HTTPException(status_code=409, detail=detail)
 
-    init_msg = body.initial_message.strip() if body.initial_message else None
+    init_msg = moderate_text(body.initial_message.strip()) if body.initial_message else None
     req = DmRequest(
         college_id=user.college_id,
         sender_user_id=user.id,
@@ -798,7 +799,7 @@ async def send_dm_message(
         dm_thread_id=thread.id,
         sender_user_id=user.id,
         client_msg_id=body.client_msg_id,
-        body=body.body.strip(),
+        body=moderate_str(body.body.strip()),
         attachments_json=body.attachments,
     )
     now = datetime.now(UTC)

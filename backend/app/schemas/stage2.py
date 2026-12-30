@@ -98,6 +98,7 @@ class ClubSummaryOut(BaseModel):
     logo_file_id: UUID | None = None
     payments_disabled: bool
     is_active: bool
+    approval_status: Literal["pending_approval", "approved", "rejected"] = "approved"
     joining_mode: ClubJoiningMode = "application"
     follower_count: int = 0
     member_count: int = 0

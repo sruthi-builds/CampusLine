@@ -71,6 +71,10 @@ class Club(Base):
             "joining_mode IN ('open', 'application')",
             name="ck_clubs_joining_mode",
         ),
+        CheckConstraint(
+            "approval_status IN ('pending_approval', 'approved', 'rejected')",
+            name="ck_clubs_approval_status",
+        ),
         UniqueConstraint("college_id", "slug", name="uq_clubs_college_slug"),
         UniqueConstraint("college_id", "id", name="uq_clubs_college_id_id"),
         ForeignKeyConstraint(
@@ -105,6 +109,7 @@ class Club(Base):
     max_faculty_coordinators: Mapped[int | None] = mapped_column(Integer)
     max_student_coordinators: Mapped[int | None] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    approval_status: Mapped[str] = mapped_column(String(20), nullable=False, default="approved")
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -320,6 +325,7 @@ class ClubHandover(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -360,7 +366,7 @@ class ClubRoleInvitation(Base):
             "role IN ('faculty_coordinator', 'faculty_advisor', 'club_head', 'senior_core', 'junior_core', 'custom')",
             name="ck_club_role_inv_role",
         ),
-        CheckConstraint("status IN ('pending', 'accepted', 'declined', 'cancelled')", name="ck_club_role_inv_status"),
+        CheckConstraint("status IN ('pending', 'accepted', 'declined', 'cancelled', 'expired')", name="ck_club_role_inv_status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -374,6 +380,7 @@ class ClubRoleInvitation(Base):
     permissions_json: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -409,4 +416,5 @@ class ClubTeamMember(Base):
     permissions_json: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     invited_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

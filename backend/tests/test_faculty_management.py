@@ -134,6 +134,7 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
             "slug": "robotics-guild",
             "category": "Tech",
             "joining_mode": "application",
+            "faculty_coordinator_ids": [str(ids["fac1_b"])],
             "application_form_json": [{"id": "why", "label": "Why?", "type": "text", "required": True}],
         },
     )
@@ -141,14 +142,17 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     club_id = created.json()["id"]
     # College Admin creator is NOT silently auto-assigned as faculty_coordinator.
     assert created.json()["my_roles"] == []
-    # Seed accepted faculty_coordinator role for fac1 to exercise coordinator governance & handovers below.
+    # Seed accepted faculty_coordinator role for fac1 and approve club to exercise coordinator governance & handovers below.
     with SessionLocal() as db:
         from app.models.stage2 import ClubRole
 
+        club_row = db.query(Club).filter(Club.id == uuid.UUID(club_id)).one()
+        club_row.approval_status = "approved"
+        club_row.is_active = True
         db.add(
             ClubRole(
                 college_id=ids["c1"],
-                club_id=__import__("uuid").UUID(club_id),
+                club_id=uuid.UUID(club_id),
                 user_id=ids["fac1"],
                 role="faculty_coordinator",
                 permissions_json={},
@@ -161,7 +165,7 @@ def test_faculty_club_lifecycle_rbac_roles_and_handovers(mgmt_env):
     dup = client.post(
         "/api/v1/manage/clubs",
         headers=headers["fac1"],
-        json={"name": "Dup", "slug": "robotics-guild"},
+        json={"name": "Dup", "slug": "robotics-guild", "faculty_coordinator_ids": [str(ids["fac1_b"])]},
     )
     assert dup.status_code == 409
 

@@ -169,7 +169,7 @@ def test_phase2_hierarchy_verticals_forums_events_and_dm_removal(p2_env):
     club_resp = client.post(
         "/api/v1/manage/clubs",
         headers=h["adm1"],
-        json={"name": "Aero Guild", "slug": "aero-guild"},
+        json={"name": "Aero Guild", "slug": "aero-guild", "faculty_coordinator_ids": [ids["fac1"]]},
     )
     assert club_resp.status_code == 201, club_resp.text
     club_id = club_resp.json()["id"]
@@ -206,17 +206,13 @@ def test_phase2_hierarchy_verticals_forums_events_and_dm_removal(p2_env):
         headers=h["adm1"],
         json={"to_user_id": ids["adm1"], "role": "faculty_coordinator"},
     )
-    # Self-appointment blocked (409) -> invite fac1 as faculty_coordinator and accept
+    # Self-appointment blocked (409) -> accept fac1's pending faculty_coordinator invitation from create_club
     assert coord_inv.status_code == 409
-    fc_inv = client.post(
-        f"/api/v1/manage/clubs/{club_id}/invitations",
-        headers=h["adm1"],
-        json={"to_user_id": ids["fac1"], "role": "faculty_coordinator"},
-    )
-    assert fc_inv.status_code == 201, fc_inv.text
+    fc_invs = client.get("/api/v1/clubs/my/invitations", headers=h["fac1"]).json()
+    fc_inv = next(inv for inv in fc_invs if inv["club_id"] == club_id and inv["role"] == "faculty_coordinator")
     assert (
         client.post(
-            f"/api/v1/clubs/invitations/{fc_inv.json()['id']}/respond",
+            f"/api/v1/clubs/invitations/{fc_inv['id']}/respond",
             headers=h["fac1"],
             json={"decision": "accepted"},
         ).status_code
