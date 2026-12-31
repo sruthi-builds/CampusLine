@@ -26,7 +26,7 @@ export interface CalendarItemOut {
   start_at: string;
   end_at: string;
   od_eligible: boolean;
-  item_type: 'event' | 'fest' | 'responsibility' | 'admin_entry';
+  item_type: 'event' | 'fest' | 'responsibility' | 'admin_entry' | 'personal_entry';
   reg_close_at: string | null;
 }
 
@@ -235,6 +235,22 @@ export const festsSocialApi = {
 
   deleteAdminCalendarEntry: (entryId: string) =>
     apiRequest<{ deleted: boolean; id: string }>(`/admin/calendar/${encodeURIComponent(entryId)}`, {
+      method: 'DELETE',
+    }),
+
+  listPersonalCalendar: () => apiRequest<CalendarItemOut[]>('/calendar/personal'),
+
+  createPersonalCalendarEntry: (payload: AdminCalendarEntryPayload) =>
+    apiRequest<CalendarItemOut>('/calendar/personal', { method: 'POST', body: payload }),
+
+  updatePersonalCalendarEntry: (entryId: string, payload: Partial<AdminCalendarEntryPayload>) =>
+    apiRequest<CalendarItemOut>(`/calendar/personal/${encodeURIComponent(entryId)}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  deletePersonalCalendarEntry: (entryId: string) =>
+    apiRequest<{ deleted: boolean; id: string }>(`/calendar/personal/${encodeURIComponent(entryId)}`, {
       method: 'DELETE',
     }),
 

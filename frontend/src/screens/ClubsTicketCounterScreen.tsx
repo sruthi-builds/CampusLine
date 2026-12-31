@@ -161,6 +161,9 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   const [newClubCategory, setNewClubCategory] = useState('General');
   const [newClubJoinMode, setNewClubJoinMode] = useState<'open' | 'application'>('application');
   const [newClubColor, setNewClubColor] = useState('#0EA5E9');
+  const [createFacultyList, setCreateFacultyList] = useState<DirectoryUserOut[]>([]);
+  const [newClubCoordIds, setNewClubCoordIds] = useState<string[]>([]);
+  const [newClubAdvIds, setNewClubAdvIds] = useState<string[]>([]);
 
   // Create Forum modal
   const [showCreateForum, setShowCreateForum] = useState(false);
@@ -220,6 +223,14 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   useEffect(() => {
     void loadClubs();
   }, [loadClubs, domainTicks.clubs]);
+
+  useEffect(() => {
+    if (!showCreateClub) return;
+    forumsDmApi
+      .searchDirectory('')
+      .then((rows) => setCreateFacultyList(rows.filter((u) => u.role === 'faculty')))
+      .catch(() => setCreateFacultyList([]));
+  }, [showCreateClub]);
 
   useEffect(() => {
     if (!showManage) return;
@@ -1779,7 +1790,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
               placeholderTextColor={theme.textMuted}
               style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }]}
             />
-            <TextInput
+              <TextInput
               value={newClubDesc}
               onChangeText={setNewClubDesc}
               placeholder="Description"
@@ -1787,6 +1798,70 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
               placeholderTextColor={theme.textMuted}
               style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card, minHeight: 70 }]}
             />
+            {createFacultyList.length > 0 && (
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted }}>
+                  FACULTY COORDINATORS * (APPROVAL REQUIRED TO ACTIVATE)
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {createFacultyList.map((f) => {
+                    const picked = newClubCoordIds.includes(f.id);
+                    return (
+                      <TouchableOpacity
+                        key={f.id}
+                        onPress={() =>
+                          setNewClubCoordIds((prev) =>
+                            prev.includes(f.id) ? prev.filter((x) => x !== f.id) : [...prev, f.id]
+                          )
+                        }
+                        style={[
+                          styles.selChip,
+                          {
+                            backgroundColor: picked ? theme.primary : theme.card,
+                            borderColor: picked ? theme.primary : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: picked ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+                          {f.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted }}>
+                  FACULTY ADVISORS (OPTIONAL)
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {createFacultyList
+                    .filter((f) => !newClubCoordIds.includes(f.id))
+                    .map((f) => {
+                      const picked = newClubAdvIds.includes(f.id);
+                      return (
+                        <TouchableOpacity
+                          key={f.id}
+                          onPress={() =>
+                            setNewClubAdvIds((prev) =>
+                              prev.includes(f.id) ? prev.filter((x) => x !== f.id) : [...prev, f.id]
+                            )
+                          }
+                          style={[
+                            styles.selChip,
+                            {
+                              backgroundColor: picked ? '#7C3AED' : theme.card,
+                              borderColor: picked ? '#7C3AED' : theme.border,
+                            },
+                          ]}
+                        >
+                          <Text style={{ color: picked ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+                            {f.name}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                </ScrollView>
+              </View>
+            )}
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {(['open', 'application'] as const).map((m) => (
                 <TouchableOpacity
@@ -1825,10 +1900,14 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                       category: newClubCategory.trim() || 'General',
                       joining_mode: newClubJoinMode,
                       ticket_color: newClubColor,
+                      ...(newClubCoordIds.length > 0 ? { faculty_coordinator_ids: newClubCoordIds } : {}),
+                      ...(newClubAdvIds.length > 0 ? { faculty_advisor_ids: newClubAdvIds } : {}),
                     });
                     setNewClubName('');
                     setNewClubTagline('');
                     setNewClubDesc('');
+                    setNewClubCoordIds([]);
+                    setNewClubAdvIds([]);
                     setShowCreateClub(false);
                     await loadClubs();
                   } catch (e: any) {
