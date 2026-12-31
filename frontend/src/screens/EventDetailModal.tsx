@@ -125,12 +125,13 @@ export const EventDetailModal: React.FC<Props> = ({
     );
   }, [ev, user, clubResp, responsibilities]);
 
-  const canViewHostTabs = useMemo(() => {
+  const canViewPrivateSheets = useMemo(() => {
     if (!ev || !user) return false;
     if (canManageEvent) return true;
     if (clubResp?.role === 'faculty_advisor') return true;
-    return Boolean(responsibilities?.event_scanner_duties.some((d) => d.event_id === ev.id));
-  }, [ev, user, canManageEvent, clubResp, responsibilities]);
+    if (clubResp?.effective_capabilities.includes('view_private')) return true;
+    return false;
+  }, [ev, user, canManageEvent, clubResp]);
 
   const canScanThisEvent = useMemo(() => {
     if (!ev || !user || user.role === 'college_admin') return false;
@@ -138,6 +139,8 @@ export const EventDetailModal: React.FC<Props> = ({
     if (clubResp?.effective_capabilities.includes('scan_qr')) return true;
     return false;
   }, [ev, user, responsibilities, clubResp]);
+
+  const canViewHostTabs = canViewPrivateSheets || canScanThisEvent;
 
   const loadEvent = useCallback(async () => {
     if (!eventId) return;
@@ -172,6 +175,15 @@ export const EventDetailModal: React.FC<Props> = ({
       void loadEvent();
     }
   }, [eventId, loadEvent]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !eventId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [eventId, onClose]);
 
   const loadHostTab = useCallback(
     async (nextTab: 'sheet' | 'scanner' | 'analytics', qOverride?: string) => {
@@ -415,8 +427,15 @@ export const EventDetailModal: React.FC<Props> = ({
               },
             ]}
           >
-            <TouchableOpacity onPress={onClose} style={styles.backBtn}>
+            <TouchableOpacity
+              onPress={onClose}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Back to events"
+              style={styles.backBtn}
+            >
               <Ionicons name="arrow-back" size={22} color={theme.text} />
+              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Back</Text>
             </TouchableOpacity>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 11, fontWeight: '900', color: ev?.accent_color || theme.primary }}>
@@ -449,9 +468,9 @@ export const EventDetailModal: React.FC<Props> = ({
             >
               {[
                 { k: 'details', l: 'Details' },
-                { k: 'sheet', l: 'Sheet' },
-                { k: 'scanner', l: 'QR & OD' },
-                { k: 'analytics', l: 'Analytics' },
+                ...(canViewPrivateSheets ? [{ k: 'sheet', l: 'Sheet' }] : []),
+                ...(canScanThisEvent || canViewPrivateSheets ? [{ k: 'scanner', l: 'QR & OD' }] : []),
+                ...(canViewPrivateSheets ? [{ k: 'analytics', l: 'Analytics' }] : []),
               ].map((t) => (
                 <TouchableOpacity
                   key={t.k}
@@ -1137,7 +1156,7 @@ const styles = StyleSheet.create({
     elevation: 14,
   },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
-  backBtn: { padding: 4 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 6, minHeight: 38, zIndex: 10 },
   subTabRow: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 8 },
   subTab: { flex: 1, paddingVertical: 11, alignItems: 'center' },
   body: { padding: 16, paddingBottom: 48, maxWidth: 680, width: '100%', alignSelf: 'center' },

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -12,11 +13,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { ApiError, formatCollegeTime, getUserTimezone } from '../api/http';
 import { clubsApi } from '../api/services/clubsApi';
 import { eventsApi, normalizeFacultyActivityOverview } from '../api/services/eventsApi';
+import { forumsDmApi } from '../api/services/forumsDmApi';
 import type {
   ClubHandoverOut,
   ClubRoleInvitationOut,
   FacultyActivityOverviewOut,
+  ForumOut,
 } from '../api/types';
+import { TrainChatModal } from './TrainChatModal';
 import { LiquidGlassCard } from '../components/LiquidGlass';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
@@ -100,6 +104,8 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
   const [overview, setOverview] = useState<FacultyActivityOverviewOut | null>(null);
   const [roleInvites, setRoleInvites] = useState<ClubRoleInvitationOut[]>([]);
   const [handovers, setHandovers] = useState<ClubHandoverOut[]>([]);
+  const [coordForums, setCoordForums] = useState<any[]>([]);
+  const [openForum, setOpenForum] = useState<ForumOut | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [error, setError] = useState<FacultyErrorState | null>(null);
@@ -118,13 +124,15 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
     setLoading(true);
     setError(null);
     try {
-      const [rawOverview, rawInvites, rawHandovers] = await Promise.all([
+      const [rawOverview, rawInvites, rawHandovers, rawForums] = await Promise.all([
         eventsApi.getFacultyActivityOverview(),
         clubsApi.listMyRoleInvitations().catch(() => [] as ClubRoleInvitationOut[]),
         clubsApi.listIncomingHandovers().catch(() => [] as ClubHandoverOut[]),
+        forumsDmApi.listFacultyCoordinationForums().catch(() => []),
       ]);
       const normalized = normalizeFacultyActivityOverview(rawOverview);
       setOverview(normalized);
+      setCoordForums(Array.isArray(rawForums) ? rawForums : []);
       setRoleInvites(
         Array.isArray(rawInvites) ? rawInvites.filter((i) => i && i.status === 'pending') : []
       );
@@ -378,6 +386,53 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
             ))}
           </View>
 
+          {/* Faculty Coordination Forums (incl. strictly faculty/advisor forum) */}
+          {coordForums.length > 0 && (
+            <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 16, gap: 10 }}>
+              <Text style={[styles.secHead, { color: theme.text }]}>
+                Faculty Coordination Forums ({coordForums.length})
+              </Text>
+              {coordForums.map((cf) => {
+                const primaryForumId = cf.faculty_advisors_forum_id || cf.forum_id;
+                const primaryForumName =
+                  cf.faculty_advisors_forum_name || cf.forum_name || `${cf.club_name} Faculty Forum`;
+                return (
+                  <TouchableOpacity
+                    key={cf.club_id || primaryForumId}
+                    disabled={!primaryForumId}
+                    onPress={() => {
+                      if (!primaryForumId) return;
+                      setOpenForum({
+                        id: primaryForumId,
+                        club_id: cf.club_id || null,
+                        name: primaryForumName,
+                        description: 'Private faculty coordination channel',
+                        visibility: 'private_hidden',
+                        posting_policy: 'everyone',
+                        forum_type: cf.faculty_advisors_forum_id ? 'faculty_advisors' : 'faculty_coordinators',
+                        is_member: true,
+                        is_admin: cf.my_role === 'faculty_coordinator',
+                        can_join_open: false,
+                        unread_count: 0,
+                      });
+                    }}
+                    style={[styles.rowCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontWeight: '900', color: theme.text, fontSize: 14 }}>
+                        {primaryForumName}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
+                        {cf.club_name} · Role: {(cf.my_role || 'faculty').replace(/_/g, ' ')}
+                      </Text>
+                    </View>
+                    <Ionicons name="chatbubbles-outline" size={18} color={theme.primary} />
+                  </TouchableOpacity>
+                );
+              })}
+            </LiquidGlassCard>
+          )}
+
           {/* Coordinated / Advised Clubs (Backend V1 `coordinated_clubs`) */}
           <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 16, gap: 10 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -495,6 +550,10 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
           </TouchableOpacity>
         </LiquidGlassCard>
       ) : null}
+
+      <Modal visible={Boolean(openForum)} animationType="slide" onRequestClose={() => setOpenForum(null)}>
+        {openForum ? <TrainChatModal forum={openForum} onClose={() => setOpenForum(null)} /> : null}
+      </Modal>
     </ScrollView>
   );
 };

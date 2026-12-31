@@ -45,6 +45,7 @@ const TYPE_COLOR: Record<CalendarItemOut['item_type'], string> = {
   fest: '#7C3AED',
   responsibility: '#0EA5E9',
   admin_entry: '#059669',
+  personal_entry: '#10B981',
 };
 
 const TYPE_BADGE: Record<CalendarItemOut['item_type'], string> = {
@@ -52,6 +53,7 @@ const TYPE_BADGE: Record<CalendarItemOut['item_type'], string> = {
   fest: 'FEST',
   responsibility: 'RESPONSIBILITY',
   admin_entry: 'MY ENTRY',
+  personal_entry: 'PERSONAL',
 };
 
 interface Props {
@@ -75,18 +77,15 @@ export const CalendarScreen: React.FC<Props> = ({ onOpenEvent, onOpenFests, refr
   const role = user?.role;
 
   const tabs: TabDef[] = useMemo(() => {
-    if (role === 'college_admin') {
-      return [
-        TAB_LABELS.college,
-        TAB_LABELS.personal,
-        TAB_LABELS.bookmarked,
-        TAB_LABELS.fests,
-        TAB_LABELS.responsibilities,
-        TAB_LABELS.my_entries,
-      ];
-    }
-    return [TAB_LABELS.college, TAB_LABELS.personal, TAB_LABELS.bookmarked, TAB_LABELS.fests, TAB_LABELS.responsibilities];
-  }, [role]);
+    return [
+      TAB_LABELS.college,
+      TAB_LABELS.personal,
+      TAB_LABELS.bookmarked,
+      TAB_LABELS.fests,
+      TAB_LABELS.responsibilities,
+      TAB_LABELS.my_entries,
+    ];
+  }, []);
 
   const [tab, setTab] = useState<TabKey>('college');
   const [items, setItems] = useState<CalendarItemOut[]>([]);
@@ -119,7 +118,9 @@ export const CalendarScreen: React.FC<Props> = ({ onOpenEvent, onOpenFests, refr
     try {
       const data =
         tab === 'my_entries'
-          ? await festsSocialApi.listAdminCalendar()
+          ? role === 'college_admin'
+            ? await festsSocialApi.listAdminCalendar()
+            : await festsSocialApi.listPersonalCalendar()
           : await festsSocialApi.getCalendar(tab);
       if (seq !== seqRef.current) return;
       cacheRef.current[tab] = data;
@@ -224,8 +225,13 @@ export const CalendarScreen: React.FC<Props> = ({ onOpenEvent, onOpenFests, refr
         start_at: eStart,
         end_at: eEnd,
       };
-      if (editingId) await festsSocialApi.updateAdminCalendarEntry(editingId, payload);
-      else await festsSocialApi.createAdminCalendarEntry(payload);
+      if (editingId) {
+        if (role === 'college_admin') await festsSocialApi.updateAdminCalendarEntry(editingId, payload);
+        else await festsSocialApi.updatePersonalCalendarEntry(editingId, payload);
+      } else {
+        if (role === 'college_admin') await festsSocialApi.createAdminCalendarEntry(payload);
+        else await festsSocialApi.createPersonalCalendarEntry(payload);
+      }
       setEditorOpen(false);
       await load();
     } catch (e: any) {
@@ -239,7 +245,8 @@ export const CalendarScreen: React.FC<Props> = ({ onOpenEvent, onOpenFests, refr
     if (!editingId) return;
     setEBusy(true);
     try {
-      await festsSocialApi.deleteAdminCalendarEntry(editingId);
+      if (role === 'college_admin') await festsSocialApi.deleteAdminCalendarEntry(editingId);
+      else await festsSocialApi.deletePersonalCalendarEntry(editingId);
       setEditorOpen(false);
       await load();
     } catch (e: any) {
@@ -250,7 +257,7 @@ export const CalendarScreen: React.FC<Props> = ({ onOpenEvent, onOpenFests, refr
   };
 
   const onItemPress = (item: CalendarItemOut) => {
-    if (item.item_type === 'admin_entry') return openEditor(item);
+    if (item.item_type === 'admin_entry' || item.item_type === 'personal_entry') return openEditor(item);
     if (item.item_type === 'fest') return onOpenFests?.();
     onOpenEvent(item.id);
   };

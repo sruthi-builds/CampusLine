@@ -251,6 +251,7 @@ export interface ClubSummaryOut {
   payments_disabled: boolean;
   is_active: boolean;
   joining_mode: ClubJoiningMode;
+  approval_status?: 'pending_approval' | 'approved' | 'rejected' | string;
   follower_count: number;
   member_count: number;
   is_following: boolean;
@@ -818,11 +819,17 @@ export interface DmSearchUserOut {
 
 export interface DmRequestOut {
   id: string;
-  sender_user_id: string;
+  direction?: 'incoming' | 'outgoing';
+  peer_id?: string;
+  peer_name?: string;
+  peer_email?: string;
+  peer_role?: string;
+  peer_active?: boolean;
+  sender_user_id?: string;
   sender_name?: string;
   sender_email?: string;
   sender_role?: string;
-  recipient_user_id: string;
+  recipient_user_id?: string;
   recipient_name?: string;
   recipient_email?: string;
   recipient_role?: string;

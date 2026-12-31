@@ -206,10 +206,14 @@ export const ChatsScreen: React.FC = () => {
   };
 
   const incomingRequests = requests.filter(
-    (r) => r.recipient_user_id === user?.id && r.status === 'pending'
+    (r) =>
+      r.status === 'pending' &&
+      (r.direction === 'incoming' || (!r.direction && r.recipient_user_id === user?.id))
   );
   const outgoingRequests = requests.filter(
-    (r) => r.sender_user_id === user?.id && r.status === 'pending'
+    (r) =>
+      r.status === 'pending' &&
+      (r.direction === 'outgoing' || (!r.direction && r.sender_user_id === user?.id))
   );
 
   // ---------------- ACTIVE LIVE 1:1 DM THREAD ----------------
@@ -460,7 +464,7 @@ export const ChatsScreen: React.FC = () => {
             incomingRequests.map((r) => (
               <View key={r.id} style={[styles.reqCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={{ fontWeight: '900', color: theme.text }}>
-                  {r.sender_name || 'College Member'} ({r.sender_role || ''})
+                  {r.peer_name || r.sender_name || 'College Member'} ({r.peer_role || r.sender_role || ''})
                 </Text>
                 {r.initial_message ? (
                   <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4 }}>"{r.initial_message}"</Text>
@@ -508,7 +512,7 @@ export const ChatsScreen: React.FC = () => {
             outgoingRequests.map((r) => (
               <View key={r.id} style={[styles.reqCard, { backgroundColor: theme.card, borderColor: theme.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontWeight: '800', color: theme.text }}>{r.recipient_name || 'Member'}</Text>
+                  <Text style={{ fontWeight: '800', color: theme.text }}>{r.peer_name || r.recipient_name || 'Member'}</Text>
                   <Text style={{ color: theme.textMuted, fontSize: 12 }}>Pending acceptance</Text>
                 </View>
                 <TouchableOpacity

@@ -412,17 +412,6 @@ export const AuthScreen: React.FC = () => {
                   <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 13 }}>Have an Activation Code?</Text>
                 </TouchableOpacity>
               </View>
-
-              {domains.length > 0 && (
-                <View style={[styles.domainBox, { borderColor: theme.border, backgroundColor: theme.card }]}>
-                  <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted }}>
-                    APPROVED CAMPUS DOMAINS
-                  </Text>
-                  <Text style={{ fontSize: 12, color: theme.text, marginTop: 4 }}>
-                    {domains.map((d) => `@${d.domain} (${d.allowed_role})`).join(' · ')}
-                  </Text>
-                </View>
-              )}
             </View>
           )}
 

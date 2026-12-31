@@ -280,6 +280,19 @@ export const CreateEventModal: React.FC<Props> = ({
       setError('End date/time must be strictly after start date/time.');
       return;
     }
+    const endMs = new Date(endAt).getTime();
+    if (regOpenAt && new Date(regOpenAt).getTime() > endMs) {
+      setError('Registration open time cannot be after event end time.');
+      return;
+    }
+    if (regCloseAt && new Date(regCloseAt).getTime() > endMs) {
+      setError('Registration closing deadline cannot be after event end time.');
+      return;
+    }
+    if (regOpenAt && regCloseAt && new Date(regCloseAt).getTime() < new Date(regOpenAt).getTime()) {
+      setError('Registration closing deadline cannot be before registration open time.');
+      return;
+    }
     if (conflicts.length > 0 && conflictOverrideReason.trim().length < 3) {
       setError('Schedule/venue conflicts were detected — enter a conflict override reason to proceed.');
       return;

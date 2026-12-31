@@ -132,10 +132,14 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
     setLoading(true);
     setError(null);
     try {
-      const [festList, passList] = await Promise.all([
+      const [rawFests, passList] = await Promise.all([
         festsSocialApi.listFests(),
         festsSocialApi.listMyFestPasses().catch(() => [] as FestPassPurchaseOut[]),
       ]);
+      const nowMs = Date.now();
+      const festList = isCollegeAdmin
+        ? rawFests
+        : rawFests.filter((f) => new Date(f.end_at).getTime() >= nowMs);
       setFests(festList);
       setMyPasses(passList);
       setSelectedFestId((prev) =>
@@ -461,8 +465,6 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
     }
   };
 
-  if (!visible) return null;
-
   const commonPass = selectedFest?.passes[0] || null;
   const existingPurchaseForSelectedPass = commonPass
     ? myPasses.find((p) => p.pass_id === commonPass.id)
@@ -479,6 +481,8 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
     }
     return map;
   }, [fests]);
+
+  if (!visible) return null;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
