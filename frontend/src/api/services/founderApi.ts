@@ -55,19 +55,24 @@ export const founderApi = {
     }),
 
   // ---------------- Users ----------------
-  searchUsers: (q: string, signal?: AbortSignal) =>
-    apiRequest<UserOut[]>(`/founder/users${buildQuery({ q: q.trim() || undefined })}`, { signal }),
-
-  searchUsersFiltered: (
-    params: { q?: string; role?: string; status_filter?: string; college_id?: string },
-    signal?: AbortSignal
+  searchUsers: (
+    q: string,
+    signal?: AbortSignal,
+    filters?: {
+      role?: string;
+      status_filter?: string;
+      college_id?: string;
+    }
   ) =>
     apiRequest<UserOut[]>(
       `/founder/users${buildQuery({
-        q: params.q?.trim() || undefined,
-        role: params.role && params.role !== 'all' ? params.role : undefined,
-        status_filter: params.status_filter && params.status_filter !== 'all' ? params.status_filter : undefined,
-        college_id: params.college_id || undefined,
+        q: q.trim() || undefined,
+        role: filters?.role && filters.role !== 'all' ? filters.role : undefined,
+        status_filter:
+          filters?.status_filter && filters.status_filter !== 'all'
+            ? filters.status_filter
+            : undefined,
+        college_id: filters?.college_id || undefined,
       })}`,
       { signal }
     ),
@@ -113,8 +118,8 @@ export const founderApi = {
       { method: 'POST', body: payload }
     ),
 
-  // ---------------- Institution Onboarding Applications (Works cleanly on PG!) ----------------
-  listInstitutionApplications: (statusFilter?: string) =>
+  // ---------------- Institution Onboarding Applications ----------------
+  listInstitutionApplications: (statusFilter?: 'all' | 'pending' | 'approved' | 'rejected') =>
     apiRequest<InstitutionApplicationOut[]>(
       `/institutions/founder/applications${buildQuery({ status_filter: statusFilter })}`
     ),
@@ -145,24 +150,15 @@ export const founderApi = {
       }
     ),
 
-  // ---------------- College Verification Kill-Switch & College Admins ----------------
+  // ---------------- College Verification Kill-Switch & College Admins Governance ----------------
   setCollegeVerificationSuspended: (collegeId: string, suspended: boolean, reason: string) =>
-    apiRequest(`/founder/colleges/${encodeURIComponent(collegeId)}/verification-suspended`, {
-      method: 'POST',
-      body: { suspended, reason: reason.trim() },
-    }),
-
-  listCollegeAdmins: () =>
-    apiRequest<FounderCollegePrimaryAdminRowOut[]>('/founder/colleges/admins'),
-
-  appointPrimaryAdmin: (collegeId: string, payload: { user_id: string; reason?: string }) =>
-    apiRequest(`/founder/colleges/${encodeURIComponent(collegeId)}/primary-admin`, {
-      method: 'POST',
-      body: {
-        user_id: payload.user_id.trim(),
-        reason: payload.reason?.trim() || 'Appointed by platform founder',
-      },
-    }),
+    apiRequest<{ college_id: string; verification_suspended: boolean }>(
+      `/founder/colleges/${encodeURIComponent(collegeId)}/verification-suspended`,
+      {
+        method: 'POST',
+        body: { suspended, reason: reason.trim() },
+      }
+    ),
 
   listCollegeAdminRequests: (statusFilter: 'all' | 'pending' | 'approved' | 'rejected' = 'all') =>
     apiRequest<FounderCollegeAdminRequestOut[]>(
@@ -172,16 +168,34 @@ export const founderApi = {
   decideCollegeAdminRequest: (
     reqId: string,
     decision: 'approved' | 'rejected',
-    reviewNote?: string
+    reviewNote = ''
   ) =>
-    apiRequest(`/founder/college-admin-requests/${encodeURIComponent(reqId)}/decision`, {
-      method: 'POST',
-      body: { decision, review_note: reviewNote?.trim() || '' },
-    }),
+    apiRequest<{ id: string; status: string; is_college_admin: boolean }>(
+      `/founder/college-admin-requests/${encodeURIComponent(reqId)}/decision`,
+      {
+        method: 'POST',
+        body: { decision, review_note: reviewNote.trim() },
+      }
+    ),
 
-  revokeCollegeAdmin: (targetUserId: string, reason: string, suspended = false) =>
-    apiRequest(`/founder/college-admins/${encodeURIComponent(targetUserId)}/revoke`, {
-      method: 'POST',
-      body: { suspended, reason: reason.trim() || 'Revoked by founder' },
-    }),
+  listCollegePrimaryAdmins: () =>
+    apiRequest<FounderCollegePrimaryAdminRowOut[]>('/founder/colleges/admins'),
+
+  appointPrimaryCollegeAdmin: (collegeId: string, userId: string, reason = '') =>
+    apiRequest<{ appointment_id: string; college_id: string; user_id: string; position: string }>(
+      `/founder/colleges/${encodeURIComponent(collegeId)}/primary-admin`,
+      {
+        method: 'POST',
+        body: { user_id: userId.trim(), reason: reason.trim() },
+      }
+    ),
+
+  revokeCollegeAdmin: (targetUserId: string, reason = '') =>
+    apiRequest<{ user_id: string; is_college_admin: boolean }>(
+      `/founder/college-admins/${encodeURIComponent(targetUserId)}/revoke`,
+      {
+        method: 'POST',
+        body: { suspended: false, reason: reason.trim() },
+      }
+    ),
 };

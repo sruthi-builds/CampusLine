@@ -1038,7 +1038,19 @@ export interface FounderReportOut {
   reporter_name: string | null;
   reason: string;
   details: string | null;
-  reported_message_snapshot: string | null;
+  reported_message_snapshot:
+    | string
+    | {
+        message_id?: string;
+        sender_user_id?: string;
+        sender_name?: string;
+        body?: string;
+        forum_id?: string | null;
+        dm_thread_id?: string | null;
+        created_at?: string;
+        [key: string]: any;
+      }
+    | null;
   status: 'open' | 'reviewed' | 'actioned' | 'dismissed' | string;
   resolution_note: string | null;
   created_at: string;

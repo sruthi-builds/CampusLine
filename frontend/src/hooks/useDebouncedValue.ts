@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 /**
  * Debounces a rapidly changing value (such as search input text) without
@@ -29,7 +29,7 @@ export function useLatestAsyncController() {
     };
   }, []);
 
-  const next = () => {
+  const next = useCallback(() => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -39,7 +39,7 @@ export function useLatestAsyncController() {
       signal: controller.signal,
       isLatest: () => seq === seqRef.current,
     };
-  };
+  }, []);
 
-  return { next };
+  return useMemo(() => ({ next }), [next]);
 }
