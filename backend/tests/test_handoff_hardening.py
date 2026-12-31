@@ -804,3 +804,14 @@ def test_bootstrap_grants_rls_helper_functions_without_public_exec():
             grant_rls_helper_functions(conn)
         app_eng.dispose()
         mig_eng.dispose()
+
+
+def test_local_dev_rejects_live_razorpay_key():
+    """Local dev/test environments must refuse rzp_live_* keys to prevent accidental real charges."""
+    from app.core.config import Settings
+
+    with pytest.raises(ValueError, match="rzp_live"):
+        Settings(app_env="development", razorpay_key_id="rzp_live_dummy_check")
+
+    ok = Settings(app_env="development", razorpay_key_id="rzp_test_dummy_check")
+    assert ok.razorpay_key_id == "rzp_test_dummy_check"

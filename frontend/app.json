@@ -1,0 +1,64 @@
+{
+  "expo": {
+    "name": "CampusLine",
+    "slug": "campusline",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "campusline",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.campusline.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "CampusLine uses your camera for live college ID verification, liveness selfie checks, and event QR ticket scanning.",
+        "NSLocalNetworkUsageDescription": "CampusLine uses your local network to connect to the Expo Dev Client bundler and local campus development server.",
+        "NSMotionUsageDescription": "CampusLine uses motion sensors for subtle 3D scene parallax and holographic Wallet pass reflections.",
+        "NSBonjourServices": [
+          "_expo._tcp",
+          "_bonjour._tcp",
+          "_lnp._tcp"
+        ]
+      }
+    },
+    "android": {
+      "package": "dev.campusline.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/splash-icon.png",
+        "backgroundColor": "#0B132B"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-dev-client",
+      "./plugins/withCampusLineIOS27SceneLifecycle",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "CampusLine uses your camera for live college ID verification, liveness selfie checks, and event QR ticket scanning.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      "expo-secure-store",
+      "expo-font",
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#0B132B"
+        }
+      ],
+      "expo-asset"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+node_modules/
+.expo/
+dist/
+.env
+.env.*
+!.env.example
+ios/Pods/
+ios/build/
+android/.gradle/
+android/**/build/
+*.blend1
+*.p12
+*.mobileprovision
