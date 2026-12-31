@@ -1097,6 +1097,44 @@ export interface InstitutionApplicationOut {
   document_count?: number;
 }
 
+export interface FounderCollegePrimaryAdminRowOut {
+  college_id: string;
+  college_name: string;
+  college_slug: string;
+  is_active: boolean;
+  verification_suspended: boolean;
+  primary_admin: {
+    appointment_id: string;
+    user_id: string;
+    name: string;
+    email: string;
+    user_status: string;
+    reason: string | null;
+    since: string;
+  } | null;
+  additional_admins: Array<{
+    appointment_id: string;
+    user_id: string;
+    name: string;
+    email: string;
+    user_status: string;
+  }>;
+}
+
+export interface FounderCollegeAdminRequestOut {
+  id: string;
+  college_id: string;
+  college_name: string;
+  user_id: string;
+  user_name: string;
+  user_email: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | string;
+  review_note: string | null;
+  created_at: string;
+  verification_suspended: boolean;
+}
+
 export interface FestPassPurchaseOut {
   id: string;
   pass_id: string;
