@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import get_settings
 from app.core.database import Base, get_db
+from app.core.rate_limit import clear_rate_limits
 from app.core.security import hash_password
 from app.main import app
 from app.models.stage1 import College, CollegeDomain, User
@@ -35,6 +36,7 @@ def env(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "test-secret-key-at-least-32-bytes-long-ok")
     monkeypatch.setenv("AUTH_RATE_LIMIT_PER_MIN", "200")
     get_settings.cache_clear()
+    clear_rate_limits()
 
     engine = create_engine(
         "sqlite://",
@@ -101,6 +103,7 @@ def env(monkeypatch):
 
     yield client, SL, ids, headers
 
+    clear_rate_limits()
     app.dependency_overrides.clear()
     engine.dispose()
     get_settings.cache_clear()
