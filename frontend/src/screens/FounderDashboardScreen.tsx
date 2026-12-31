@@ -14,7 +14,6 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { formatCollegeTime, getUserTimezone } from '../api/http';
 import { founderApi } from '../api/services/founderApi';
@@ -379,7 +378,7 @@ export const FounderDashboardScreen: React.FC = () => {
     return (
       <ImageBackground source={OBSERVATORY_WALLPAPER} style={styles.bg} resizeMode="cover">
         <View style={[styles.scrim, { backgroundColor: OBSERVATORY.scrim }]}>
-          <SafeAreaView style={styles.centerWrap}>
+          <View style={[styles.centerWrap, styles.safePad]}>
             <LiquidGlassCard isDark accentBorder={OBSERVATORY.border} style={styles.obsCard}>
               <Text style={styles.kickerText}>CAMPUS OBSERVATORY</Text>
               <Text style={styles.headerTitle}>Founder Command Desk</Text>
@@ -387,7 +386,7 @@ export const FounderDashboardScreen: React.FC = () => {
                 Founder access only (enforced server-side).
               </Text>
             </LiquidGlassCard>
-          </SafeAreaView>
+          </View>
         </View>
       </ImageBackground>
     );
@@ -396,7 +395,7 @@ export const FounderDashboardScreen: React.FC = () => {
   return (
     <ImageBackground source={OBSERVATORY_WALLPAPER} style={styles.bg} resizeMode="cover">
       <View style={[styles.scrim, { backgroundColor: OBSERVATORY.scrim }]}>
-        <SafeAreaView style={{ flex: 1 }}>
+        <View style={[styles.safeFill, styles.safePad]}>
           <ScrollView
             contentContainerStyle={styles.scrollBody}
             keyboardShouldPersistTaps="handled"
@@ -1887,15 +1886,17 @@ export const FounderDashboardScreen: React.FC = () => {
               </LiquidGlassCard>
             </View>
           </Modal>
-        </SafeAreaView>
+        </View>
       </View>
     </ImageBackground>
   );
 };
 
 const styles = StyleSheet.create({
-  bg: { flex: 1 },
-  scrim: { flex: 1 },
+  bg: { flex: 1, width: '100%', height: '100%' },
+  scrim: { flex: 1, width: '100%', height: '100%' },
+  safeFill: { flex: 1, width: '100%' },
+  safePad: { paddingTop: Platform.OS === 'ios' ? 44 : Platform.OS === 'android' ? 24 : 0 },
   centerWrap: { flex: 1, justifyContent: 'center', padding: 20, maxWidth: 520, width: '100%', alignSelf: 'center' },
   scrollBody: { padding: 16, paddingBottom: 52 },
   container: { maxWidth: 880, width: '100%', alignSelf: 'center', gap: 12 },
