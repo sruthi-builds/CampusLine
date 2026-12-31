@@ -2,6 +2,8 @@ import { apiRequest, buildQuery, resolveV1Path } from '../http';
 import { downloadAuthenticatedFile } from '../multipart';
 import type {
   FounderAuditLogsOut,
+  FounderCollegeAdminRequestOut,
+  FounderCollegePrimaryAdminRowOut,
   FounderDomainOut,
   FounderIdQueueItemOut,
   FounderReportOut,
@@ -55,6 +57,20 @@ export const founderApi = {
   // ---------------- Users ----------------
   searchUsers: (q: string, signal?: AbortSignal) =>
     apiRequest<UserOut[]>(`/founder/users${buildQuery({ q: q.trim() || undefined })}`, { signal }),
+
+  searchUsersFiltered: (
+    params: { q?: string; role?: string; status_filter?: string; college_id?: string },
+    signal?: AbortSignal
+  ) =>
+    apiRequest<UserOut[]>(
+      `/founder/users${buildQuery({
+        q: params.q?.trim() || undefined,
+        role: params.role && params.role !== 'all' ? params.role : undefined,
+        status_filter: params.status_filter && params.status_filter !== 'all' ? params.status_filter : undefined,
+        college_id: params.college_id || undefined,
+      })}`,
+      { signal }
+    ),
 
   disableUser: (userId: string, reason: string) =>
     apiRequest(`/founder/users/${encodeURIComponent(userId)}/disable`, {
@@ -129,13 +145,43 @@ export const founderApi = {
       }
     ),
 
-  // ---------------- College Verification Kill-Switch & Read-Only Requests ----------------
+  // ---------------- College Verification Kill-Switch & College Admins ----------------
   setCollegeVerificationSuspended: (collegeId: string, suspended: boolean, reason: string) =>
     apiRequest(`/founder/colleges/${encodeURIComponent(collegeId)}/verification-suspended`, {
       method: 'POST',
       body: { suspended, reason: reason.trim() },
     }),
 
-  listCollegeAdminRequests: () =>
-    apiRequest<any[]>('/founder/college-admin-requests'),
+  listCollegeAdmins: () =>
+    apiRequest<FounderCollegePrimaryAdminRowOut[]>('/founder/colleges/admins'),
+
+  appointPrimaryAdmin: (collegeId: string, payload: { user_id: string; reason?: string }) =>
+    apiRequest(`/founder/colleges/${encodeURIComponent(collegeId)}/primary-admin`, {
+      method: 'POST',
+      body: {
+        user_id: payload.user_id.trim(),
+        reason: payload.reason?.trim() || 'Appointed by platform founder',
+      },
+    }),
+
+  listCollegeAdminRequests: (statusFilter: 'all' | 'pending' | 'approved' | 'rejected' = 'all') =>
+    apiRequest<FounderCollegeAdminRequestOut[]>(
+      `/founder/college-admin-requests${buildQuery({ status_filter: statusFilter })}`
+    ),
+
+  decideCollegeAdminRequest: (
+    reqId: string,
+    decision: 'approved' | 'rejected',
+    reviewNote?: string
+  ) =>
+    apiRequest(`/founder/college-admin-requests/${encodeURIComponent(reqId)}/decision`, {
+      method: 'POST',
+      body: { decision, review_note: reviewNote?.trim() || '' },
+    }),
+
+  revokeCollegeAdmin: (targetUserId: string, reason: string, suspended = false) =>
+    apiRequest(`/founder/college-admins/${encodeURIComponent(targetUserId)}/revoke`, {
+      method: 'POST',
+      body: { suspended, reason: reason.trim() || 'Revoked by founder' },
+    }),
 };
