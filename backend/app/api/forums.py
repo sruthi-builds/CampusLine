@@ -30,7 +30,13 @@ from app.models.stage4 import (
     UserBlock,
 )
 from app.services.audit import notify_user, write_audit
-from app.services.club_authz import ClubCapability, get_active_roles, require_club_capability
+from app.services.club_authz import (
+    ClubCapability,
+    get_active_roles,
+    get_club_in_college,
+    is_college_admin_for_college,
+    require_club_capability,
+)
 from app.services.content_moderation import moderate_str
 from app.services.sync_hub import emit_sync
 
@@ -447,7 +453,9 @@ def list_forums(
 
 @router.post("/forums", status_code=status.HTTP_201_CREATED)
 def create_forum(body: ForumCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
-    club, _ = require_club_capability(db, body.club_id, user, ClubCapability.MANAGE_FORUMS)
+    club = get_club_in_college(db, body.club_id, user)
+    if not (is_college_admin_for_college(user, club.college_id) and body.visibility != "public"):
+        club, _ = require_club_capability(db, body.club_id, user, ClubCapability.MANAGE_FORUMS)
     from app.core.database import temporary_system_rls_context
 
     if body.visibility == "public":

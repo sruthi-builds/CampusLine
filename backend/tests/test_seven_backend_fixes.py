@@ -566,3 +566,145 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
         from uuid import UUID
 
         assert db.query(ClubRoleInvitation).filter(ClubRoleInvitation.id == UUID(inv_id)).one().status == "expired"
+
+
+def test_manage_forums_csv_xlsx_exports_and_dm_requests(env):
+    import csv
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    client, _SL, ids, h = env
+    club_id = _create_approved_club(client, h, ids, "Audit Export Club")
+
+    # 1. Forum creation permissions (`manage_forums`):
+    # Ordinary student & unrelated faculty CANNOT create private club forums (403)
+    assert (
+        client.post(
+            "/api/v1/forums",
+            headers=h["stu2"],
+            json={"club_id": club_id, "name": "Rogue Forum", "visibility": "private_visible"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/forums",
+            headers=h["fac_other"],
+            json={"club_id": club_id, "name": "Other Fac Forum", "visibility": "private_visible"},
+        ).status_code
+        == 403
+    )
+    # College Admin CAN create a private club forum without needing separate faculty_coordinator ClubRole
+    adm_forum = client.post(
+        "/api/v1/forums",
+        headers=h["admin"],
+        json={"club_id": club_id, "name": "Admin Oversight Forum", "visibility": "private_visible"},
+    )
+    assert adm_forum.status_code == 201, adm_forum.text
+    # Faculty Coordinator CAN create a club forum
+    fac_forum = client.post(
+        "/api/v1/forums",
+        headers=h["fac_coord"],
+        json={"club_id": club_id, "name": "Coordinator Strategy", "visibility": "private_visible"},
+    )
+    assert fac_forum.status_code == 201, fac_forum.text
+    # Appoint stu1 as club_head -> CAN create a club forum too
+    ch_inv = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
+        headers=h["fac_coord"],
+        json={"to_user_id": ids["stu1"], "role": "club_head"},
+    ).json()
+    assert client.post(f"/api/v1/clubs/invitations/{ch_inv['id']}/respond", headers=h["stu1"], json={"decision": "accepted"}).status_code == 200
+    ch_forum = client.post(
+        "/api/v1/forums",
+        headers=h["stu1"],
+        json={"club_id": club_id, "name": "Student Leads", "visibility": "private_visible"},
+    )
+    assert ch_forum.status_code == 201, ch_forum.text
+
+    # 2. CSV & XLSX export verification (empty, populated, special chars, unauthorized 403)
+    now = datetime.now(UTC)
+    ev = client.post(
+        "/api/v1/events",
+        headers=h["admin"],
+        json={
+            "club_id": club_id,
+            "title": "Export Verification Event",
+            "venue": "Lab 1",
+            "start_at": (now + timedelta(days=3)).isoformat(),
+            "end_at": (now + timedelta(days=3, hours=2)).isoformat(),
+            "capacity": 20,
+            "is_published": True,
+        },
+    ).json()
+    ev_id = ev["id"]
+
+    # Empty CSV & XLSX return valid 200 headers
+    empty_csv = client.get(f"/api/v1/events/{ev_id}/registrations/export", headers=h["admin"])
+    assert empty_csv.status_code == 200
+    assert empty_csv.headers["content-type"].startswith("text/csv")
+    empty_rows = list(csv.reader(io.StringIO(empty_csv.text)))
+    assert len(empty_rows) == 1
+    assert empty_rows[0] == ["registration_id", "name", "email", "status", "amount_paise", "od_marked", "sheet_notes", "created_at"]
+
+    empty_xlsx = client.get(f"/api/v1/events/{ev_id}/registrations/export.xlsx", headers=h["admin"])
+    assert empty_xlsx.status_code == 200
+    assert "spreadsheetml.sheet" in empty_xlsx.headers["content-type"]
+    with zipfile.ZipFile(io.BytesIO(empty_xlsx.content)) as zf:
+        assert "xl/worksheets/sheet1.xml" in zf.namelist()
+
+    # Register stu2 and add special characters + formula-injection note via sheet PATCH
+    reg = client.post(f"/api/v1/events/{ev_id}/register", headers=h["stu2"], json={"answers_json": {}}).json()
+    client.patch(
+        f"/api/v1/events/{ev_id}/registrations/{reg['id']}",
+        headers=h["fac_coord"],
+        json={"sheet_notes": '=SUM(A1), "Quoted" & line\nbreak', "od_marked": True},
+    )
+
+    # Unauthorized ordinary student cannot export (403)
+    assert client.get(f"/api/v1/events/{ev_id}/registrations/export", headers=h["stu2"]).status_code == 403
+    assert client.get(f"/api/v1/events/{ev_id}/registrations/export.xlsx", headers=h["stu2"]).status_code == 403
+
+    # Populated CSV & XLSX verify escaping and workbook structure
+    pop_csv = client.get(f"/api/v1/events/{ev_id}/registrations/export", headers=h["admin"])
+    assert pop_csv.status_code == 200
+    parsed_csv = list(csv.reader(io.StringIO(pop_csv.text)))
+    assert len(parsed_csv) == 2
+    assert parsed_csv[1][2] == "s2@snuc.edu.in"
+    assert parsed_csv[1][6].startswith("'=SUM(A1)")
+
+    pop_xlsx = client.get(f"/api/v1/events/{ev_id}/registrations/export.xlsx", headers=h["admin"])
+    assert pop_xlsx.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(pop_xlsx.content)) as zf:
+        sheet_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+        ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        rows_xml = sheet_root.findall(".//s:row", ns)
+        assert len(rows_xml) == 2
+        row2_texts = [el.text or "" for el in rows_xml[1].findall(".//s:t", ns)]
+        assert "s2@snuc.edu.in" in row2_texts
+        assert any(t.startswith("'=SUM(A1)") for t in row2_texts)
+
+    # 3. DM Request inbox visibility (direction + peer_name) & accept/thread flow
+    req_resp = client.post(
+        "/api/v1/dm/requests",
+        headers=h["stu1"],
+        json={"recipient_user_id": ids["stu2"], "initial_message": "Hey, team up?"},
+    )
+    assert req_resp.status_code == 201, req_resp.text
+    dm_req_id = req_resp.json()["id"]
+
+    # Recipient sees incoming with peer_name; sender sees outgoing with peer_name
+    rec_list = client.get("/api/v1/dm/requests?direction=all", headers=h["stu2"]).json()
+    inc = next(r for r in rec_list if r["id"] == dm_req_id)
+    assert inc["direction"] == "incoming" and inc["status"] == "pending" and inc["peer_name"] == "Student One"
+
+    snd_list = client.get("/api/v1/dm/requests?direction=all", headers=h["stu1"]).json()
+    out = next(r for r in snd_list if r["id"] == dm_req_id)
+    assert out["direction"] == "outgoing" and out["status"] == "pending" and out["peer_name"] == "Student Two"
+
+    # Recipient accepts -> both users see the thread
+    acc = client.post(f"/api/v1/dm/requests/{dm_req_id}/respond", headers=h["stu2"], json={"decision": "accepted"})
+    assert acc.status_code == 200
+    assert len(client.get("/api/v1/dm/threads", headers=h["stu1"]).json()) >= 1
+    assert len(client.get("/api/v1/dm/threads", headers=h["stu2"]).json()) >= 1

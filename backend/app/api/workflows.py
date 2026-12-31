@@ -2403,7 +2403,11 @@ def provision_club_community_forums(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    club, _ = require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
+    from app.services.club_authz import get_club_in_college, is_college_admin_for_college
+
+    club = get_club_in_college(db, club_id, user)
+    if not is_college_admin_for_college(user, club.college_id):
+        club, _ = require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
     f_fac = _ensure_club_forum(
         db, club=club, forum_type="faculty_coordinators",
         name="Faculty Coordinators", description="Private discussion for faculty coordinators.",
