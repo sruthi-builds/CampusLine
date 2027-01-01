@@ -585,6 +585,14 @@ def test_identity_qr_scan_records_activity_attendance_and_updates_od_analysis(en
         json={"qr_payload": stu_qr},
     )
     assert dup_resp.status_code == 409
+
+    # Calling legacy /identity/scan without event_id in body uses event_id from signed cl1 token (no 422)
+    dup_legacy_resp = client.post(
+        f"/api/v1/clubs/{club_id}/identity/scan",
+        headers=h["head1"],
+        json={"qr_payload": stu_qr},
+    )
+    assert dup_legacy_resp.status_code == 409
     with SL() as db:
         assert db.query(AttendanceRecord).count() == 1
         assert (
