@@ -69,6 +69,10 @@ from app.services.club_authz import (
     require_club_read_private,
     validate_delegated_permissions,
 )
+from app.services.club_lifecycle import (
+    evaluate_club_lifecycle,
+    sync_club_lifecycle_and_visibility,
+)
 from app.services.content_moderation import moderate_str, moderate_text
 from app.services.sync_hub import emit_sync
 
@@ -467,11 +471,18 @@ def update_club(
         for field in ("name", "short_tagline", "description", "category", "ticket_color", "joining_mode", "is_active"):
             val = getattr(body, field)
             if val is not None:
-                if field == "is_active" and val is True and club.approval_status != "approved":
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Cannot activate a club before its required faculty approvals are completed.",
-                    )
+                if field == "is_active" and val is True:
+                    if club.approval_status != "approved":
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="Cannot activate a club before its required faculty coordinator approval is completed.",
+                        )
+                    lc = evaluate_club_lifecycle(db, club)
+                    if not lc["eligible_for_visibility"]:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="Cannot activate a club until coordinator approval, club-head acceptance, and vertical configuration are all complete.",
+                        )
                 cleaned = val.strip() if isinstance(val, str) and field in ("name", "short_tagline", "category") else val
                 if isinstance(cleaned, str) and field in ("name", "short_tagline", "description"):
                     cleaned = moderate_str(cleaned)
@@ -945,7 +956,7 @@ async def remove_club_role(
         role_row.removed_at = datetime.now(UTC)
         role_row.removed_by_user_id = user.id
         role_row.removal_reason = body.removal_reason.strip() if body and body.removal_reason else None
-        db.flush()
+        sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
 
         # Revoke restricted club forum memberships dependent on the removed appointment.
         member = db.query(User).filter(User.id == role_row.user_id, User.college_id == club.college_id).one()

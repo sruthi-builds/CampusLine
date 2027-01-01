@@ -20,6 +20,7 @@ from app.api.deps import require_college_member
 from app.core.database import get_db, set_rls_context
 from app.core.security import decode_access_token
 from app.models.stage1 import User
+from app.models.stage2 import ClubRole
 from app.models.stage4 import (
     ChatMessage,
     ChatReadCursor,
@@ -231,7 +232,20 @@ def _is_club_admin(db: Session, forum: Forum, user: User) -> bool:
     roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
     if forum.forum_type in ("faculty_coordinators", "faculty_advisors"):
         return "faculty_coordinator" in roles and user.role in ("faculty", "college_admin")
-    return bool(roles & {"faculty_coordinator", "club_head"})
+    has_active_coord = (
+        db.query(ClubRole.id)
+        .filter(
+            ClubRole.club_id == forum.club_id,
+            ClubRole.college_id == forum.college_id,
+            ClubRole.role == "faculty_coordinator",
+            ClubRole.removed_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+    if has_active_coord:
+        return "faculty_coordinator" in roles
+    return "club_head" in roles
 
 
 def _can_access_forum_type(db: Session, forum: Forum, user: User) -> bool:

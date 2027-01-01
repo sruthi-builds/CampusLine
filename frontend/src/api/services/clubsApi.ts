@@ -435,6 +435,12 @@ export const clubsApi = {
       { method: 'POST' }
     ),
 
+  resendRoleInvitation: (clubId: string, inviteId: string) =>
+    apiRequest<{ id: string; status: string; expires_at: string | null }>(
+      `/manage/clubs/${encodeURIComponent(clubId)}/invitations/${encodeURIComponent(inviteId)}/resend`,
+      { method: 'POST' }
+    ),
+
   listMyRoleInvitations: () =>
     apiRequest<ClubRoleInvitationOut[]>('/clubs/my/invitations'),
 
@@ -481,6 +487,15 @@ export const clubsApi = {
       method: 'POST',
       body: payload,
     }),
+
+  updateTeam: (
+    teamId: string,
+    payload: { name?: string; description?: string }
+  ) =>
+    apiRequest<{ id: string; name: string; description: string }>(
+      `/clubs/teams/${encodeURIComponent(teamId)}`,
+      { method: 'PATCH', body: payload }
+    ),
 
   inviteTeamMember: (
     teamId: string,

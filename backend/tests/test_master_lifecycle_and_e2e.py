@@ -1,0 +1,294 @@
+"""End-to-end tests for Master Club Lifecycle (3-condition visibility), Forum Authority, Events, Fests & QR."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.config import get_settings
+from app.core.database import Base, get_db
+from app.core.rate_limit import clear_rate_limits
+from app.core.security import hash_password
+from app.main import app
+from app.models.stage1 import College, CollegeDomain, User
+from app.models.stage2 import Club, ClubRole
+from app.models.stage4 import Fest, FestCoordinator, FestPass
+from app.services.razorpay_service import compute_payment_signature
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-key-at-least-32-bytes-long-ok")
+    monkeypatch.setenv("QR_SIGNING_SECRET", "test-qr-signing-secret-at-least-32-bytes")
+    monkeypatch.setenv("RAZORPAY_MODE", "test")
+    monkeypatch.setenv("AUTH_RATE_LIMIT_PER_MIN", "200")
+    get_settings.cache_clear()
+    clear_rate_limits()
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(engine)
+    SL = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    def override_db():
+        db = SL()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    now = datetime.now(UTC)
+    pw = hash_password("Pass#12345")
+
+    with SL() as db:
+        col = College(name="SNU Chennai", slug="snuc", timezone="Asia/Kolkata", city="Chennai")
+        db.add(col)
+        db.flush()
+        db.add(CollegeDomain(college_id=col.id, domain="snuc.edu.in", is_active=True))
+
+        admin = User(college_id=col.id, email="admin@snuc.edu.in", name="Admin", role="college_admin", status="active", is_college_admin=True, password_hash=pw, email_verified_at=now)
+        fac1 = User(college_id=col.id, email="fac1@snuc.edu.in", name="Fac Coord", role="faculty", status="active", password_hash=pw, email_verified_at=now)
+        fac2 = User(college_id=col.id, email="fac2@snuc.edu.in", name="Fac Advisor", role="faculty", status="active", password_hash=pw, email_verified_at=now)
+        head1 = User(college_id=col.id, email="head1@snuc.edu.in", name="Club Head", role="student", status="active", password_hash=pw, email_verified_at=now)
+        stu1 = User(college_id=col.id, email="stu1@snuc.edu.in", name="Member Student", role="student", status="active", password_hash=pw, email_verified_at=now)
+        stu2 = User(college_id=col.id, email="stu2@snuc.edu.in", name="Ordinary Student", role="student", status="active", password_hash=pw, email_verified_at=now)
+        db.add_all([admin, fac1, fac2, head1, stu1, stu2])
+        db.commit()
+
+        ids = {
+            "college_id": str(col.id),
+            "admin": str(admin.id),
+            "fac1": str(fac1.id),
+            "fac2": str(fac2.id),
+            "head1": str(head1.id),
+            "stu1": str(stu1.id),
+            "stu2": str(stu2.id),
+        }
+
+    client = TestClient(app)
+
+    def login(email: str) -> dict[str, str]:
+        r = client.post("/api/v1/auth/login", json={"email": email, "password": "Pass#12345"})
+        assert r.status_code == 200, r.text
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    headers = {
+        "admin": login("admin@snuc.edu.in"),
+        "fac1": login("fac1@snuc.edu.in"),
+        "fac2": login("fac2@snuc.edu.in"),
+        "head1": login("head1@snuc.edu.in"),
+        "stu1": login("stu1@snuc.edu.in"),
+        "stu2": login("stu2@snuc.edu.in"),
+    }
+
+    yield client, SL, ids, headers
+
+    clear_rate_limits()
+    app.dependency_overrides.clear()
+    engine.dispose()
+    get_settings.cache_clear()
+
+
+def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
+    client, SL, ids, h = env
+
+    # 1. Admin creates club with coordinator (fac1) and advisor (fac2)
+    c_resp = client.post(
+        "/api/v1/manage/clubs",
+        headers=h["admin"],
+        json={
+            "name": "Quantum Computing Guild",
+            "category": "Technical",
+            "description": "Quantum algorithms and hardware",
+            "faculty_coordinator_ids": [ids["fac1"]],
+            "faculty_advisor_ids": [ids["fac2"]],
+        },
+    )
+    assert c_resp.status_code == 201, c_resp.text
+    club_id = c_resp.json()["id"]
+    assert c_resp.json()["approval_status"] == "pending_approval"
+    assert c_resp.json()["is_active"] is False
+
+    # Cannot invite club_head before coordinator accepts (409)
+    early_head = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
+        headers=h["admin"],
+        json={"to_user_id": ids["head1"], "role": "club_head"},
+    )
+    assert early_head.status_code == 409
+
+    # 2. Coordinator accepts; advisor remains PENDING -> pending advisor does NOT block approval_status!
+    fac1_inv = next(i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac1"]).json() if i["club_id"] == club_id)
+    assert client.post(f"/api/v1/clubs/invitations/{fac1_inv['id']}/respond", headers=h["fac1"], json={"decision": "accepted"}).status_code == 200
+    with SL() as db:
+        club = db.query(Club).filter(Club.id == UUID(club_id)).one()
+        assert club.approval_status == "approved"
+        assert club.is_active is False  # Still hidden until club head + vertical!
+
+    # 3. Coordinator invites club head -> club head accepts -> STILL hidden until vertical configured!
+    ch_inv = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
+        headers=h["fac1"],
+        json={"to_user_id": ids["head1"], "role": "club_head"},
+    )
+    assert ch_inv.status_code == 201, ch_inv.text
+    assert client.post(f"/api/v1/clubs/invitations/{ch_inv.json()['id']}/respond", headers=h["head1"], json={"decision": "accepted"}).status_code == 200
+    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
+
+    # 4. Club head creates vertical, edits it, and invites a vertical member (left PENDING)
+    v_resp = client.post(
+        f"/api/v1/clubs/{club_id}/teams",
+        headers=h["head1"],
+        json={"name": "Research", "description": "Quantum papers"},
+    )
+    assert v_resp.status_code == 201, v_resp.text
+    team_id = v_resp.json()["id"]
+    assert v_resp.json()["club_is_active"] is True
+
+    # Edit vertical name/description
+    v_patch = client.patch(
+        f"/api/v1/clubs/teams/{team_id}",
+        headers=h["head1"],
+        json={"name": "Quantum Research", "description": "Updated desc"},
+    )
+    assert v_patch.status_code == 200
+    assert v_patch.json()["name"] == "Quantum Research"
+
+    # Invite vertical member (left pending) -> club REMAINS visible to students!
+    assert (
+        client.post(
+            f"/api/v1/clubs/teams/{team_id}/invite",
+            headers=h["head1"],
+            json={"user_id": ids["stu1"], "position": "vertical_member"},
+        ).status_code
+        == 201
+    )
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
+
+
+def test_scenario_b_negative_declined_resend_and_forum_authority(env):
+    client, SL, ids, h = env
+
+    # Create club with fac1 as coordinator
+    c_resp = client.post(
+        "/api/v1/manage/clubs",
+        headers=h["admin"],
+        json={"name": "Drama Society", "faculty_coordinator_ids": [ids["fac1"]]},
+    ).json()
+    club_id = c_resp["id"]
+    inv_id = next(i["id"] for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac1"]).json() if i["club_id"] == club_id)
+
+    # Decline -> club becomes rejected
+    assert client.post(f"/api/v1/clubs/invitations/{inv_id}/respond", headers=h["fac1"], json={"decision": "declined"}).status_code == 200
+    with SL() as db:
+        assert db.query(Club).filter(Club.id == UUID(club_id)).one().approval_status == "rejected"
+
+    # Admin resends invitation -> returns to pending_approval; fac1 accepts -> approved
+    resend = client.post(f"/api/v1/manage/clubs/{club_id}/invitations/{inv_id}/resend", headers=h["admin"])
+    assert resend.status_code == 200, resend.text
+    assert resend.json()["status"] == "pending"
+    assert client.post(f"/api/v1/clubs/invitations/{inv_id}/respond", headers=h["fac1"], json={"decision": "accepted"}).status_code == 200
+
+    # Appoint head1 as club_head and create a private club_members forum
+    ch_inv = client.post(
+        f"/api/v1/manage/clubs/{club_id}/invitations",
+        headers=h["fac1"],
+        json={"to_user_id": ids["head1"], "role": "club_head"},
+    ).json()
+    assert client.post(f"/api/v1/clubs/invitations/{ch_inv['id']}/respond", headers=h["head1"], json={"decision": "accepted"}).status_code == 200
+
+    f_resp = client.post(
+        "/api/v1/forums",
+        headers=h["fac1"],
+        json={"club_id": club_id, "name": "Internal Members", "visibility": "private_visible", "forum_type": "club_members"},
+    )
+    assert f_resp.status_code == 201, f_resp.text
+    fid = f_resp.json()["id"]
+
+    # While active faculty_coordinator (fac1) exists:
+    # - club_head (head1) CANNOT invite/manage forum members (403)
+    assert (
+        client.post(
+            f"/api/v1/forums/{fid}/invitations",
+            headers=h["head1"],
+            json={"target_user_id": ids["stu1"]},
+        ).status_code
+        == 403
+    )
+    # - faculty_coordinator (fac1) CAN invite forum members (201)
+    assert (
+        client.post(
+            f"/api/v1/forums/{fid}/invitations",
+            headers=h["fac1"],
+            json={"target_user_id": ids["stu1"]},
+        ).status_code
+        == 201
+    )
+
+    # When NO active faculty_coordinator exists, club_head assumes forum membership authority!
+    with SL() as db:
+        row = (
+            db.query(ClubRole)
+            .filter(ClubRole.club_id == UUID(club_id), ClubRole.role == "faculty_coordinator")
+            .one()
+        )
+        row.removed_at = datetime.now(UTC)
+        db.commit()
+
+    assert (
+        client.post(
+            f"/api/v1/forums/{fid}/invitations",
+            headers=h["head1"],
+            json={"target_user_id": ids["stu2"]},
+        ).status_code
+        == 201
+    )
+
+
+def test_scenario_d_fest_pass_qr_and_coordinator_scan(env):
+    client, SL, ids, h = env
+    now = datetime.now(UTC)
+    with SL() as db:
+        cid = UUID(ids["college_id"])
+        fest = Fest(
+            college_id=cid,
+            name="E2E Fest",
+            description="End to end fest",
+            start_at=now - timedelta(minutes=15),
+            end_at=now + timedelta(hours=5),
+            is_paid=True,
+            pass_price_paise=49900,
+            pass_capacity=50,
+            is_published=True,
+            created_by_user_id=UUID(ids["admin"]),
+        )
+        db.add(fest)
+        db.flush()
+        db.add(FestCoordinator(college_id=cid, fest_id=fest.id, user_id=UUID(ids["fac1"]), appointed_by_user_id=UUID(ids["admin"])))
+        fp = FestPass(college_id=cid, fest_id=fest.id, name="General Admission Pass", pass_type="common", price_paise=49900, capacity=50)
+        db.add(fp)
+        db.commit()
+        fest_id, pass_id = str(fest.id), str(fp.id)
+
+    # Purchase -> Razorpay test confirm -> QR scan by authorized coordinator -> repeat rejected
+    p = client.post(f"/api/v1/fests/passes/{pass_id}/purchase", headers=h["stu1"], json={"selected_event_ids": []}).json()
+    oid = p["payment_order"]["provider_order_id"]
+    sig = compute_payment_signature(oid, "pay_e2e_1")
+    conf = client.post("/api/v1/payments/fest-confirm", headers=h["stu1"], json={"provider_order_id": oid, "provider_payment_id": "pay_e2e_1", "razorpay_signature": sig}).json()
+    assert conf["status"] == "confirmed"
+    qr = conf["qr_payload"]
+    assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["stu1"], json={"qr_payload": qr}).status_code == 403
+    assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["fac1"], json={"qr_payload": qr}).status_code == 200
+    assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["fac1"], json={"qr_payload": qr}).status_code == 409

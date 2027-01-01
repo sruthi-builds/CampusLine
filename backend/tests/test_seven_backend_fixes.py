@@ -485,7 +485,8 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
     # Cannot prematurely activate while pending (admin lacks EDIT_CLUB -> 403; coordinator after accept -> 409)
     assert client.patch(f"/api/v1/manage/clubs/{club_id}", headers=h["admin"], json={"is_active": True}).status_code == 403
 
-    # Coordinator accepts -> STILL pending because advisor has not yet responded
+    # 1. Coordinator accepts -> club approval_status becomes 'approved' immediately (pending advisor does NOT block),
+    #    but club remains hidden (is_active=False) until club head accepts AND vertical is configured.
     c_inv = next(i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac_coord"]).json() if i["club_id"] == club_id)
     assert client.post(f"/api/v1/clubs/invitations/{c_inv['id']}/respond", headers=h["fac_coord"], json={"decision": "accepted"}).status_code == 200
     assert client.patch(f"/api/v1/manage/clubs/{club_id}", headers=h["fac_coord"], json={"is_active": True}).status_code == 409
@@ -493,12 +494,12 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
         from uuid import UUID
 
         cl = db.query(Club).filter(Club.id == UUID(club_id)).one()
-        assert cl.approval_status == "pending_approval" and cl.is_active is False
+        assert cl.approval_status == "approved" and cl.is_active is False
 
-    # Advisor accepts -> club becomes approved & active, visible to students
+    # 2. Advisor accepts independently; still hidden until club head + vertical exist
     a_inv = next(i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac_adv"]).json() if i["club_id"] == club_id)
     assert client.post(f"/api/v1/clubs/invitations/{a_inv['id']}/respond", headers=h["fac_adv"], json={"decision": "accepted"}).status_code == 200
-    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
+    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
 
     # 7. Dedicated strictly faculty/advisor-only forum (`faculty_advisors`)
     coord_forums = client.get(f"/api/v1/forums?club_id={club_id}", headers=h["fac_coord"]).json()
@@ -513,7 +514,7 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["stu1"]).status_code == 404
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["fac_other"]).status_code == 404
 
-    # Appoint stu1 as club_head -> STILL blocked from `faculty_advisors`!
+    # Appoint stu1 as club_head -> STILL blocked from `faculty_advisors`, and STILL hidden until vertical is configured
     ch_inv = client.post(
         f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=h["fac_coord"],
@@ -521,6 +522,17 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
     ).json()
     assert client.post(f"/api/v1/clubs/invitations/{ch_inv['id']}/respond", headers=h["stu1"], json={"decision": "accepted"}).status_code == 200
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["stu1"]).status_code == 404
+    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
+
+    # Configure first vertical -> club becomes visible to students!
+    v_resp = client.post(
+        f"/api/v1/clubs/{club_id}/teams",
+        headers=h["stu1"],
+        json={"name": "Technical", "description": "Core engineering vertical"},
+    )
+    assert v_resp.status_code == 201, v_resp.text
+    assert v_resp.json()["club_is_active"] is True
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
 
     # Only college_admin can remove a faculty_advisor role; once removed, advisor immediately loses `faculty_advisors` access
     members = client.get(f"/api/v1/manage/clubs/{club_id}/members", headers=h["fac_coord"]).json()["items"]

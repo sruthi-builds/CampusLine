@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -53,6 +53,7 @@ from app.services.club_authz import (
     require_club_capability,
     validate_delegated_permissions,
 )
+from app.services.club_lifecycle import sync_club_lifecycle_and_visibility
 from app.services.sync_hub import emit_sync
 
 router = APIRouter(tags=["workflows"])
@@ -1431,6 +1432,11 @@ def send_club_role_invitation(
                 detail="Only a College Administrator can delegate manage_faculty_roles.",
             )
     else:
+        if club.approval_status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Faculty coordinator approval is required before inviting student club heads or leadership.",
+            )
         require_club_capability(db, club_id, user, cap)
     target = (
         db.query(User)
@@ -1470,6 +1476,7 @@ def send_club_role_invitation(
         note=body.note.strip() if body.note else None,
         permissions_json=cleaned_perms,
         status="pending",
+        expires_at=datetime.now(UTC) + timedelta(days=7),
     )
     try:
         with db.begin_nested():
@@ -1477,6 +1484,7 @@ def send_club_role_invitation(
             db.flush()
     except IntegrityError:
         raise HTTPException(status_code=409, detail="A pending invitation already exists for this role.") from None
+    sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
 
     notify_user(
         db,
@@ -1574,6 +1582,7 @@ def cancel_club_role_invitation(
         raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}.")
     inv.status = "cancelled"
     inv.responded_at = datetime.now(UTC)
+    sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
     notify_user(
         db,
         user_id=inv.to_user_id,
@@ -1593,6 +1602,77 @@ def cancel_club_role_invitation(
         metadata={"to_user_id": str(inv.to_user_id), "role": inv.role},
     )
     out = {"id": str(inv.id), "status": inv.status}
+    db.commit()
+    return out
+
+
+@router.post("/manage/clubs/{club_id}/invitations/{invite_id}/resend")
+def resend_club_role_invitation(
+    club_id: UUID,
+    invite_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Resend a pending, declined, or expired club role invitation with a fresh 7-day expiry."""
+    club = (
+        db.query(Club)
+        .filter(Club.id == club_id, Club.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if club is None:
+        raise HTTPException(status_code=404, detail="Club not found.")
+    inv = (
+        db.query(ClubRoleInvitation)
+        .filter(
+            ClubRoleInvitation.id == invite_id,
+            ClubRoleInvitation.club_id == club.id,
+            ClubRoleInvitation.college_id == user.college_id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Invitation not found.")
+    from app.services.club_authz import is_college_admin_for_college
+
+    if inv.role in FACULTY_CLUB_ROLES:
+        if not is_college_admin_for_college(user, club.college_id):
+            require_club_capability(db, club.id, user, ClubCapability.MANAGE_FACULTY_ROLES)
+    else:
+        require_club_capability(db, club.id, user, ClubCapability.MANAGE_STUDENT_COORDS)
+    if inv.status == "accepted":
+        raise HTTPException(status_code=409, detail="Invitation has already been accepted.")
+    if inv.status == "cancelled":
+        raise HTTPException(status_code=409, detail="Cancelled invitations cannot be resent; send a new invitation.")
+
+    inv.status = "pending"
+    inv.responded_at = None
+    inv.expires_at = datetime.now(UTC) + timedelta(days=7)
+    sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
+    notify_user(
+        db,
+        user_id=inv.to_user_id,
+        college_id=club.college_id,
+        category="club_role_invite",
+        title=f"Invitation Resent: {club.name}",
+        body=f"{user.name} resent your {inv.role.replace('_', ' ')} invitation for {club.name}.",
+        data={"invitation_id": str(inv.id), "club_id": str(club.id), "role": inv.role},
+    )
+    write_audit(
+        db,
+        action="club.role_invitation_resent",
+        entity_type="club_role_invitation",
+        entity_id=inv.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"to_user_id": str(inv.to_user_id), "role": inv.role},
+    )
+    out = {
+        "id": str(inv.id),
+        "status": inv.status,
+        "expires_at": inv.expires_at.isoformat() if inv.expires_at else None,
+    }
     db.commit()
     return out
 
@@ -1743,88 +1823,20 @@ def respond_club_role_invitation(
             _ensure_forum_member(db, f_fac, user.id, role="member")
             _ensure_forum_member(db, f_stu, user.id, role="admin")
             _ensure_forum_member(db, f_org, user.id, role="admin")
-        # Promote pending club to approved/active only after all required faculty approvals finish.
-        if club.approval_status == "pending_approval" and inv.role in ("faculty_coordinator", "faculty_advisor"):
-            db.flush()
-            pending_fac = (
-                db.query(ClubRoleInvitation.id)
-                .filter(
-                    ClubRoleInvitation.club_id == club.id,
-                    ClubRoleInvitation.role.in_(("faculty_coordinator", "faculty_advisor")),
-                    ClubRoleInvitation.status == "pending",
-                )
-                .first()
+        # Authoritative lifecycle:
+        # 1. Faculty coordinator acceptance approves club (pending advisor never blocks).
+        # 2. Club becomes visible (is_active=True) only once coordinator approved + all club_heads accepted + >=1 vertical exists.
+        lifecycle_after = sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
+        if inv.role in ("faculty_coordinator", "faculty_advisor") and lifecycle_after["coordinator_approved"]:
+            _ensure_club_forum(
+                db, club=club, forum_type="faculty_advisors",
+                name="Faculty & Advisors Forum", description="Strictly private forum for club faculty coordinators and advisors.",
+                visibility="private_hidden", creator_id=inv.from_user_id,
             )
-            accepted_coord = (
-                db.query(ClubRole.id)
-                .filter(
-                    ClubRole.club_id == club.id,
-                    ClubRole.role == "faculty_coordinator",
-                    ClubRole.removed_at.is_(None),
-                )
-                .first()
-            )
-            if pending_fac is None and accepted_coord is not None:
-                club.approval_status = "approved"
-                club.is_active = True
-                _ensure_club_forum(
-                    db, club=club, forum_type="faculty_advisors",
-                    name="Faculty & Advisors Forum", description="Strictly private forum for club faculty coordinators and advisors.",
-                    visibility="private_hidden", creator_id=inv.from_user_id,
-                )
-                notify_user(
-                    db,
-                    user_id=club.created_by_user_id,
-                    college_id=club.college_id,
-                    category="club_approval",
-                    title=f"Club Approved: {club.name}",
-                    body=f"All required faculty approvals for {club.name} are complete. The club is now active!",
-                    data={"club_id": str(club.id), "approval_status": "approved"},
-                )
-                write_audit(
-                    db,
-                    action="club.approved",
-                    entity_type="club",
-                    entity_id=club.id,
-                    actor_user_id=user.id,
-                    college_id=club.college_id,
-                    metadata={"club_name": club.name},
-                )
     else:
         inv.status = body.decision
         inv.responded_at = now
-        if club.approval_status == "pending_approval" and inv.role == "faculty_coordinator":
-            db.flush()
-            remaining_coord = (
-                db.query(ClubRoleInvitation.id)
-                .filter(
-                    ClubRoleInvitation.club_id == club.id,
-                    ClubRoleInvitation.role == "faculty_coordinator",
-                    ClubRoleInvitation.status == "pending",
-                )
-                .first()
-            )
-            accepted_coord = (
-                db.query(ClubRole.id)
-                .filter(
-                    ClubRole.club_id == club.id,
-                    ClubRole.role == "faculty_coordinator",
-                    ClubRole.removed_at.is_(None),
-                )
-                .first()
-            )
-            if remaining_coord is None and accepted_coord is None:
-                club.approval_status = "rejected"
-                club.is_active = False
-                write_audit(
-                    db,
-                    action="club.approval_rejected",
-                    entity_type="club",
-                    entity_id=club.id,
-                    actor_user_id=user.id,
-                    college_id=club.college_id,
-                    metadata={"rejected_invitation_id": str(inv.id)},
-                )
+        sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
 
     notify_user(
         db,
@@ -1932,6 +1944,7 @@ def create_club_team(
     team.forum_id = team_forum.id
     _ensure_forum_member(db, team_forum, user.id, role="admin")
     _ensure_forum_member(db, org_forum, user.id, role="admin")
+    lifecycle_after = sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
     write_audit(
         db,
         action="club.team_created",
@@ -1946,6 +1959,8 @@ def create_club_team(
         "name": team.name,
         "parent_vertical_id": str(team.parent_vertical_id) if team.parent_vertical_id else None,
         "forum_id": str(team_forum.id),
+        "club_is_active": club.is_active,
+        "eligible_for_visibility": lifecycle_after["eligible_for_visibility"],
     }
     _cid, _club_id, _uid = club.college_id, club.id, user.id
     db.commit()
@@ -1955,6 +1970,51 @@ def create_club_team(
         user_ids=(_uid,),
         club_id=_club_id,
     )
+    return out
+
+
+class ClubTeamUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+
+
+@router.patch("/clubs/teams/{team_id}")
+def update_club_team(
+    team_id: UUID,
+    body: ClubTeamUpdate,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Edit a club vertical/team name and description."""
+    team = (
+        db.query(ClubTeam)
+        .filter(ClubTeam.id == team_id, ClubTeam.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if team is None:
+        raise HTTPException(status_code=404, detail="Club vertical not found.")
+    require_club_capability(db, team.club_id, user, ClubCapability.MANAGE_VERTICALS)
+    if body.name is not None:
+        team.name = body.name.strip()
+    if body.description is not None:
+        team.description = body.description.strip()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A vertical with this name already exists in the club.") from None
+    write_audit(
+        db,
+        action="club.team_updated",
+        entity_type="club_team",
+        entity_id=team.id,
+        actor_user_id=user.id,
+        college_id=team.college_id,
+        metadata={"club_id": str(team.club_id), "name": team.name},
+    )
+    out = {"id": str(team.id), "name": team.name, "description": team.description}
+    db.commit()
     return out
 
 
