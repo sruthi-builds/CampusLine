@@ -1432,12 +1432,12 @@ def send_club_role_invitation(
                 detail="Only a College Administrator can delegate manage_faculty_roles.",
             )
     else:
+        require_club_capability(db, club_id, user, cap)
         if club.approval_status != "approved":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Faculty coordinator approval is required before inviting student club heads or leadership.",
             )
-        require_club_capability(db, club_id, user, cap)
     target = (
         db.query(User)
         .filter(User.id == body.to_user_id, User.college_id == club.college_id, User.status == "active")
