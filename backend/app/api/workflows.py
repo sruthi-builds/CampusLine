@@ -2735,7 +2735,11 @@ def get_or_create_college_faculty_forum(
 
 class StudentIdentityScanRequest(BaseModel):
     qr_payload: str = Field(min_length=8, max_length=512)
-    event_id: UUID | None = None
+    event_id: UUID
+
+
+class EventQrScanPayload(BaseModel):
+    qr_payload: str = Field(min_length=8, max_length=512)
 
 
 def _require_active_club_head(db: Session, club_id: UUID, user: User) -> Club:
@@ -2752,51 +2756,126 @@ def _require_active_club_head(db: Session, club_id: UUID, user: User) -> Club:
 
 @router.get("/identity/qr")
 def get_my_student_identity_qr(user: User = Depends(require_college_member)):
-    """Return a signed, zero-PII CampusLine Student Identity QR token."""
-    if user.college_id is None:
-        raise HTTPException(status_code=403, detail="College membership required.")
-    if user.role != "student":
-        raise HTTPException(status_code=403, detail="Only students have a Student Identity QR.")
-    from app.services.qr_signing import sign_student_identity_qr
-
-    return {
-        "qr_payload": sign_student_identity_qr(user.id, user.college_id),
-        "expires_in_seconds": 86400 * 7,
-    }
+    """General-purpose Student Identity QR codes are disabled in favour of event-specific registration QRs."""
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "General-purpose Student Identity QR codes are disabled. "
+            "Use your event-specific registration QR code inside each confirmed event registration."
+        ),
+    )
 
 
-@router.post("/clubs/{club_id}/identity/scan")
-def scan_student_identity_qr(
+def _scan_club_event_registration_qr(
+    *,
     club_id: UUID,
-    body: StudentIdentityScanRequest,
-    user: User = Depends(require_college_member),
-    db: Session = Depends(get_db),
-):
-    """Verify a student's signed identity QR token and return permitted identity details (active Club Head only)."""
+    event_id: UUID,
+    qr_payload: str,
+    user: User,
+    db: Session,
+) -> dict:
+    """Validate an event-specific registration QR token and record attendance + OD (active Club Head only)."""
     from urllib.parse import quote
 
     from app.models.stage1 import EncryptedFile
-    from app.models.stage3 import AttendanceRecord, AttendanceSession, Event, EventRegistration
-    from app.services.qr_signing import verify_student_identity_qr
+    from app.models.stage3 import (
+        AttendanceRecord,
+        AttendanceSession,
+        Event,
+        EventRegistration,
+        QrTicket,
+    )
+    from app.services.qr_signing import verify_ticket_payload
 
     club = _require_active_club_head(db, club_id, user)
-    token = body.qr_payload.strip()
-    verified = verify_student_identity_qr(token)
+    token = qr_payload.strip()
+    verified = verify_ticket_payload(token)
     if verified is None:
-        raise HTTPException(status_code=400, detail="Invalid, tampered, or expired student identity QR code.")
-    student_id, qr_college_id, _issued_ts = verified
-    if qr_college_id != club.college_id:
-        raise HTTPException(status_code=403, detail="Student QR belongs to a different college.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, tampered, or unsupported QR code. Please scan an event-specific registration QR code.",
+        )
+    reg_id, payload_event_id, payload_user_id = verified
+
+    ev = (
+        db.query(Event)
+        .filter(
+            Event.id == event_id,
+            Event.college_id == club.college_id,
+            Event.club_id == club.id,
+        )
+        .first()
+    )
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Event not found for this club.")
+    if ev.is_cancelled or not ev.is_published:
+        raise HTTPException(status_code=409, detail="Event is cancelled or not published.")
+
+    if payload_event_id != ev.id:
+        raise HTTPException(
+            status_code=409,
+            detail="Cross-event QR rejected: this QR code belongs to a different event.",
+        )
+
+    ticket = (
+        db.query(QrTicket)
+        .filter(
+            QrTicket.registration_id == reg_id,
+            QrTicket.event_id == ev.id,
+            QrTicket.college_id == club.college_id,
+        )
+        .first()
+    )
+    if ticket is None or ticket.is_revoked:
+        raise HTTPException(
+            status_code=409,
+            detail="Event QR code has been revoked, expired, or is not active.",
+        )
+
+    reg = (
+        db.query(EventRegistration)
+        .filter(
+            EventRegistration.id == reg_id,
+            EventRegistration.college_id == club.college_id,
+            EventRegistration.event_id == ev.id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if reg is None or reg.user_id != payload_user_id:
+        raise HTTPException(status_code=404, detail="Event registration not found for this QR code.")
+    if reg.status != "confirmed":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Registration is '{reg.status}' and not confirmed; QR cannot be used.",
+        )
 
     student = (
         db.query(User)
-        .filter(User.id == student_id, User.college_id == club.college_id, User.status == "active")
+        .filter(User.id == reg.user_id, User.college_id == club.college_id, User.status == "active")
         .first()
     )
     if student is None:
         raise HTTPException(status_code=404, detail="Student account not found or inactive.")
     if student.role != "student":
         raise HTTPException(status_code=400, detail="QR code does not belong to a student account.")
+
+    already_att = (
+        db.query(AttendanceRecord.id)
+        .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
+        .filter(
+            AttendanceSession.college_id == club.college_id,
+            AttendanceSession.event_id == ev.id,
+            AttendanceRecord.college_id == club.college_id,
+            AttendanceRecord.registration_id == reg.id,
+        )
+        .first()
+    )
+    if already_att is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Duplicate scan: attendance is already recorded for this student and event.",
+        )
 
     prof = (
         db.query(StudentProfile)
@@ -2828,154 +2907,96 @@ def scan_student_identity_qr(
                 is not None
             )
 
-    attendance_recorded = False
-    attendance_session_id: str | None = None
-    registration_id: str | None = None
-    matched_event_id: str | None = None
-    matched_event_title: str | None = None
-    od_eligible = False
-    od_marked = False
-    notify_coord_ids: list[UUID] = []
-
-    if body.event_id is not None:
-        ev = (
-            db.query(Event)
-            .filter(
-                Event.id == body.event_id,
-                Event.college_id == club.college_id,
-                Event.club_id == club.id,
-            )
-            .first()
+    sess = (
+        db.query(AttendanceSession)
+        .filter(
+            AttendanceSession.college_id == club.college_id,
+            AttendanceSession.event_id == ev.id,
+            AttendanceSession.is_open.is_(True),
         )
-        if ev is None:
-            raise HTTPException(status_code=404, detail="Activity not found for this club.")
-        if ev.is_cancelled or not ev.is_published:
-            raise HTTPException(status_code=409, detail="Activity is cancelled or not published.")
-
-        reg = (
-            db.query(EventRegistration)
-            .filter(
-                EventRegistration.college_id == club.college_id,
-                EventRegistration.event_id == ev.id,
-                EventRegistration.user_id == student.id,
-            )
-            .with_for_update()
-            .first()
-        )
-        if reg is None or reg.status != "confirmed":
-            raise HTTPException(
-                status_code=409,
-                detail="Student does not have a confirmed registration for this activity.",
-            )
-
-        already_att = (
-            db.query(AttendanceRecord.id)
-            .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
-            .filter(
-                AttendanceSession.college_id == club.college_id,
-                AttendanceSession.event_id == ev.id,
-                AttendanceRecord.college_id == club.college_id,
-                AttendanceRecord.registration_id == reg.id,
-            )
-            .first()
-        )
-        if already_att is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="Duplicate scan: attendance is already recorded for this student and activity.",
-            )
-
-        sess = (
-            db.query(AttendanceSession)
-            .filter(
-                AttendanceSession.college_id == club.college_id,
-                AttendanceSession.event_id == ev.id,
-                AttendanceSession.is_open.is_(True),
-            )
-            .order_by(AttendanceSession.created_at.desc())
-            .first()
-        )
-        if sess is None:
-            sess = AttendanceSession(
-                college_id=club.college_id,
-                event_id=ev.id,
-                name="Club Head Identity QR Check-In",
-                created_by_user_id=user.id,
-                is_open=True,
-            )
-            db.add(sess)
-            db.flush()
-
-        db.add(
-            AttendanceRecord(
-                college_id=club.college_id,
-                session_id=sess.id,
-                registration_id=reg.id,
-                scanned_by_user_id=user.id,
-                method="qr",
-            )
-        )
-        if ev.od_eligible:
-            reg.od_marked = True
-
-        attendance_recorded = True
-        attendance_session_id = str(sess.id)
-        registration_id = str(reg.id)
-        matched_event_id = str(ev.id)
-        matched_event_title = ev.title
-        od_eligible = bool(ev.od_eligible)
-        od_marked = bool(reg.od_marked)
-
-        write_audit(
-            db,
-            action="event.identity_qr_attendance_recorded",
-            entity_type="event_registration",
-            entity_id=reg.id,
-            actor_user_id=user.id,
+        .order_by(AttendanceSession.created_at.desc())
+        .first()
+    )
+    if sess is None:
+        sess = AttendanceSession(
             college_id=club.college_id,
-            metadata={"club_id": str(club.id), "event_id": str(ev.id), "od_marked": od_marked},
+            event_id=ev.id,
+            name="Club Head Event QR Check-In",
+            created_by_user_id=user.id,
+            is_open=True,
         )
-        notify_coord_ids = [
-            uid
-            for (uid,) in db.query(ClubRole.user_id)
-            .filter(
-                ClubRole.club_id == club.id,
-                ClubRole.college_id == club.college_id,
-                ClubRole.role == "faculty_coordinator",
-                ClubRole.removed_at.is_(None),
-            )
-            .all()
-        ]
-        for coord_uid in notify_coord_ids:
-            notify_user(
-                db,
-                user_id=coord_uid,
-                college_id=club.college_id,
-                category="attendance",
-                title=f"Attendance & OD Updated: {ev.title}",
-                body=f"{student.name} checked in via Student Identity QR ({'OD Marked' if od_marked else 'Attended'}).",
-                data={"club_id": str(club.id), "event_id": str(ev.id), "registration_id": str(reg.id), "od_marked": od_marked},
-            )
+        db.add(sess)
+        db.flush()
+
+    db.add(
+        AttendanceRecord(
+            college_id=club.college_id,
+            session_id=sess.id,
+            registration_id=reg.id,
+            scanned_by_user_id=user.id,
+            method="qr",
+        )
+    )
+    if ev.od_eligible:
+        reg.od_marked = True
+
+    od_eligible = bool(ev.od_eligible)
+    od_marked = bool(reg.od_marked)
+    od_status = (
+        "OD Marked"
+        if od_marked
+        else ("OD Eligible (Pending)" if od_eligible else "Not OD Eligible")
+    )
 
     write_audit(
         db,
-        action="club.student_qr_verified",
-        entity_type="user",
-        entity_id=student.id,
+        action="event.event_qr_attendance_recorded",
+        entity_type="event_registration",
+        entity_id=reg.id,
         actor_user_id=user.id,
         college_id=club.college_id,
-        metadata={"club_id": str(club.id), "has_id_photo": has_id_photo, "event_id": matched_event_id},
+        metadata={"club_id": str(club.id), "event_id": str(ev.id), "od_marked": od_marked},
     )
-    _cid, _club_id, _stu_id, _scan_uid = club.college_id, club.id, student.id, user.id
-    db.commit()
-    if attendance_recorded:
-        emit_sync(
-            college_id=_cid,
-            domains=("events", "wallet", "clubs", "notifications"),
-            user_ids=tuple(dict.fromkeys([_stu_id, _scan_uid, *notify_coord_ids])),
-            club_id=_club_id,
-            event_id=body.event_id,
+    notify_coord_ids = [
+        uid
+        for (uid,) in db.query(ClubRole.user_id)
+        .filter(
+            ClubRole.club_id == club.id,
+            ClubRole.college_id == club.college_id,
+            ClubRole.role == "faculty_coordinator",
+            ClubRole.removed_at.is_(None),
         )
+        .all()
+    ]
+    for coord_uid in notify_coord_ids:
+        notify_user(
+            db,
+            user_id=coord_uid,
+            college_id=club.college_id,
+            category="attendance",
+            title=f"Attendance & OD Updated: {ev.title}",
+            body=f"{student.name} checked in via Event QR ({'OD Marked' if od_marked else 'Attended'}).",
+            data={"club_id": str(club.id), "event_id": str(ev.id), "registration_id": str(reg.id), "od_marked": od_marked},
+        )
+
+    write_audit(
+        db,
+        action="club.event_qr_verified",
+        entity_type="event_registration",
+        entity_id=reg.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"club_id": str(club.id), "has_id_photo": has_id_photo, "event_id": str(ev.id)},
+    )
+    _cid, _club_id, _stu_id, _scan_uid, _ev_id = club.college_id, club.id, student.id, user.id, ev.id
+    db.commit()
+    emit_sync(
+        college_id=_cid,
+        domains=("events", "wallet", "clubs", "notifications"),
+        user_ids=tuple(dict.fromkeys([_stu_id, _scan_uid, *notify_coord_ids])),
+        club_id=_club_id,
+        event_id=_ev_id,
+    )
 
     return {
         "verified": True,
@@ -2989,18 +3010,55 @@ def scan_student_identity_qr(
         "id_verification_status": idv.status if idv else "none",
         "has_id_photo": has_id_photo,
         "photo_endpoint": (
-            f"/clubs/{club.id}/identity/students/{student.id}/photo?token={quote(token, safe='')}"
+            f"/clubs/{club.id}/identity/students/{student.id}/photo?token={quote(token, safe='')}&event_id={ev.id}"
             if has_id_photo
             else None
         ),
-        "attendance_recorded": attendance_recorded,
-        "attendance_session_id": attendance_session_id,
-        "registration_id": registration_id,
-        "event_id": matched_event_id,
-        "event_title": matched_event_title,
+        "attendance_recorded": True,
+        "attendance_session_id": str(sess.id),
+        "registration_id": str(reg.id),
+        "registration_status": reg.status,
+        "event_id": str(ev.id),
+        "event_title": ev.title,
         "od_eligible": od_eligible,
         "od_marked": od_marked,
+        "od_status": od_status,
     }
+
+
+@router.post("/clubs/{club_id}/events/{event_id}/qr/scan")
+def scan_club_event_qr(
+    club_id: UUID,
+    event_id: UUID,
+    body: EventQrScanPayload,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Scan an event-specific student registration QR code (active Club Head of that club only)."""
+    return _scan_club_event_registration_qr(
+        club_id=club_id,
+        event_id=event_id,
+        qr_payload=body.qr_payload,
+        user=user,
+        db=db,
+    )
+
+
+@router.post("/clubs/{club_id}/identity/scan")
+def scan_student_identity_qr(
+    club_id: UUID,
+    body: StudentIdentityScanRequest,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Event-specific registration QR scan endpoint (active Club Head only; generic identity QRs are rejected)."""
+    return _scan_club_event_registration_qr(
+        club_id=club_id,
+        event_id=body.event_id,
+        qr_payload=body.qr_payload,
+        user=user,
+        db=db,
+    )
 
 
 @router.get("/clubs/{club_id}/identity/students/{student_id}/photo")
@@ -3009,14 +3067,16 @@ def get_scanned_student_id_photo(
     student_id: UUID,
     request: Request,
     token: str = Query(default="", max_length=512),
+    event_id: UUID | None = Query(default=None),
     x_identity_qr_token: str = Header(default="", max_length=512),
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    """Stream the decrypted student ID photograph for an active Club Head after QR token verification."""
+    """Stream the decrypted student ID photograph for an active Club Head after event registration QR verification."""
     from fastapi.responses import Response
 
     from app.models.stage1 import EncryptedFile
+    from app.models.stage3 import Event, EventRegistration, QrTicket
     from app.services.file_storage import (
         EncryptedFileCorruptionError,
         EncryptedFileNotFoundError,
@@ -3024,16 +3084,60 @@ def get_scanned_student_id_photo(
         encrypted_file_http_error,
         read_encrypted_file_with_audit,
     )
-    from app.services.qr_signing import verify_student_identity_qr
+    from app.services.qr_signing import verify_ticket_payload
 
     club = _require_active_club_head(db, club_id, user)
     raw_token = (x_identity_qr_token or token).strip()
-    verified = verify_student_identity_qr(raw_token)
+    verified = verify_ticket_payload(raw_token)
     if verified is None:
-        raise HTTPException(status_code=400, detail="Invalid, tampered, or expired student identity QR token.")
-    qr_student_id, qr_college_id, _issued_ts = verified
-    if qr_college_id != club.college_id or qr_student_id != student_id:
-        raise HTTPException(status_code=403, detail="QR token does not match this student or college.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, tampered, or unsupported event registration QR token.",
+        )
+    reg_id, payload_event_id, qr_student_id = verified
+    if qr_student_id != student_id:
+        raise HTTPException(status_code=403, detail="QR token does not match this student.")
+    if event_id is not None and payload_event_id != event_id:
+        raise HTTPException(status_code=403, detail="QR token does not match this event.")
+
+    ev = (
+        db.query(Event)
+        .filter(
+            Event.id == payload_event_id,
+            Event.college_id == club.college_id,
+            Event.club_id == club.id,
+        )
+        .first()
+    )
+    if ev is None:
+        raise HTTPException(status_code=403, detail="Event does not belong to this club or college.")
+
+    ticket = (
+        db.query(QrTicket)
+        .filter(
+            QrTicket.registration_id == reg_id,
+            QrTicket.event_id == ev.id,
+            QrTicket.college_id == club.college_id,
+            QrTicket.is_revoked.is_(False),
+        )
+        .first()
+    )
+    if ticket is None:
+        raise HTTPException(status_code=403, detail="Event registration QR ticket is revoked or inactive.")
+
+    reg = (
+        db.query(EventRegistration)
+        .filter(
+            EventRegistration.id == reg_id,
+            EventRegistration.event_id == ev.id,
+            EventRegistration.college_id == club.college_id,
+            EventRegistration.user_id == student_id,
+            EventRegistration.status == "confirmed",
+        )
+        .first()
+    )
+    if reg is None:
+        raise HTTPException(status_code=403, detail="Confirmed event registration required for photo access.")
 
     idv = (
         db.query(IDVerification)

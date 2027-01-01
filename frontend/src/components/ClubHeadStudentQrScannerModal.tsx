@@ -23,6 +23,7 @@ interface Props {
   clubId: string | null;
   clubName?: string;
   defaultEventId?: string | null;
+  lockEvent?: boolean;
   onClose: () => void;
   onAttendanceRecorded?: () => void;
 }
@@ -41,9 +42,12 @@ interface ScanResultState {
   hasIdPhoto?: boolean;
   photoEndpoint?: string | null;
   attendanceRecorded?: boolean;
+  registrationId?: string | null;
+  registrationStatus?: string | null;
   eventTitle?: string | null;
   odEligible?: boolean;
   odMarked?: boolean;
+  odStatus?: string | null;
 }
 
 export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
@@ -51,6 +55,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
   clubId,
   clubName,
   defaultEventId = null,
+  lockEvent = false,
   onClose,
   onAttendanceRecorded,
 }) => {
@@ -99,6 +104,13 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
   const handleScanToken = async (rawToken: string) => {
     const token = rawToken.trim();
     if (!clubId || !token || busy) return;
+    if (!selectedEventId) {
+      setResult({
+        ok: false,
+        message: 'Select the specific event before scanning a registration QR code.',
+      });
+      return;
+    }
     const prev = lastScannedRef.current;
     if (prev && prev.token === token && Date.now() - prev.ts < 2500) {
       return;
@@ -107,7 +119,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
     setBusy(true);
     setResult(null);
     try {
-      const res = await clubsApi.scanStudentIdentityQr(clubId, token, selectedEventId);
+      const res = await clubsApi.scanEventRegistrationQr(clubId, selectedEventId, token);
       setResult({
         ok: true,
         studentId: res.student_id,
@@ -121,9 +133,12 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
         hasIdPhoto: res.has_id_photo,
         photoEndpoint: res.photo_endpoint,
         attendanceRecorded: res.attendance_recorded,
+        registrationId: res.registration_id,
+        registrationStatus: res.registration_status,
         eventTitle: res.event_title,
         odEligible: res.od_eligible,
         odMarked: res.od_marked,
+        odStatus: res.od_status,
       });
       setManualToken('');
       if (res.attendance_recorded) {
@@ -132,7 +147,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
     } catch (e: any) {
       setResult({
         ok: false,
-        message: e?.message || 'Student identity QR verification failed.',
+        message: e?.message || 'Event registration QR verification failed.',
       });
     } finally {
       setBusy(false);
@@ -153,10 +168,10 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
             <View style={styles.header}>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 11, fontWeight: '900', color: '#0284C7', letterSpacing: 1 }}>
-                  CLUB HEAD IDENTITY &amp; OD SCANNER
+                  CLUB HEAD EVENT QR &amp; OD SCANNER
                 </Text>
                 <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text }}>
-                  {clubName || 'Scan Student ID QR'}
+                  {clubName || 'Scan Event Registration QR'}
                 </Text>
               </View>
               <TouchableOpacity
@@ -168,24 +183,28 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
               </TouchableOpacity>
             </View>
 
-            {/* Activity Selector for Attendance & OD Marking */}
+            {/* Event Selector for Event-Specific Registration QR & OD Marking */}
             <View style={[styles.manualBox, { backgroundColor: theme.bg, borderColor: theme.border }]}>
               <Text style={{ fontSize: 11.5, fontWeight: '900', color: theme.textMuted }}>
-                ACTIVITY CONTEXT (RECORDS ATTENDANCE &amp; OD)
+                EVENT CONTEXT (REQUIRED FOR QR VALIDATION &amp; OD)
               </Text>
               {eventsLoading ? (
                 <ActivityIndicator color={theme.primary} size="small" />
               ) : clubEvents.length === 0 ? (
                 <Text style={{ fontSize: 12, color: theme.textMuted }}>
-                  No active club activities found — scanning will verify student identity only.
+                  No active club events found. Create and publish an event before scanning registration QR codes.
                 </Text>
               ) : (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {clubEvents.map((ev) => {
+                  {(lockEvent && defaultEventId
+                    ? clubEvents.filter((ev) => ev.id === defaultEventId)
+                    : clubEvents
+                  ).map((ev) => {
                     const active = selectedEventId === ev.id;
                     return (
                       <TouchableOpacity
                         key={ev.id}
+                        disabled={lockEvent}
                         onPress={() => setSelectedEventId(ev.id)}
                         style={[
                           styles.eventChip,
@@ -201,20 +220,6 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                       </TouchableOpacity>
                     );
                   })}
-                  <TouchableOpacity
-                    onPress={() => setSelectedEventId(null)}
-                    style={[
-                      styles.eventChip,
-                      {
-                        backgroundColor: selectedEventId === null ? '#64748B' : theme.bgElevated,
-                        borderColor: selectedEventId === null ? '#64748B' : theme.border,
-                      },
-                    ]}
-                  >
-                    <Text style={{ color: selectedEventId === null ? '#FFF' : theme.textMuted, fontWeight: '800', fontSize: 12 }}>
-                      Identity Only
-                    </Text>
-                  </TouchableOpacity>
                 </ScrollView>
               )}
             </View>
@@ -262,7 +267,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                 <TextInput
                   value={manualToken}
                   onChangeText={setManualToken}
-                  placeholder="Paste clid1.<user_id>... student identity QR"
+                  placeholder="Paste event QR (cl1.<reg_id>.<event_id>...)"
                   placeholderTextColor={theme.textMuted}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -272,13 +277,13 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                   ]}
                 />
                 <TouchableOpacity
-                  disabled={busy || !manualToken.trim()}
+                  disabled={busy || !manualToken.trim() || !selectedEventId}
                   onPress={() => void handleScanToken(manualToken)}
                   style={[
                     styles.primaryBtn,
                     {
                       backgroundColor: theme.primary,
-                      opacity: busy || !manualToken.trim() ? 0.5 : 1,
+                      opacity: busy || !manualToken.trim() || !selectedEventId ? 0.5 : 1,
                     },
                   ]}
                 >
@@ -286,7 +291,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                     <ActivityIndicator color="#FFF" size="small" />
                   ) : (
                     <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 13 }}>
-                      {selectedEventId ? 'Verify ID & Record Attendance' : 'Verify & Load Student ID Photo'}
+                      Verify Event QR &amp; Record Attendance
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -318,34 +323,34 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                     }}
                   >
                     {result.ok
-                      ? result.attendanceRecorded
-                        ? 'Identity Verified & Attendance Recorded'
-                        : 'Verified CampusLine Student Identity'
+                      ? 'Event QR Verified & Attendance Recorded'
                       : result.message}
                   </Text>
                 </View>
 
                 {result.ok && (
                   <View style={{ marginTop: 12, gap: 10 }}>
-                    {result.attendanceRecorded && (
-                      <View
-                        style={{
-                          padding: 10,
-                          borderRadius: 12,
-                          backgroundColor: '#05966920',
-                          borderWidth: 1,
-                          borderColor: '#059669',
-                          gap: 2,
-                        }}
-                      >
-                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#059669' }}>
-                          Activity: {result.eventTitle}
-                        </Text>
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
-                          Attendance: ATTENDED · OD Status: {result.odMarked ? 'OD MARKED ✓' : result.odEligible ? 'PENDING' : 'NOT OD ELIGIBLE'}
-                        </Text>
-                      </View>
-                    )}
+                    <View
+                      style={{
+                        padding: 10,
+                        borderRadius: 12,
+                        backgroundColor: '#05966920',
+                        borderWidth: 1,
+                        borderColor: '#059669',
+                        gap: 4,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#059669' }}>
+                        Event: {result.eventTitle || 'Confirmed Event'}
+                      </Text>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
+                        Registration Status: {(result.registrationStatus || 'confirmed').toUpperCase()} · Attendance: RECORDED
+                      </Text>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
+                        OD Eligibility: {result.odEligible ? 'Eligible' : 'Not Eligible'} · OD Status:{' '}
+                        {result.odStatus || (result.odMarked ? 'OD Marked' : result.odEligible ? 'OD Eligible (Pending)' : 'Not OD Eligible')}
+                      </Text>
+                    </View>
 
                     {result.hasIdPhoto && result.photoEndpoint ? (
                       <View style={[styles.photoWrap, { borderColor: theme.border, backgroundColor: theme.bg }]}>
