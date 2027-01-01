@@ -245,7 +245,11 @@ def _deliver_verification_email(
             action_url=verify_url,
         )
     except (OSError, smtplib.SMTPException, RuntimeError) as exc:
-        logger.warning("Verification email delivery failed (%s)", type(exc).__name__)
+        logger.warning(
+            "Verification email delivery failed (backend=%s, error=%s)",
+            get_settings().email_backend,
+            type(exc).__name__,
+        )
         # Invalidate the unemailed verification row so retries stay clean.
         try:
             set_rls_context(db, is_system=True)

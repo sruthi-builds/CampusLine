@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,6 +19,7 @@ import { LondonEye3DView } from '../components/art/LondonEye3DView';
 import type { LondonEyeSharedState } from '../graphics3d/scenes/LondonEyeScene';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
+import { parseAuthActionUrl } from '../utils/authDeepLink';
 
 const STREAMS = [
   'CSE', 'AI & DS', 'IoT', 'Cyber Security', 'IT', 'ECE', 'EEE',
@@ -76,6 +79,46 @@ export const AuthScreen: React.FC = () => {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [serverDraft, setServerDraft] = useState(apiBaseUrl);
   const [healthResult, setHealthResult] = useState<string | null>(null);
+
+  const applyIncomingAuthLink = useCallback((rawUrl: string | null | undefined) => {
+    const parsed = parseAuthActionUrl(rawUrl);
+    if (!parsed) return;
+    setError(null);
+    if (parsed.mode === 'verify') {
+      setVerifyToken(parsed.token);
+      setMode('verify');
+      setInfo('Confirm your email verification token below.');
+    } else if (parsed.mode === 'reset') {
+      setResetToken(parsed.token);
+      setMode('reset');
+      setInfo('Enter a new password to complete your password reset.');
+    } else if (parsed.mode === 'activate') {
+      setActivateToken(parsed.token);
+      setMode('activate');
+      setInfo('Choose a password to activate your account.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const parsed = parseAuthActionUrl(window.location.href);
+      if (parsed) {
+        applyIncomingAuthLink(window.location.href);
+        try {
+          window.history.replaceState({}, document.title, '/');
+        } catch {
+          // Ignore restricted history environments
+        }
+      }
+      return;
+    }
+
+    Linking.getInitialURL()
+      .then((initialUrl) => applyIncomingAuthLink(initialUrl))
+      .catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => applyIncomingAuthLink(url));
+    return () => sub.remove();
+  }, [applyIncomingAuthLink]);
 
   useEffect(() => {
     authApi
