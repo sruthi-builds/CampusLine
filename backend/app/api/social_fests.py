@@ -34,10 +34,12 @@ from app.models.stage4 import (
     FestPass,
     FestPassPurchase,
     FestSubEvent,
+    PersonalCalendarEntry,
     TeammatePost,
     TeammateRequest,
 )
 from app.services.audit import write_audit
+from app.services.content_moderation import moderate_str, moderate_str_list
 from app.services.razorpay_service import (
     RazorpayProviderError,
     create_razorpay_order,
@@ -313,13 +315,13 @@ def update_my_profile(body: ProfileUpdateRequest, user: User = Depends(require_c
     if ext is None:
         ext = ExtendedProfile(user_id=user.id, college_id=user.college_id)
         db.add(ext)
-    ext.headline = body.headline.strip()
-    ext.bio = body.bio.strip()
-    ext.skills_json = [s.strip() for s in body.skills if s.strip()]
-    ext.certifications_json = [s.strip() for s in body.certifications if s.strip()]
-    ext.experience_json = [s.strip() for s in body.experience if s.strip()]
+    ext.headline = moderate_str(body.headline.strip())
+    ext.bio = moderate_str(body.bio.strip())
+    ext.skills_json = moderate_str_list([s.strip() for s in body.skills if s.strip()])
+    ext.certifications_json = moderate_str_list([s.strip() for s in body.certifications if s.strip()])
+    ext.experience_json = moderate_str_list([s.strip() for s in body.experience if s.strip()])
     if user.role != "college_admin":
-        ext.internships_json = [s.strip() for s in body.internships if s.strip()]
+        ext.internships_json = moderate_str_list([s.strip() for s in body.internships if s.strip()])
     db.commit()
     return {"updated": True}
 
@@ -393,9 +395,9 @@ def create_admin_calendar_entry(
     entry = AdminCalendarEntry(
         college_id=user.college_id,
         owner_user_id=user.id,
-        title=body.title.strip(),
-        description=body.description.strip(),
-        location=body.location.strip() if body.location and body.location.strip() else None,
+        title=moderate_str(body.title.strip()),
+        description=moderate_str(body.description.strip()),
+        location=moderate_str(body.location.strip()) if body.location and body.location.strip() else None,
         category=body.category.strip().lower() or "general",
         start_at=body.start_at,
         end_at=body.end_at,
@@ -435,11 +437,11 @@ def update_admin_calendar_entry(
     if entry is None:
         raise HTTPException(status_code=404, detail="Calendar entry not found.")
     if body.title is not None:
-        entry.title = body.title.strip()
+        entry.title = moderate_str(body.title.strip())
     if body.description is not None:
-        entry.description = body.description.strip()
+        entry.description = moderate_str(body.description.strip())
     if body.location is not None:
-        entry.location = body.location.strip() or None
+        entry.location = moderate_str(body.location.strip()) or None
     if body.category is not None:
         entry.category = body.category.strip().lower() or "general"
     if body.start_at is not None:
@@ -487,6 +489,157 @@ def delete_admin_calendar_entry(
         actor_user_id=user.id,
         college_id=user.college_id,
     )
+    db.commit()
+    return {"deleted": True, "id": str(entry_id)}
+
+
+# --- Personal Calendar Entries (strictly owner-only for any authenticated college member) ---
+class PersonalCalendarEntryCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    location: str | None = Field(default=None, max_length=200)
+    category: str = Field(default="personal", min_length=1, max_length=48)
+    start_at: datetime
+    end_at: datetime
+
+
+class PersonalCalendarEntryUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    location: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, min_length=1, max_length=48)
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+
+
+def _serialize_personal_cal(entry: PersonalCalendarEntry) -> dict:
+    return {
+        "id": str(entry.id),
+        "title": entry.title,
+        "description": entry.description,
+        "location": entry.location or "",
+        "venue": entry.location or "",
+        "category": entry.category,
+        "start_at": entry.start_at.isoformat(),
+        "end_at": entry.end_at.isoformat(),
+        "item_type": "personal_entry",
+        "club_name": entry.category.title(),
+        "od_eligible": False,
+        "reg_close_at": None,
+        "created_at": entry.created_at.isoformat(),
+        "updated_at": entry.updated_at.isoformat(),
+    }
+
+
+@router.get("/calendar/personal")
+def list_personal_calendar_entries(
+    start_at: datetime | None = Query(default=None),
+    end_at: datetime | None = Query(default=None),
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """List personal calendar entries owned exclusively by the authenticated user."""
+    assert user.college_id is not None
+    q = db.query(PersonalCalendarEntry).filter(
+        PersonalCalendarEntry.college_id == user.college_id,
+        PersonalCalendarEntry.owner_user_id == user.id,
+    )
+    if start_at is not None:
+        q = q.filter(PersonalCalendarEntry.end_at >= _to_utc(start_at))
+    if end_at is not None:
+        q = q.filter(PersonalCalendarEntry.start_at <= _to_utc(end_at))
+    rows = q.order_by(PersonalCalendarEntry.start_at.asc()).all()
+    return [_serialize_personal_cal(r) for r in rows]
+
+
+@router.post("/calendar/personal", status_code=status.HTTP_201_CREATED)
+def create_personal_calendar_entry(
+    body: PersonalCalendarEntryCreate,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Create a personal calendar entry owned by the authenticated user (never visible to others)."""
+    assert user.college_id is not None
+    s_utc = _to_utc(body.start_at)
+    e_utc = _to_utc(body.end_at)
+    if e_utc < s_utc:
+        raise HTTPException(status_code=422, detail="End time must be on or after start time.")
+    entry = PersonalCalendarEntry(
+        college_id=user.college_id,
+        owner_user_id=user.id,
+        title=moderate_str(body.title.strip()),
+        description=moderate_str(body.description.strip()),
+        location=moderate_str(body.location.strip()) if body.location and body.location.strip() else None,
+        category=body.category.strip().lower() or "personal",
+        start_at=s_utc,
+        end_at=e_utc,
+    )
+    db.add(entry)
+    db.flush()
+    out = _serialize_personal_cal(entry)
+    db.commit()
+    return out
+
+
+@router.patch("/calendar/personal/{entry_id}")
+def update_personal_calendar_entry(
+    entry_id: UUID,
+    body: PersonalCalendarEntryUpdate,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Edit the caller's own personal calendar entry only."""
+    assert user.college_id is not None
+    entry = (
+        db.query(PersonalCalendarEntry)
+        .filter(
+            PersonalCalendarEntry.id == entry_id,
+            PersonalCalendarEntry.college_id == user.college_id,
+            PersonalCalendarEntry.owner_user_id == user.id,
+        )
+        .first()
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Personal calendar entry not found.")
+    if body.title is not None:
+        entry.title = moderate_str(body.title.strip())
+    if body.description is not None:
+        entry.description = moderate_str(body.description.strip())
+    if body.location is not None:
+        entry.location = moderate_str(body.location.strip()) or None
+    if body.category is not None:
+        entry.category = body.category.strip().lower() or "personal"
+    if body.start_at is not None:
+        entry.start_at = _to_utc(body.start_at)
+    if body.end_at is not None:
+        entry.end_at = _to_utc(body.end_at)
+    if _to_utc(entry.end_at) < _to_utc(entry.start_at):
+        raise HTTPException(status_code=422, detail="End time must be on or after start time.")
+    out = _serialize_personal_cal(entry)
+    db.commit()
+    return out
+
+
+@router.delete("/calendar/personal/{entry_id}")
+def delete_personal_calendar_entry(
+    entry_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Delete the caller's own personal calendar entry only."""
+    assert user.college_id is not None
+    entry = (
+        db.query(PersonalCalendarEntry)
+        .filter(
+            PersonalCalendarEntry.id == entry_id,
+            PersonalCalendarEntry.college_id == user.college_id,
+            PersonalCalendarEntry.owner_user_id == user.id,
+        )
+        .first()
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Personal calendar entry not found.")
+    db.delete(entry)
     db.commit()
     return {"deleted": True, "id": str(entry_id)}
 
@@ -592,6 +745,18 @@ def get_calendar_events(
         }
         for ev, cname in rows
     ]
+    if scope == "personal":
+        personal_rows = (
+            db.query(PersonalCalendarEntry)
+            .filter(
+                PersonalCalendarEntry.college_id == user.college_id,
+                PersonalCalendarEntry.owner_user_id == user.id,
+            )
+            .order_by(PersonalCalendarEntry.start_at.asc())
+            .all()
+        )
+        items.extend(_serialize_personal_cal(p) for p in personal_rows)
+        items.sort(key=lambda x: x["start_at"])
     if scope == "college":
         fests = (
             db.query(Fest)
@@ -649,8 +814,8 @@ def create_teammate_post(body: TeammatePostCreateRequest, user: User = Depends(r
         college_id=user.college_id,
         user_id=user.id,
         event_id=body.event_id,
-        title=body.title.strip(),
-        looking_for=body.looking_for.strip(),
+        title=moderate_str(body.title.strip()),
+        looking_for=moderate_str(body.looking_for.strip()),
         skills_json=[s.strip() for s in body.skills if s.strip()],
         max_team_size=body.max_team_size,
     )
@@ -719,7 +884,7 @@ def send_teammate_request(post_id: UUID, body: TeammateRequestCreate, user: User
         raise HTTPException(status_code=404, detail="Teammate post not found")
     if post.user_id == user.id:
         raise HTTPException(status_code=409, detail="Cannot request your own post.")
-    req = TeammateRequest(college_id=user.college_id, post_id=post.id, requester_user_id=user.id, note=body.note.strip())
+    req = TeammateRequest(college_id=user.college_id, post_id=post.id, requester_user_id=user.id, note=moderate_str(body.note.strip()))
     try:
         with db.begin_nested():
             db.add(req)
@@ -758,10 +923,17 @@ def close_teammate_post(post_id: UUID, user: User = Depends(require_student), db
 
 # --- Fests & Passes (with Time-Clash Warnings) ---
 @router.get("/fests")
-def list_fests(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+def list_fests(
+    include_completed: bool = Query(default=False),
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(UTC)
     fq = db.query(Fest).filter(Fest.college_id == user.college_id)
     if user.role not in ("faculty", "college_admin"):
         fq = fq.filter(Fest.is_published.is_(True))
+    if not include_completed:
+        fq = fq.filter(Fest.end_at >= now)
     fests = fq.order_by(Fest.start_at.asc()).all()
     out = []
     for f in fests:
@@ -878,8 +1050,8 @@ def create_fest(body: FestCreateRequest, user: User = Depends(require_college_ad
     effective_price = body.pass_price_paise if body.is_paid else 0
     f = Fest(
         college_id=user.college_id,
-        name=body.name.strip(),
-        description=body.description,
+        name=moderate_str(body.name.strip()),
+        description=moderate_str(body.description),
         start_at=s_utc,
         end_at=e_utc,
         reg_close_at=rc_utc,
@@ -934,9 +1106,9 @@ def update_fest(
     if f is None:
         raise HTTPException(status_code=404, detail="Fest not found.")
     if body.name is not None:
-        f.name = body.name.strip()
+        f.name = moderate_str(body.name.strip())
     if body.description is not None:
-        f.description = body.description
+        f.description = moderate_str(body.description)
     if body.start_at is not None:
         f.start_at = _to_utc(body.start_at)
     if body.end_at is not None:
@@ -1179,6 +1351,8 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
     )
     if fest is None or not fest.is_published:
         raise HTTPException(status_code=404, detail="Fest is not available for registration.")
+    if datetime.now(UTC) > _to_utc(fest.end_at):
+        raise HTTPException(status_code=409, detail="This fest has already ended.")
     if fest.reg_close_at is not None and datetime.now(UTC) > _to_utc(fest.reg_close_at):
         raise HTTPException(status_code=409, detail="Fest registration deadline has passed.")
     p = db.query(FestPass).filter(FestPass.id == pass_id, FestPass.college_id == user.college_id).with_for_update().first()

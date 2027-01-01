@@ -15,7 +15,7 @@ Security & concurrency guarantees:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -69,6 +69,7 @@ from app.services.club_authz import (
     require_club_read_private,
     validate_delegated_permissions,
 )
+from app.services.content_moderation import moderate_str, moderate_text
 from app.services.sync_hub import emit_sync
 
 router = APIRouter(prefix="/manage/clubs", tags=["manage-clubs"])
@@ -160,6 +161,7 @@ def _serialize_club_detail(db: Session, club: Club, user: User) -> ClubDetailOut
         logo_file_id=club.logo_file_id,
         payments_disabled=club.payments_disabled,
         is_active=club.is_active,
+        approval_status=club.approval_status,  # type: ignore[arg-type]
         joining_mode=club.joining_mode,  # type: ignore[arg-type]
         application_form_json=club.application_form_json or [],
         follower_count=follower_count,
@@ -265,6 +267,11 @@ def create_club(
 
     coord_ids = list(dict.fromkeys(body.faculty_coordinator_ids or []))
     advisor_ids = list(dict.fromkeys(body.faculty_advisor_ids or []))
+    if not coord_ids:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="At least one proposed Faculty Coordinator must be selected when creating a club.",
+        )
     if user.id in coord_ids or user.id in advisor_ids:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -320,14 +327,16 @@ def create_club(
 
     club = Club(
         college_id=college_id,
-        name=body.name.strip(),
+        name=moderate_str(body.name.strip()),
         slug=slug,
-        short_tagline=body.short_tagline.strip() if body.short_tagline else None,
-        description=body.description,
+        short_tagline=moderate_text(body.short_tagline.strip()) if body.short_tagline else None,
+        description=moderate_str(body.description),
         category=body.category.strip(),
         ticket_color=body.ticket_color,
         joining_mode="application",
         application_form_json=body.application_form_json,
+        is_active=False,
+        approval_status="pending_approval",
         created_by_user_id=user.id,
     )
     try:
@@ -349,7 +358,8 @@ def create_club(
                 )
                 db.flush()
 
-            note_clean = body.coordinator_note.strip() if body.coordinator_note else None
+            note_clean = moderate_text(body.coordinator_note.strip()) if body.coordinator_note else None
+            invite_expires_at = datetime.now(UTC) + timedelta(days=7)
             for tid in coord_ids:
                 inv = ClubRoleInvitation(
                     college_id=college_id,
@@ -360,6 +370,7 @@ def create_club(
                     note=note_clean,
                     permissions_json={},
                     status="pending",
+                    expires_at=invite_expires_at,
                 )
                 db.add(inv)
                 db.flush()
@@ -392,6 +403,7 @@ def create_club(
                     note=note_clean,
                     permissions_json={},
                     status="pending",
+                    expires_at=invite_expires_at,
                 )
                 db.add(inv)
                 db.flush()
@@ -455,8 +467,16 @@ def update_club(
         for field in ("name", "short_tagline", "description", "category", "ticket_color", "joining_mode", "is_active"):
             val = getattr(body, field)
             if val is not None:
-                setattr(club, field, val.strip() if isinstance(val, str) and field in ("name", "short_tagline", "category") else val)
-                changes[field] = val
+                if field == "is_active" and val is True and club.approval_status != "approved":
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Cannot activate a club before its required faculty approvals are completed.",
+                    )
+                cleaned = val.strip() if isinstance(val, str) and field in ("name", "short_tagline", "category") else val
+                if isinstance(cleaned, str) and field in ("name", "short_tagline", "description"):
+                    cleaned = moderate_str(cleaned)
+                setattr(club, field, cleaned)
+                changes[field] = cleaned
         if body.application_form_json is not None:
             club.application_form_json = body.application_form_json
             changes["application_form_json_count"] = len(body.application_form_json)
@@ -935,6 +955,7 @@ async def remove_club_role(
             remaining_roles & {"faculty_coordinator", "faculty_advisor"}
         ):
             revoke_types.append("faculty_coordinators")
+            revoke_types.append("faculty_advisors")
         if role_row.role == "club_head" and "club_head" not in remaining_roles:
             revoke_types.append("student_coordinators")
             revoke_types.append("faculty_coordinators")

@@ -85,15 +85,29 @@ def test_admin_workspace_clubs_forums_calendar_wallet_and_privacy():
     c1 = client.post(
         "/api/v1/manage/clubs",
         headers=adm_h,
-        json={"name": "AI & Systems Club", "category": "Technical", "description": "Builders"},
+        json={
+            "name": "AI & Systems Club",
+            "category": "Technical",
+            "description": "Builders",
+            "faculty_coordinator_ids": [str(ids["coord_id"])],
+        },
     )
     assert c1.status_code == 201, c1.text
     club_id = c1.json()["id"]
     assert c1.json()["slug"] == "ai-systems-club"
     assert c1.json()["joining_mode"] == "application"
+    assert c1.json()["approval_status"] == "pending_approval"
 
     # Second club with identical name gets unique auto-generated slug
-    c2 = client.post("/api/v1/manage/clubs", headers=adm_h, json={"name": "AI & Systems Club", "category": "Technical"})
+    c2 = client.post(
+        "/api/v1/manage/clubs",
+        headers=adm_h,
+        json={
+            "name": "AI & Systems Club",
+            "category": "Technical",
+            "faculty_coordinator_ids": [str(ids["coord_id"])],
+        },
+    )
     assert c2.status_code == 201, c2.text
     assert c2.json()["slug"] == "ai-systems-club-2"
 
@@ -148,15 +162,11 @@ def test_admin_workspace_clubs_forums_calendar_wallet_and_privacy():
     assert client.post(f"/api/v1/clubs/invitations/{adv_inv.json()['id']}/respond", headers=adv_h, json={"decision": "accepted"}).status_code == 200
     assert client.get("/api/v1/forums/college-faculty", headers=adv_h).status_code == 403
 
-    # Appoint faculty_coordinator -> invitation pending grants NO access; after accept, gains access!
-    coord_inv = client.post(
-        f"/api/v1/manage/clubs/{club_id}/invitations",
-        headers=adm_h,
-        json={"to_user_id": str(ids["coord_id"]), "role": "faculty_coordinator"},
-    )
-    assert coord_inv.status_code == 201, coord_inv.text
+    # Pending faculty_coordinator invitation created at club creation grants NO access; after accept, gains access!
+    coord_invs = client.get("/api/v1/clubs/my/invitations", headers=coord_h).json()
+    coord_inv = next(inv for inv in coord_invs if inv["club_id"] == club_id and inv["role"] == "faculty_coordinator")
     assert client.get("/api/v1/forums/college-faculty", headers=coord_h).status_code == 403
-    assert client.post(f"/api/v1/clubs/invitations/{coord_inv.json()['id']}/respond", headers=coord_h, json={"decision": "accepted"}).status_code == 200
+    assert client.post(f"/api/v1/clubs/invitations/{coord_inv['id']}/respond", headers=coord_h, json={"decision": "accepted"}).status_code == 200
     assert client.get("/api/v1/forums/college-faculty", headers=coord_h).status_code == 200
     # Creating a second Open Club Forum returns 409 Conflict (when attempted by active faculty coordinator)
     dup_open = client.post(

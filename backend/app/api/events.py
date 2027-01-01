@@ -67,6 +67,7 @@ from app.services.club_authz import (
     require_club_capability,
     require_club_read_private,
 )
+from app.services.content_moderation import moderate_str
 from app.services.file_storage import (
     EncryptedFileCorruptionError,
     EncryptedFileNotFoundError,
@@ -344,6 +345,7 @@ def list_events(
     bookmarked_only: bool = Query(default=False),
     registered_only: bool = Query(default=False),
     include_drafts: bool = Query(default=False),
+    include_completed: bool = Query(default=False),
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
@@ -393,11 +395,15 @@ def list_events(
         )
     if time_filter == "today":
         end_today = now + timedelta(days=1)
-        query = query.filter(Event.start_at >= now - timedelta(hours=6), Event.start_at <= end_today)
+        query = query.filter(Event.is_cancelled.is_(False), Event.end_at >= now, Event.start_at <= end_today)
     elif time_filter == "this_week":
-        query = query.filter(Event.start_at >= now - timedelta(hours=6), Event.start_at <= now + timedelta(days=7))
+        query = query.filter(Event.is_cancelled.is_(False), Event.end_at >= now, Event.start_at <= now + timedelta(days=7))
     elif time_filter == "later":
-        query = query.filter(Event.start_at > now + timedelta(days=7))
+        query = query.filter(Event.is_cancelled.is_(False), Event.start_at > now + timedelta(days=7))
+    elif not include_completed and not registered_only:
+        # Active discovery excludes completed (end_at < now) and cancelled events while keeping
+        # ongoing multi-day events (start_at <= now <= end_at) and upcoming events visible.
+        query = query.filter(Event.is_cancelled.is_(False), Event.end_at >= now)
     if bookmarked_only:
         sub = db.query(EventBookmark.event_id).filter(
             EventBookmark.college_id == user.college_id, EventBookmark.user_id == user.id
@@ -1002,9 +1008,13 @@ def create_event(
     """Create an event or nested sub-event/activity (MANAGE_EVENTS, or CREATE_ACTIVITY for sub-events/activities)."""
     if body.end_at <= body.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    end_utc = body.end_at.replace(tzinfo=UTC) if body.end_at.tzinfo is None else body.end_at.astimezone(UTC)
+    if body.reg_open_at is not None:
+        ro_utc = body.reg_open_at.replace(tzinfo=UTC) if body.reg_open_at.tzinfo is None else body.reg_open_at.astimezone(UTC)
+        if ro_utc > end_utc:
+            raise HTTPException(status_code=422, detail="reg_open_at must be on or before end_at.")
     if body.reg_close_at is not None:
         rc_utc = body.reg_close_at.replace(tzinfo=UTC) if body.reg_close_at.tzinfo is None else body.reg_close_at.astimezone(UTC)
-        end_utc = body.end_at.replace(tzinfo=UTC) if body.end_at.tzinfo is None else body.end_at.astimezone(UTC)
         if rc_utc > end_utc:
             raise HTTPException(status_code=422, detail="reg_close_at must be on or before end_at.")
         if body.reg_open_at is not None:
@@ -1091,12 +1101,12 @@ def create_event(
         college_id=club.college_id,
         club_id=club.id,
         parent_event_id=body.parent_event_id,
-        title=body.title.strip(),
-        description=body.description,
+        title=moderate_str(body.title.strip()),
+        description=moderate_str(body.description),
         category=body.category.strip(),
         venue=body.venue.strip(),
         delivery_mode=body.delivery_mode,
-        eligibility_text=body.eligibility_text.strip(),
+        eligibility_text=moderate_str(body.eligibility_text.strip()),
         conflict_override_reason=body.conflict_override_reason.strip() if body.conflict_override_reason else None,
         start_at=body.start_at,
         end_at=body.end_at,
@@ -1214,7 +1224,10 @@ def update_event(
     ):
         val = getattr(body, field)
         if val is not None:
-            setattr(ev, field, val.strip() if isinstance(val, str) and field in ("title", "category", "venue", "external_reg_url", "eligibility_text", "conflict_override_reason") else val)
+            cleaned = val.strip() if isinstance(val, str) and field in ("title", "category", "venue", "external_reg_url", "eligibility_text", "conflict_override_reason") else val
+            if isinstance(cleaned, str) and field in ("title", "description", "eligibility_text"):
+                cleaned = moderate_str(cleaned)
+            setattr(ev, field, cleaned)
     if body.conflict_override_reason:
         write_audit(
             db,
@@ -1262,9 +1275,13 @@ def update_event(
             )
     if ev.end_at <= ev.start_at:
         raise HTTPException(status_code=422, detail="end_at must be after start_at.")
+    end_utc = ev.end_at.replace(tzinfo=UTC) if ev.end_at.tzinfo is None else ev.end_at.astimezone(UTC)
+    if ev.reg_open_at is not None:
+        ro_utc = ev.reg_open_at.replace(tzinfo=UTC) if ev.reg_open_at.tzinfo is None else ev.reg_open_at.astimezone(UTC)
+        if ro_utc > end_utc:
+            raise HTTPException(status_code=422, detail="reg_open_at must be on or before end_at.")
     if ev.reg_close_at is not None:
         rc_utc = ev.reg_close_at.replace(tzinfo=UTC) if ev.reg_close_at.tzinfo is None else ev.reg_close_at.astimezone(UTC)
-        end_utc = ev.end_at.replace(tzinfo=UTC) if ev.end_at.tzinfo is None else ev.end_at.astimezone(UTC)
         if rc_utc > end_utc:
             raise HTTPException(status_code=422, detail="reg_close_at must be on or before end_at.")
         if ev.reg_open_at is not None:
@@ -1557,6 +1574,9 @@ def register_for_event(
             raise HTTPException(status_code=409, detail=f"Already registered (status: {existing.status}).")
 
         now = datetime.now(UTC)
+        ev_end_utc = ev.end_at.replace(tzinfo=UTC) if ev.end_at.tzinfo is None else ev.end_at.astimezone(UTC)
+        if now > ev_end_utc:
+            raise HTTPException(status_code=409, detail="This event has already ended.")
         if ev.reg_open_at is not None:
             ro = ev.reg_open_at.replace(tzinfo=UTC) if ev.reg_open_at.tzinfo is None else ev.reg_open_at
             if now < ro:
@@ -2043,9 +2063,10 @@ def list_event_registrations(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    """Registration sheet & manual attendee search (advisor read-only allowed)."""
+    """Registration sheet & manual attendee search (advisor read-only and college_admin allowed)."""
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
     query = (
         db.query(EventRegistration, User)
         .join(User, (User.id == EventRegistration.user_id) & (User.college_id == EventRegistration.college_id))
@@ -2128,7 +2149,8 @@ def create_sheet_snapshot(
 @router.get("/{event_id}/sheet/versions", response_model=list[SheetVersionOut])
 def list_sheet_versions(event_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
     vers = db.query(RegistrationSheetVersion).filter(
         RegistrationSheetVersion.event_id == ev.id, RegistrationSheetVersion.college_id == ev.college_id
     ).order_by(RegistrationSheetVersion.version_number.desc()).all()
@@ -2184,7 +2206,8 @@ def restore_sheet_version(
 @router.get("/{event_id}/registrations/export")
 def export_registrations_csv(event_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
     rows = (
         db.query(EventRegistration, User)
         .join(User, (User.id == EventRegistration.user_id) & (User.college_id == EventRegistration.college_id))
@@ -2210,7 +2233,8 @@ def export_registrations_xlsx(event_id: UUID, user: User = Depends(require_colle
     from app.services.xlsx_export import build_xlsx_bytes
 
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
     rows = (
         db.query(EventRegistration, User)
         .join(User, (User.id == EventRegistration.user_id) & (User.college_id == EventRegistration.college_id))
@@ -2236,7 +2260,8 @@ def export_registrations_xlsx(event_id: UUID, user: User = Depends(require_colle
 @router.get("/{event_id}/od/export")
 def export_od_csv(event_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     ev = _get_event_in_college(db, event_id, user)
-    require_club_read_private(db, ev.club_id, user)
+    if user.role != "college_admin":
+        require_club_read_private(db, ev.club_id, user)
     rows = (
         db.query(EventRegistration, User)
         .join(User, (User.id == EventRegistration.user_id) & (User.college_id == EventRegistration.college_id))

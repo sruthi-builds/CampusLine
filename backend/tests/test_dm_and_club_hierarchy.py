@@ -344,7 +344,11 @@ def test_club_creation_hierarchy_verticals_and_activities():
             == 403
         )
 
-        club_b = client.post("/api/v1/manage/clubs", headers=admin_h, json={"name": "Drama Club", "category": "Cultural"}).json()
+        club_b = client.post(
+            "/api/v1/manage/clubs",
+            headers=admin_h,
+            json={"name": "Drama Club", "category": "Cultural", "faculty_coordinator_ids": [str(fac3.id)]},
+        ).json()
         club_b_id = club_b["id"]
 
         # 2. Faculty accept appointments (Coordinator vs Advisor remain distinct)

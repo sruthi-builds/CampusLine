@@ -443,6 +443,7 @@ def list_clubs(
             logo_file_id=club.logo_file_id,
             payments_disabled=club.payments_disabled,
             is_active=club.is_active,
+            approval_status=club.approval_status,  # type: ignore[arg-type]
             joining_mode=club.joining_mode,  # type: ignore[arg-type]
             follower_count=follower_counts.get(club.id, 0),
             member_count=member_counts.get(club.id, 0),
@@ -575,6 +576,7 @@ def get_club_detail(
         logo_file_id=club.logo_file_id,
         payments_disabled=club.payments_disabled,
         is_active=club.is_active,
+        approval_status=club.approval_status,  # type: ignore[arg-type]
         joining_mode=club.joining_mode,  # type: ignore[arg-type]
         application_form_json=club.application_form_json or [],
         follower_count=follower_counts.get(club.id, 0),

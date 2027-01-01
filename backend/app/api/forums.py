@@ -30,7 +30,14 @@ from app.models.stage4 import (
     UserBlock,
 )
 from app.services.audit import notify_user, write_audit
-from app.services.club_authz import ClubCapability, get_active_roles, require_club_capability
+from app.services.club_authz import (
+    ClubCapability,
+    get_active_roles,
+    get_club_in_college,
+    is_college_admin_for_college,
+    require_club_capability,
+)
+from app.services.content_moderation import moderate_str
 from app.services.sync_hub import emit_sync
 
 router = APIRouter(tags=["forums-chat"])
@@ -222,7 +229,7 @@ def _is_club_admin(db: Session, forum: Forum, user: User) -> bool:
         roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
         return "club_head" in roles or _is_forum_moderator(db, forum, user.id)
     roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
-    if forum.forum_type == "faculty_coordinators":
+    if forum.forum_type in ("faculty_coordinators", "faculty_advisors"):
         return "faculty_coordinator" in roles and user.role in ("faculty", "college_admin")
     return bool(roles & {"faculty_coordinator", "club_head"})
 
@@ -238,6 +245,11 @@ def _can_access_forum_type(db: Session, forum: Forum, user: User) -> bool:
         if user.role == "faculty":
             return _has_any_active_faculty_coordinator_appointment(db, forum.college_id, user.id)
         return False
+    if forum.forum_type == "faculty_advisors":
+        if forum.club_id is None or user.role not in ("faculty", "college_admin"):
+            return False
+        roles = get_active_roles(db, forum.club_id, forum.college_id, user.id, user_role=user.role)
+        return bool(roles & {"faculty_coordinator", "faculty_advisor"})
     if forum.forum_type == "faculty_coordinators":
         if forum.club_id is None:
             return False
@@ -367,11 +379,25 @@ def list_my_faculty_coordination_forums(
                 .filter(ForumMember.college_id == user.college_id, ForumMember.forum_id == f.id)
                 .count()
             )
+        f_adv = (
+            db.query(Forum)
+            .filter(
+                Forum.college_id == user.college_id,
+                Forum.club_id == cid,
+                Forum.forum_type == "faculty_advisors",
+            )
+            .order_by(Forum.created_at.asc())
+            .first()
+            if user.role in ("faculty", "college_admin")
+            else None
+        )
         items.append(
             {
                 **info,
                 "forum_id": str(f.id) if f else None,
                 "forum_name": f.name if f else None,
+                "faculty_advisors_forum_id": str(f_adv.id) if f_adv else None,
+                "faculty_advisors_forum_name": f_adv.name if f_adv else None,
                 "member_count": mem_count,
                 "unread_count": unread,
             }
@@ -427,7 +453,9 @@ def list_forums(
 
 @router.post("/forums", status_code=status.HTTP_201_CREATED)
 def create_forum(body: ForumCreateRequest, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
-    club, _ = require_club_capability(db, body.club_id, user, ClubCapability.MANAGE_FORUMS)
+    club = get_club_in_college(db, body.club_id, user)
+    if not (is_college_admin_for_college(user, club.college_id) and body.visibility != "public"):
+        club, _ = require_club_capability(db, body.club_id, user, ClubCapability.MANAGE_FORUMS)
     from app.core.database import temporary_system_rls_context
 
     if body.visibility == "public":
@@ -450,8 +478,8 @@ def create_forum(body: ForumCreateRequest, user: User = Depends(require_college_
     f = Forum(
         college_id=club.college_id,
         club_id=club.id,
-        name=body.name.strip(),
-        description=body.description,
+        name=moderate_str(body.name.strip()),
+        description=moderate_str(body.description),
         visibility=body.visibility,
         posting_policy=body.posting_policy,
         created_by_user_id=user.id,
@@ -1036,7 +1064,7 @@ async def post_forum_message(forum_id: UUID, body: MessageCreateRequest, user: U
         if existing is not None:
             return {"id": str(existing.id), "sender_user_id": str(user.id), "sender_name": user.name, "body": existing.body, "created_at": existing.created_at.isoformat(), "deduplicated": True}
 
-    msg = ChatMessage(college_id=f.college_id, forum_id=f.id, sender_user_id=user.id, client_msg_id=body.client_msg_id, body=body.body.strip())
+    msg = ChatMessage(college_id=f.college_id, forum_id=f.id, sender_user_id=user.id, client_msg_id=body.client_msg_id, body=moderate_str(body.body.strip()))
     try:
         with db.begin_nested():
             db.add(msg)

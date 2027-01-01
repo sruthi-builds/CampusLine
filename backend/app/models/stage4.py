@@ -39,7 +39,7 @@ class Forum(Base):
         CheckConstraint("visibility IN ('public', 'private_visible', 'private_hidden')", name="ck_forums_visibility"),
         CheckConstraint("posting_policy IN ('everyone', 'admins_only')", name="ck_forums_posting"),
         CheckConstraint(
-            "forum_type IN ('general', 'club_members', 'faculty_coordinators', 'student_coordinators', 'organizing', 'team', 'college_faculty')",
+            "forum_type IN ('general', 'club_members', 'faculty_coordinators', 'faculty_advisors', 'student_coordinators', 'organizing', 'team', 'college_faculty')",
             name="ck_forums_forum_type",
         ),
         ForeignKeyConstraint(["college_id", "club_id"], ["clubs.college_id", "clubs.id"], name="fk_forums_college_club", ondelete="CASCADE"),
@@ -417,6 +417,28 @@ class AdminCalendarEntry(Base):
     location: Mapped[str | None] = mapped_column(String(200))
     category: Mapped[str] = mapped_column(String(48), nullable=False, default="general")
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class PersonalCalendarEntry(Base):
+    """Owner-only personal calendar entries for any active college member (student, faculty, or admin)."""
+
+    __tablename__ = "personal_calendar_entries"
+    __table_args__ = (
+        CheckConstraint("end_at >= start_at", name="ck_personal_cal_time_order"),
+        Index("ix_personal_cal_owner_start", "college_id", "owner_user_id", "start_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    location: Mapped[str | None] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(48), nullable=False, default="personal")
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

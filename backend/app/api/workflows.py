@@ -1638,6 +1638,21 @@ def respond_club_role_invitation(
         raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}.")
 
     now = datetime.now(UTC)
+    if inv.expires_at is not None:
+        exp_utc = inv.expires_at.replace(tzinfo=UTC) if inv.expires_at.tzinfo is None else inv.expires_at.astimezone(UTC)
+        if now > exp_utc:
+            inv.status = "expired"
+            inv.responded_at = now
+            write_audit(
+                db,
+                action="club.role_invitation_expired",
+                entity_type="club_role_invitation",
+                entity_id=inv.id,
+                actor_user_id=user.id,
+                college_id=inv.college_id,
+            )
+            db.commit()
+            raise HTTPException(status_code=409, detail="This invitation has expired.")
     if body.decision == "accepted":
         allowed_user_roles = ("faculty", "college_admin") if inv.role in FACULTY_CLUB_ROLES else ("student",)
         if user.role not in allowed_user_roles:
@@ -1677,7 +1692,14 @@ def respond_club_role_invitation(
                 name="Club Faculty Coordination", description="Private faculty coordinator & advisor discussion.",
                 visibility="private_hidden", creator_id=inv.from_user_id,
             )
-            _ensure_forum_member(db, f_fac, user.id, role="admin" if inv.role == "faculty_coordinator" else "member")
+            f_adv = _ensure_club_forum(
+                db, club=club, forum_type="faculty_advisors",
+                name="Faculty & Advisors Forum", description="Strictly private forum for club faculty coordinators and advisors.",
+                visibility="private_hidden", creator_id=inv.from_user_id,
+            )
+            member_role = "admin" if inv.role == "faculty_coordinator" else "member"
+            _ensure_forum_member(db, f_fac, user.id, role=member_role)
+            _ensure_forum_member(db, f_adv, user.id, role=member_role)
             if inv.role == "faculty_coordinator":
                 admin_forum = (
                     db.query(Forum)
@@ -1721,9 +1743,88 @@ def respond_club_role_invitation(
             _ensure_forum_member(db, f_fac, user.id, role="member")
             _ensure_forum_member(db, f_stu, user.id, role="admin")
             _ensure_forum_member(db, f_org, user.id, role="admin")
+        # Promote pending club to approved/active only after all required faculty approvals finish.
+        if club.approval_status == "pending_approval" and inv.role in ("faculty_coordinator", "faculty_advisor"):
+            db.flush()
+            pending_fac = (
+                db.query(ClubRoleInvitation.id)
+                .filter(
+                    ClubRoleInvitation.club_id == club.id,
+                    ClubRoleInvitation.role.in_(("faculty_coordinator", "faculty_advisor")),
+                    ClubRoleInvitation.status == "pending",
+                )
+                .first()
+            )
+            accepted_coord = (
+                db.query(ClubRole.id)
+                .filter(
+                    ClubRole.club_id == club.id,
+                    ClubRole.role == "faculty_coordinator",
+                    ClubRole.removed_at.is_(None),
+                )
+                .first()
+            )
+            if pending_fac is None and accepted_coord is not None:
+                club.approval_status = "approved"
+                club.is_active = True
+                _ensure_club_forum(
+                    db, club=club, forum_type="faculty_advisors",
+                    name="Faculty & Advisors Forum", description="Strictly private forum for club faculty coordinators and advisors.",
+                    visibility="private_hidden", creator_id=inv.from_user_id,
+                )
+                notify_user(
+                    db,
+                    user_id=club.created_by_user_id,
+                    college_id=club.college_id,
+                    category="club_approval",
+                    title=f"Club Approved: {club.name}",
+                    body=f"All required faculty approvals for {club.name} are complete. The club is now active!",
+                    data={"club_id": str(club.id), "approval_status": "approved"},
+                )
+                write_audit(
+                    db,
+                    action="club.approved",
+                    entity_type="club",
+                    entity_id=club.id,
+                    actor_user_id=user.id,
+                    college_id=club.college_id,
+                    metadata={"club_name": club.name},
+                )
     else:
         inv.status = body.decision
         inv.responded_at = now
+        if club.approval_status == "pending_approval" and inv.role == "faculty_coordinator":
+            db.flush()
+            remaining_coord = (
+                db.query(ClubRoleInvitation.id)
+                .filter(
+                    ClubRoleInvitation.club_id == club.id,
+                    ClubRoleInvitation.role == "faculty_coordinator",
+                    ClubRoleInvitation.status == "pending",
+                )
+                .first()
+            )
+            accepted_coord = (
+                db.query(ClubRole.id)
+                .filter(
+                    ClubRole.club_id == club.id,
+                    ClubRole.role == "faculty_coordinator",
+                    ClubRole.removed_at.is_(None),
+                )
+                .first()
+            )
+            if remaining_coord is None and accepted_coord is None:
+                club.approval_status = "rejected"
+                club.is_active = False
+                write_audit(
+                    db,
+                    action="club.approval_rejected",
+                    entity_type="club",
+                    entity_id=club.id,
+                    actor_user_id=user.id,
+                    college_id=club.college_id,
+                    metadata={"rejected_invitation_id": str(inv.id)},
+                )
 
     notify_user(
         db,
@@ -2302,10 +2403,19 @@ def provision_club_community_forums(
     user: User = Depends(require_college_member),
     db: Session = Depends(get_db),
 ):
-    club, _ = require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
+    from app.services.club_authz import get_club_in_college, is_college_admin_for_college
+
+    club = get_club_in_college(db, club_id, user)
+    if not is_college_admin_for_college(user, club.college_id):
+        club, _ = require_club_capability(db, club_id, user, ClubCapability.MANAGE_FORUMS)
     f_fac = _ensure_club_forum(
         db, club=club, forum_type="faculty_coordinators",
         name="Faculty Coordinators", description="Private discussion for faculty coordinators.",
+        visibility="private_hidden", creator_id=user.id,
+    )
+    f_adv = _ensure_club_forum(
+        db, club=club, forum_type="faculty_advisors",
+        name="Faculty & Advisors Forum", description="Strictly private forum for club faculty coordinators and advisors.",
         visibility="private_hidden", creator_id=user.id,
     )
     f_stu = _ensure_club_forum(
@@ -2336,8 +2446,10 @@ def provision_club_community_forums(
     for r in roles:
         if r.role == "faculty_coordinator":
             _ensure_forum_member(db, f_fac, r.user_id, role="admin")
+            _ensure_forum_member(db, f_adv, r.user_id, role="admin")
         elif r.role == "faculty_advisor":
             _ensure_forum_member(db, f_fac, r.user_id, role="member")
+            _ensure_forum_member(db, f_adv, r.user_id, role="member")
         elif r.role == "club_head":
             _ensure_forum_member(db, f_fac, r.user_id, role="member")
             _ensure_forum_member(db, f_stu, r.user_id, role="admin")
