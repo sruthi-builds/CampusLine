@@ -444,7 +444,6 @@ def list_clubs(
             payments_disabled=club.payments_disabled,
             is_active=club.is_active,
             approval_status=club.approval_status,  # type: ignore[arg-type]
-            legacy_visibility_exempt=club.legacy_visibility_exempt,
             verticals_configured=club.verticals_configured_at is not None,
             verticals_configured_at=club.verticals_configured_at,
             joining_mode=club.joining_mode,  # type: ignore[arg-type]
@@ -580,7 +579,6 @@ def get_club_detail(
         payments_disabled=club.payments_disabled,
         is_active=club.is_active,
         approval_status=club.approval_status,  # type: ignore[arg-type]
-        legacy_visibility_exempt=club.legacy_visibility_exempt,
         verticals_configured=club.verticals_configured_at is not None,
         verticals_configured_at=club.verticals_configured_at,
         joining_mode=club.joining_mode,  # type: ignore[arg-type]

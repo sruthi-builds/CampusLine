@@ -309,43 +309,121 @@ def test_scenario_d_fest_pass_qr_and_coordinator_scan(env):
     assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["fac1"], json={"qr_payload": qr}).status_code == 409
 
 
-def test_samatva_legacy_visibility_exemption_and_graduation(env):
+def test_samatva_deactivation_and_qualifying_clubs_preservation(env):
     client, SL, ids, h = env
+    from app.models.stage2 import ClubTeam
+    from app.models.stage4 import Forum
+
     with SL() as db:
         cid = UUID(ids["college_id"])
+        # 3 qualifying active clubs (coordinator + club_head + vertical)
+        qualifying_ids = []
+        for idx in range(1, 4):
+            qc = Club(
+                college_id=cid,
+                name=f"Qualifying Club {idx}",
+                slug=f"qualifying-club-{idx}",
+                description="Complete club",
+                category="Technical",
+                is_active=True,
+                approval_status="approved",
+                verticals_configured_at=None,
+                created_by_user_id=UUID(ids["admin"]),
+            )
+            db.add(qc)
+            db.flush()
+            db.add(ClubRole(college_id=cid, club_id=qc.id, user_id=UUID(ids["fac1"]), role="faculty_coordinator", appointed_by_user_id=UUID(ids["admin"])))
+            db.add(ClubRole(college_id=cid, club_id=qc.id, user_id=UUID(ids["head1"]), role="club_head", appointed_by_user_id=UUID(ids["fac1"])))
+            db.add(ClubTeam(college_id=cid, club_id=qc.id, name="Technical", description="Tech", created_by_user_id=UUID(ids["head1"])))
+            qualifying_ids.append(str(qc.id))
+
+        # 1 incomplete legacy active club (Samatva: 0 coords, 0 heads, 0 verticals, 1 public forum)
         samatva = Club(
             college_id=cid,
             name="Samatva",
             slug="samatva",
-            description="Legacy active club",
+            description="Incomplete club",
             category="General",
             is_active=True,
             approval_status="approved",
-            legacy_visibility_exempt=True,
             verticals_configured_at=None,
             created_by_user_id=UUID(ids["admin"]),
         )
         db.add(samatva)
+        db.flush()
+        sam_forum = Forum(
+            college_id=cid,
+            club_id=samatva.id,
+            name="Samatva Open Forum",
+            description="Public forum",
+            visibility="public",
+            posting_policy="everyone",
+            forum_type="general",
+            created_by_user_id=UUID(ids["admin"]),
+        )
+        db.add(sam_forum)
         db.commit()
         sam_id = str(samatva.id)
+        sam_forum_id = str(sam_forum.id)
 
-    # 1. Samatva remains visible while verticals_configured is False
-    listed = client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"]
-    sam_item = next(c for c in listed if c["id"] == sam_id)
-    assert sam_item["is_active"] is True
-    assert sam_item["legacy_visibility_exempt"] is True
-    assert sam_item["verticals_configured"] is False
+        # Apply the exact Migration 0020 SQL semantics:
+        from sqlalchemy import text
 
-    # 2. New clubs created after migration do NOT receive legacy_visibility_exempt
+        db.execute(
+            text(
+                """
+                UPDATE clubs
+                SET verticals_configured_at = CURRENT_TIMESTAMP
+                WHERE is_active = TRUE
+                  AND verticals_configured_at IS NULL
+                  AND EXISTS (SELECT 1 FROM club_teams t WHERE t.club_id = clubs.id);
+                """
+            )
+        )
+        db.execute(
+            text(
+                """
+                UPDATE clubs
+                SET is_active = FALSE
+                WHERE is_active = TRUE
+                  AND (
+                    NOT EXISTS (SELECT 1 FROM club_roles r WHERE r.club_id = clubs.id AND r.role = 'faculty_coordinator' AND r.removed_at IS NULL)
+                    OR NOT EXISTS (SELECT 1 FROM club_roles r WHERE r.club_id = clubs.id AND r.role = 'club_head' AND r.removed_at IS NULL)
+                    OR EXISTS (SELECT 1 FROM club_role_invitations i WHERE i.club_id = clubs.id AND i.role = 'club_head' AND i.status = 'pending')
+                    OR NOT EXISTS (SELECT 1 FROM club_teams t WHERE t.club_id = clubs.id)
+                  );
+                """
+            )
+        )
+        db.commit()
+        db.expire_all()
+
+        # Verify 3 qualifying clubs remain active & vertically configured, while Samatva is inactive & NOT vertically configured
+        for qid in qualifying_ids:
+            row = db.query(Club).filter(Club.id == UUID(qid)).one()
+            assert row.is_active is True
+            assert row.verticals_configured_at is not None
+        sam_row = db.query(Club).filter(Club.id == UUID(sam_id)).one()
+        assert sam_row.is_active is False
+        assert sam_row.verticals_configured_at is None
+        # Samatva's forum record remains intact
+        assert db.query(Forum).filter(Forum.id == UUID(sam_forum_id)).first() is not None
+
+    # Student directory hides Samatva and shows all 3 qualifying clubs
+    listed_ids = {c["id"] for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"]}
+    assert sam_id not in listed_ids
+    for qid in qualifying_ids:
+        assert qid in listed_ids
+
+    # New incomplete club remains inactive
     new_club = client.post(
         "/api/v1/manage/clubs",
         headers=h["admin"],
         json={"name": "New Strict Club", "faculty_coordinator_ids": [ids["fac1"]]},
     ).json()
-    assert new_club["legacy_visibility_exempt"] is False
     assert new_club["is_active"] is False
 
-    # 3. Completing coordinator + club_head + vertical + complete graduates Samatva out of legacy_visibility_exempt
+    # Samatva can still become active later ONLY if it completes all 3 lifecycle conditions
     inv_coord = client.post(
         f"/api/v1/manage/clubs/{sam_id}/invitations",
         headers=h["admin"],
@@ -361,12 +439,3 @@ def test_samatva_legacy_visibility_exemption_and_graduation(env):
     assert client.post(f"/api/v1/clubs/{sam_id}/teams", headers=h["head1"], json={"name": "Core"}).status_code == 201
     comp = client.post(f"/api/v1/clubs/{sam_id}/verticals/complete", headers=h["head1"])
     assert comp.status_code == 200 and comp.json()["is_active"] is True
-
-    with SL() as db:
-        refreshed = db.query(Club).filter(Club.id == UUID(sam_id)).one()
-        assert refreshed.legacy_visibility_exempt is False
-        assert refreshed.verticals_configured_at is not None
-
-    # 4. Explicit deactivation clears exemption and stays inactive
-    assert client.patch(f"/api/v1/manage/clubs/{sam_id}", headers=h["fac1"], json={"is_active": False}).status_code == 200
-    assert all(c["id"] != sam_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])

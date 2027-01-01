@@ -20,10 +20,6 @@ depends_on = None
 def upgrade() -> None:
     op.add_column(
         "clubs",
-        sa.Column("legacy_visibility_exempt", sa.Boolean(), server_default=sa.text("false"), nullable=False),
-    )
-    op.add_column(
-        "clubs",
         sa.Column("verticals_configured_at", sa.DateTime(timezone=True), nullable=True),
     )
     op.add_column(
@@ -47,7 +43,7 @@ def upgrade() -> None:
     op.execute(
         """
         UPDATE clubs
-        SET legacy_visibility_exempt = TRUE
+        SET is_active = FALSE
         WHERE is_active = TRUE
           AND (
             NOT EXISTS (
@@ -57,6 +53,10 @@ def upgrade() -> None:
             OR NOT EXISTS (
                 SELECT 1 FROM club_roles r
                 WHERE r.club_id = clubs.id AND r.role = 'club_head' AND r.removed_at IS NULL
+            )
+            OR EXISTS (
+                SELECT 1 FROM club_role_invitations i
+                WHERE i.club_id = clubs.id AND i.role = 'club_head' AND i.status = 'pending'
             )
             OR NOT EXISTS (
                 SELECT 1 FROM club_teams t
@@ -135,4 +135,3 @@ def downgrade() -> None:
     op.drop_column("fest_pass_purchases", "qr_token")
     op.drop_column("clubs", "verticals_configured_by_user_id")
     op.drop_column("clubs", "verticals_configured_at")
-    op.drop_column("clubs", "legacy_visibility_exempt")
