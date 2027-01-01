@@ -101,6 +101,7 @@ class ClubSummaryOut(BaseModel):
     approval_status: Literal["pending_approval", "approved", "rejected"] = "approved"
     verticals_configured: bool = False
     verticals_configured_at: datetime | None = None
+    designated_club_head_ids: list[str] = Field(default_factory=list)
     joining_mode: ClubJoiningMode = "application"
     follower_count: int = 0
     member_count: int = 0
@@ -129,6 +130,7 @@ class ClubCreateRequest(BaseModel):
     application_form_json: list[dict] = Field(default_factory=list)
     faculty_coordinator_ids: list[UUID] = Field(default_factory=list, max_length=20)
     faculty_advisor_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    club_head_ids: list[UUID] = Field(default_factory=list, max_length=20)
     coordinator_note: str | None = Field(default=None, max_length=500)
 
     @field_validator("application_form_json")
@@ -146,6 +148,7 @@ class ClubUpdateRequest(BaseModel):
     ticket_color: str | None = Field(default=None, pattern=HEX_COLOR_PATTERN)
     joining_mode: ClubJoiningMode | None = None
     application_form_json: list[dict] | None = None
+    club_head_ids: list[UUID] | None = Field(default=None, max_length=20)
     is_active: bool | None = None
 
     @field_validator("application_form_json")

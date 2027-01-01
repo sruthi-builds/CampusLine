@@ -446,6 +446,7 @@ def list_clubs(
             approval_status=club.approval_status,  # type: ignore[arg-type]
             verticals_configured=club.verticals_configured_at is not None,
             verticals_configured_at=club.verticals_configured_at,
+            designated_club_head_ids=[str(x) for x in (club.designated_club_head_ids_json or [])],
             joining_mode=club.joining_mode,  # type: ignore[arg-type]
             follower_count=follower_counts.get(club.id, 0),
             member_count=member_counts.get(club.id, 0),
@@ -581,6 +582,7 @@ def get_club_detail(
         approval_status=club.approval_status,  # type: ignore[arg-type]
         verticals_configured=club.verticals_configured_at is not None,
         verticals_configured_at=club.verticals_configured_at,
+        designated_club_head_ids=[str(x) for x in (club.designated_club_head_ids_json or [])],
         joining_mode=club.joining_mode,  # type: ignore[arg-type]
         application_form_json=club.application_form_json or [],
         follower_count=follower_counts.get(club.id, 0),

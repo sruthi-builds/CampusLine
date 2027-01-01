@@ -42,6 +42,7 @@ export interface CreateClubPayload {
   application_form_json?: ClubApplicationFormField[];
   faculty_coordinator_ids?: string[];
   faculty_advisor_ids?: string[];
+  club_head_ids?: string[];
   coordinator_note?: string | null;
 }
 
@@ -553,4 +554,31 @@ export const clubsApi = {
 
   getLogoPath: (clubId: string): string =>
     resolveV1Path(`/clubs/${encodeURIComponent(clubId)}/logo`),
+
+  updateDesignatedClubHeads: (clubId: string, clubHeadIds: string[]) =>
+    apiRequest<{ club_id: string; designated_club_head_ids: string[] }>(
+      `/manage/clubs/${encodeURIComponent(clubId)}/designated-heads`,
+      { method: 'PUT', body: { club_head_ids: clubHeadIds } }
+    ),
+
+  getMyStudentIdentityQr: () =>
+    apiRequest<{ qr_payload: string; expires_in_seconds: number }>('/identity/qr'),
+
+  scanStudentIdentityQr: (clubId: string, qrPayload: string) =>
+    apiRequest<{
+      verified: boolean;
+      student_id: string;
+      name: string;
+      reg_number: string | null;
+      batch: string | null;
+      stream: string | null;
+      specialization: string | null;
+      grad_year: number | null;
+      id_verification_status: string;
+      has_id_photo: boolean;
+      photo_endpoint: string | null;
+    }>(`/clubs/${encodeURIComponent(clubId)}/identity/scan`, {
+      method: 'POST',
+      body: { qr_payload: qrPayload },
+    }),
 };

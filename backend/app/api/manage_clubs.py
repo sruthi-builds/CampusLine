@@ -71,6 +71,7 @@ from app.services.club_authz import (
 )
 from app.services.club_lifecycle import (
     evaluate_club_lifecycle,
+    initiate_designated_club_head_invitations,
     sync_club_lifecycle_and_visibility,
 )
 from app.services.content_moderation import moderate_str, moderate_text
@@ -168,6 +169,7 @@ def _serialize_club_detail(db: Session, club: Club, user: User) -> ClubDetailOut
         approval_status=club.approval_status,  # type: ignore[arg-type]
         verticals_configured=club.verticals_configured_at is not None,
         verticals_configured_at=club.verticals_configured_at,
+        designated_club_head_ids=[str(x) for x in (club.designated_club_head_ids_json or [])],
         joining_mode=club.joining_mode,  # type: ignore[arg-type]
         application_form_json=club.application_form_json or [],
         follower_count=follower_count,
@@ -234,6 +236,46 @@ def _serialize_handover(h: ClubHandover, *, club_name: str | None) -> ClubHandov
     )
 
 
+def _validate_designated_club_heads(
+    db: Session,
+    college_id: UUID,
+    raw_ids: list[UUID],
+    *,
+    actor_id: UUID,
+) -> list[UUID]:
+    head_ids = list(dict.fromkeys(raw_ids or []))
+    if actor_id in head_ids:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Self-appointment is not allowed. Another authorised administrator must designate club heads.",
+        )
+    if not head_ids:
+        return []
+    stu_rows = (
+        db.query(User)
+        .filter(
+            User.id.in_(head_ids),
+            User.college_id == college_id,
+            User.status == "active",
+        )
+        .all()
+    )
+    stu_map = {u.id: u for u in stu_rows}
+    for hid in head_ids:
+        huser = stu_map.get(hid)
+        if huser is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="One or more selected club-head students were not found or are inactive in your college.",
+            )
+        if huser.role != "student":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"User {huser.name} is a {huser.role} and cannot be designated as a student Club Head.",
+            )
+    return head_ids
+
+
 def _generate_unique_club_slug(db: Session, college_id: UUID, name: str) -> str:
     import re
 
@@ -273,6 +315,7 @@ def create_club(
 
     coord_ids = list(dict.fromkeys(body.faculty_coordinator_ids or []))
     advisor_ids = list(dict.fromkeys(body.faculty_advisor_ids or []))
+    head_ids = _validate_designated_club_heads(db, college_id, body.club_head_ids or [], actor_id=user.id)
     if not coord_ids:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -341,6 +384,7 @@ def create_club(
         ticket_color=body.ticket_color,
         joining_mode="application",
         application_form_json=body.application_form_json,
+        designated_club_head_ids_json=[str(hid) for hid in head_ids],
         is_active=False,
         approval_status="pending_approval",
         created_by_user_id=user.id,
@@ -483,7 +527,7 @@ def update_club(
                     if not lc["eligible_for_visibility"]:
                         raise HTTPException(
                             status_code=status.HTTP_409_CONFLICT,
-                            detail="Cannot activate a club until coordinator approval, club-head acceptance, and vertical configuration are all complete.",
+                            detail="Cannot activate a club until faculty coordinator approval and all club-head acceptances are complete.",
                         )
                 cleaned = val.strip() if isinstance(val, str) and field in ("name", "short_tagline", "category") else val
                 if isinstance(cleaned, str) and field in ("name", "short_tagline", "description"):
@@ -493,6 +537,13 @@ def update_club(
         if body.application_form_json is not None:
             club.application_form_json = body.application_form_json
             changes["application_form_json_count"] = len(body.application_form_json)
+        if body.club_head_ids is not None:
+            cleaned_heads = _validate_designated_club_heads(db, club.college_id, body.club_head_ids, actor_id=user.id)
+            club.designated_club_head_ids_json = [str(uid) for uid in cleaned_heads]
+            changes["designated_club_head_ids_count"] = len(cleaned_heads)
+            if club.approval_status == "approved":
+                initiate_designated_club_head_invitations(db, club, actor_user_id=user.id, actor_name=user.name)
+                sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
 
         if changes:
             write_audit(
@@ -511,6 +562,39 @@ def update_club(
     except OperationalError as exc:
         handle_pg_concurrency_error(db, exc)
         raise
+
+
+@router.put("/{club_id}/designated-heads", response_model=ClubDetailOut)
+def update_designated_club_heads(
+    club_id: UUID,
+    body: ClubUpdateRequest,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Set or replace designated student club-head candidates (College Admin or Faculty Coordinator)."""
+    club = _lock_club_in_college(db, club_id, user)
+    is_admin = is_college_admin_for_college(user, club.college_id)
+    if not is_admin:
+        _, caps = get_effective_capabilities(db, club.id, club.college_id, user.id, user_role=user.role)
+        if ClubCapability.MANAGE_STUDENT_COORDS not in caps:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing permission to designate club heads.")
+    cleaned_heads = _validate_designated_club_heads(db, club.college_id, body.club_head_ids or [], actor_id=user.id)
+    club.designated_club_head_ids_json = [str(uid) for uid in cleaned_heads]
+    if club.approval_status == "approved":
+        initiate_designated_club_head_invitations(db, club, actor_user_id=user.id, actor_name=user.name)
+        sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
+    write_audit(
+        db,
+        action="club.designated_heads_updated",
+        entity_type="club",
+        entity_id=club.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"count": len(cleaned_heads)},
+    )
+    response = _serialize_club_detail(db, club, user)
+    db.commit()
+    return response
 
 
 @router.put("/{club_id}/application-form", response_model=ClubDetailOut)

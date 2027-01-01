@@ -11,7 +11,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -53,7 +53,10 @@ from app.services.club_authz import (
     require_club_capability,
     validate_delegated_permissions,
 )
-from app.services.club_lifecycle import sync_club_lifecycle_and_visibility
+from app.services.club_lifecycle import (
+    initiate_designated_club_head_invitations,
+    sync_club_lifecycle_and_visibility,
+)
 from app.services.sync_hub import emit_sync
 
 router = APIRouter(tags=["workflows"])
@@ -1824,9 +1827,18 @@ def respond_club_role_invitation(
             _ensure_forum_member(db, f_stu, user.id, role="admin")
             _ensure_forum_member(db, f_org, user.id, role="admin")
         # Authoritative lifecycle:
-        # 1. Faculty coordinator acceptance approves club (pending advisor never blocks).
-        # 2. Club becomes visible (is_active=True) only once coordinator approved + all club_heads accepted + >=1 vertical exists.
+        # 1. Faculty coordinator acceptance approves club (pending advisor never blocks) and auto-initiates club-head invites.
+        # 2. Club becomes visible (is_active=True) automatically once coordinator approved + all required club_heads accepted.
         lifecycle_after = sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
+        auto_invited_heads: list[str] = []
+        if inv.role == "faculty_coordinator" and lifecycle_after["coordinator_approved"]:
+            auto_invited_heads = initiate_designated_club_head_invitations(
+                db,
+                club,
+                actor_user_id=user.id,
+                actor_name=user.name,
+            )
+            lifecycle_after = sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
         if inv.role in ("faculty_coordinator", "faculty_advisor") and lifecycle_after["coordinator_approved"]:
             _ensure_club_forum(
                 db, club=club, forum_type="faculty_advisors",
@@ -1834,6 +1846,7 @@ def respond_club_role_invitation(
                 visibility="private_hidden", creator_id=inv.from_user_id,
             )
     else:
+        auto_invited_heads = []
         inv.status = body.decision
         inv.responded_at = now
         sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
@@ -1855,7 +1868,14 @@ def respond_club_role_invitation(
         actor_user_id=user.id,
         college_id=inv.college_id,
     )
-    out = {"id": str(inv.id), "status": inv.status, "role": inv.role}
+    out = {
+        "id": str(inv.id),
+        "status": inv.status,
+        "role": inv.role,
+        "club_is_active": club.is_active,
+        "club_approval_status": club.approval_status,
+        "auto_invited_club_heads": auto_invited_heads,
+    }
     _cid, _club_id, _uid, _from_uid = inv.college_id, inv.club_id, user.id, inv.from_user_id
     db.commit()
     emit_sync(
@@ -2698,3 +2718,210 @@ def get_or_create_college_faculty_forum(
     out = {"id": str(f.id), "name": f.name, "description": f.description, "forum_type": f.forum_type}
     db.commit()
     return out
+
+
+# ---------------------------------------------------------------------------
+# 5. Student Identity QR & Club Head Verification Scanner
+# ---------------------------------------------------------------------------
+
+class StudentIdentityScanRequest(BaseModel):
+    qr_payload: str = Field(min_length=8, max_length=512)
+
+
+def _require_active_club_head(db: Session, club_id: UUID, user: User) -> Club:
+    club = db.query(Club).filter(Club.id == club_id, Club.college_id == user.college_id).first()
+    if club is None:
+        raise HTTPException(status_code=404, detail="Club not found.")
+    if user.role != "student" or user.status != "active":
+        raise HTTPException(status_code=403, detail="Only active student Club Heads can access the student ID scanner.")
+    roles = get_active_roles(db, club.id, club.college_id, user.id, user_role=user.role)
+    if "club_head" not in roles:
+        raise HTTPException(status_code=403, detail="Only authorized active Club Heads of this club can scan student IDs.")
+    return club
+
+
+@router.get("/identity/qr")
+def get_my_student_identity_qr(user: User = Depends(require_college_member)):
+    """Return a signed, zero-PII CampusLine Student Identity QR token."""
+    if user.college_id is None:
+        raise HTTPException(status_code=403, detail="College membership required.")
+    if user.role != "student":
+        raise HTTPException(status_code=403, detail="Only students have a Student Identity QR.")
+    from app.services.qr_signing import sign_student_identity_qr
+
+    return {
+        "qr_payload": sign_student_identity_qr(user.id, user.college_id),
+        "expires_in_seconds": 86400 * 7,
+    }
+
+
+@router.post("/clubs/{club_id}/identity/scan")
+def scan_student_identity_qr(
+    club_id: UUID,
+    body: StudentIdentityScanRequest,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Verify a student's signed identity QR token and return permitted identity details (active Club Head only)."""
+    from urllib.parse import quote
+
+    from app.models.stage1 import EncryptedFile
+    from app.services.qr_signing import verify_student_identity_qr
+
+    club = _require_active_club_head(db, club_id, user)
+    token = body.qr_payload.strip()
+    verified = verify_student_identity_qr(token)
+    if verified is None:
+        raise HTTPException(status_code=400, detail="Invalid, tampered, or expired student identity QR code.")
+    student_id, qr_college_id, _issued_ts = verified
+    if qr_college_id != club.college_id:
+        raise HTTPException(status_code=403, detail="Student QR belongs to a different college.")
+
+    student = (
+        db.query(User)
+        .filter(User.id == student_id, User.college_id == club.college_id, User.status == "active")
+        .first()
+    )
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student account not found or inactive.")
+    if student.role != "student":
+        raise HTTPException(status_code=400, detail="QR code does not belong to a student account.")
+
+    prof = (
+        db.query(StudentProfile)
+        .filter(StudentProfile.user_id == student.id, StudentProfile.college_id == club.college_id)
+        .first()
+    )
+    idv = (
+        db.query(IDVerification)
+        .filter(
+            IDVerification.user_id == student.id,
+            IDVerification.college_id == club.college_id,
+            IDVerification.status.in_(("approved", "pending")),
+        )
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    has_id_photo = False
+    if idv is not None:
+        with temporary_system_rls_context(db):
+            has_id_photo = (
+                db.query(EncryptedFile.id)
+                .filter(
+                    EncryptedFile.id == idv.id_card_file_id,
+                    EncryptedFile.college_id == club.college_id,
+                    EncryptedFile.owner_user_id == student.id,
+                    EncryptedFile.purpose == "id_card",
+                )
+                .first()
+                is not None
+            )
+
+    write_audit(
+        db,
+        action="club.student_qr_verified",
+        entity_type="user",
+        entity_id=student.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"club_id": str(club.id), "has_id_photo": has_id_photo},
+    )
+    db.commit()
+
+    return {
+        "verified": True,
+        "student_id": str(student.id),
+        "name": student.name,
+        "reg_number": prof.reg_number if prof else None,
+        "batch": prof.batch if prof else None,
+        "stream": prof.stream if prof else None,
+        "specialization": prof.specialization if prof else None,
+        "grad_year": prof.grad_year if prof else None,
+        "id_verification_status": idv.status if idv else "none",
+        "has_id_photo": has_id_photo,
+        "photo_endpoint": (
+            f"/clubs/{club.id}/identity/students/{student.id}/photo?token={quote(token, safe='')}"
+            if has_id_photo
+            else None
+        ),
+    }
+
+
+@router.get("/clubs/{club_id}/identity/students/{student_id}/photo")
+def get_scanned_student_id_photo(
+    club_id: UUID,
+    student_id: UUID,
+    request: Request,
+    token: str = Query(default="", max_length=512),
+    x_identity_qr_token: str = Header(default="", max_length=512),
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Stream the decrypted student ID photograph for an active Club Head after QR token verification."""
+    from fastapi.responses import Response
+
+    from app.models.stage1 import EncryptedFile
+    from app.services.file_storage import (
+        EncryptedFileCorruptionError,
+        EncryptedFileNotFoundError,
+        EncryptedFileStorageError,
+        encrypted_file_http_error,
+        read_encrypted_file_with_audit,
+    )
+    from app.services.qr_signing import verify_student_identity_qr
+
+    club = _require_active_club_head(db, club_id, user)
+    raw_token = (x_identity_qr_token or token).strip()
+    verified = verify_student_identity_qr(raw_token)
+    if verified is None:
+        raise HTTPException(status_code=400, detail="Invalid, tampered, or expired student identity QR token.")
+    qr_student_id, qr_college_id, _issued_ts = verified
+    if qr_college_id != club.college_id or qr_student_id != student_id:
+        raise HTTPException(status_code=403, detail="QR token does not match this student or college.")
+
+    idv = (
+        db.query(IDVerification)
+        .filter(
+            IDVerification.user_id == student_id,
+            IDVerification.college_id == club.college_id,
+            IDVerification.status.in_(("approved", "pending")),
+        )
+        .order_by(IDVerification.created_at.desc())
+        .first()
+    )
+    if idv is None:
+        raise HTTPException(status_code=404, detail="No submitted college ID image found for this student.")
+
+    with temporary_system_rls_context(db):
+        file_row = (
+            db.query(EncryptedFile)
+            .filter(
+                EncryptedFile.id == idv.id_card_file_id,
+                EncryptedFile.college_id == club.college_id,
+                EncryptedFile.owner_user_id == student_id,
+                EncryptedFile.purpose == "id_card",
+            )
+            .first()
+        )
+        if file_row is None:
+            raise HTTPException(status_code=404, detail="Encrypted ID image file not found.")
+        try:
+            plaintext = read_encrypted_file_with_audit(
+                db,
+                file_record=file_row,
+                viewer_user_id=user.id,
+                reason=f"club_head_qr_id_view:club={club.id}:student={student_id}",
+                ip_address=request.client.host if request.client else None,
+            )
+        except (EncryptedFileNotFoundError, EncryptedFileCorruptionError, EncryptedFileStorageError) as exc:
+            raise encrypted_file_http_error(exc) from None
+    db.commit()
+    return Response(
+        content=plaintext,
+        media_type=file_row.content_type,
+        headers={
+            "Cache-Control": "no-store, private",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

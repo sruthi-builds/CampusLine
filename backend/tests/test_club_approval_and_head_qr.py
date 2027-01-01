@@ -1,0 +1,413 @@
+"""Tests for Feature 1 (Designated Club Heads & Auto-Invite Lifecycle) & Feature 2 (Club Head Student Identity QR)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from uuid import UUID
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.config import get_settings
+from app.core.database import Base, get_db
+from app.core.rate_limit import clear_rate_limits
+from app.core.security import hash_password
+from app.main import app
+from app.models.stage1 import (
+    College,
+    CollegeDomain,
+    IDFileAccessLog,
+    IDVerification,
+    Notification,
+    StudentProfile,
+    User,
+)
+from app.models.stage2 import ClubRoleInvitation
+from app.services.file_storage import store_encrypted_file
+
+
+@pytest.fixture()
+def env(monkeypatch, tmp_path):
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-key-at-least-32-bytes-long-ok")
+    monkeypatch.setenv("QR_SIGNING_SECRET", "test-qr-signing-secret-at-least-32-bytes")
+    monkeypatch.setenv("FILE_ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("AUTH_RATE_LIMIT_PER_MIN", "200")
+    get_settings.cache_clear()
+    clear_rate_limits()
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(engine)
+    SL = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    def override_db():
+        db = SL()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    now = datetime.now(UTC)
+    pw = hash_password("Pass#12345")
+
+    with SL() as db:
+        col1 = College(name="SNU Chennai", slug="snuc", timezone="Asia/Kolkata", city="Chennai")
+        col2 = College(name="Other College", slug="other", timezone="Asia/Kolkata", city="Chennai")
+        db.add_all([col1, col2])
+        db.flush()
+        db.add(CollegeDomain(college_id=col1.id, domain="snuc.edu.in", is_active=True))
+        db.add(CollegeDomain(college_id=col2.id, domain="other.edu.in", is_active=True))
+
+        admin = User(
+            college_id=col1.id,
+            email="admin@snuc.edu.in",
+            name="Admin",
+            role="college_admin",
+            status="active",
+            is_college_admin=True,
+            password_hash=pw,
+            email_verified_at=now,
+        )
+        fac = User(
+            college_id=col1.id,
+            email="fac@snuc.edu.in",
+            name="Faculty Coord",
+            role="faculty",
+            status="active",
+            password_hash=pw,
+            email_verified_at=now,
+        )
+        head1 = User(
+            college_id=col1.id,
+            email="head1@snuc.edu.in",
+            name="Head One",
+            role="student",
+            status="active",
+            password_hash=pw,
+            email_verified_at=now,
+        )
+        head2 = User(
+            college_id=col1.id,
+            email="head2@snuc.edu.in",
+            name="Head Two",
+            role="student",
+            status="active",
+            password_hash=pw,
+            email_verified_at=now,
+        )
+        stu = User(
+            college_id=col1.id,
+            email="stu@snuc.edu.in",
+            name="Aarav Student",
+            role="student",
+            status="active",
+            password_hash=pw,
+            email_verified_at=now,
+        )
+        other_stu = User(
+            college_id=col2.id,
+            email="other@other.edu.in",
+            name="Other College Student",
+            role="student",
+            status="active",
+            password_hash=pw,
+            email_verified_at=now,
+        )
+        db.add_all([admin, fac, head1, head2, stu, other_stu])
+        db.flush()
+
+        db.add(
+            StudentProfile(
+                user_id=stu.id,
+                college_id=col1.id,
+                reg_number="SNUC24CS001",
+                batch="2024",
+                grad_year=2028,
+                stream="B.Tech CSE",
+                specialization="AI & ML",
+                class_section="A",
+            )
+        )
+        enc_file = store_encrypted_file(
+            db,
+            owner_user_id=stu.id,
+            college_id=col1.id,
+            purpose="id_card",
+            raw_bytes=b"\x89PNG\r\n\x1a\nMOCK_ID_CARD_BYTES",
+            content_type="image/png",
+        )
+        db.add(
+            IDVerification(
+                user_id=stu.id,
+                college_id=col1.id,
+                id_card_file_id=enc_file.id,
+                liveness_prompt="blink",
+                status="approved",
+            )
+        )
+        db.commit()
+
+        ids = {
+            "college_id": str(col1.id),
+            "admin": str(admin.id),
+            "fac": str(fac.id),
+            "head1": str(head1.id),
+            "head2": str(head2.id),
+            "stu": str(stu.id),
+            "other_stu": str(other_stu.id),
+        }
+
+    client = TestClient(app)
+
+    def login(email: str) -> dict[str, str]:
+        r = client.post("/api/v1/auth/login", json={"email": email, "password": "Pass#12345"})
+        assert r.status_code == 200, r.text
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    headers = {
+        "admin": login("admin@snuc.edu.in"),
+        "fac": login("fac@snuc.edu.in"),
+        "head1": login("head1@snuc.edu.in"),
+        "head2": login("head2@snuc.edu.in"),
+        "stu": login("stu@snuc.edu.in"),
+        "other_stu": login("other@other.edu.in"),
+    }
+
+    try:
+        yield client, SL, ids, headers
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_designated_club_heads_auto_invite_and_visibility_without_verticals(env):
+    client, SL, ids, h = env
+
+    # 1. Create club with 1 faculty coordinator and 1 designated club head -> hidden initially
+    create_resp = client.post(
+        "/api/v1/manage/clubs",
+        headers=h["admin"],
+        json={
+            "name": "Astronomy Guild",
+            "description": "Night sky observations",
+            "category": "Science",
+            "faculty_coordinator_ids": [ids["fac"]],
+            "club_head_ids": [ids["head1"]],
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    club_id = create_resp.json()["id"]
+    assert create_resp.json()["designated_club_head_ids"] == [ids["head1"]]
+    assert create_resp.json()["is_active"] is False
+
+    # Replace designated heads with [head1, head2] before faculty accepts
+    put_resp = client.put(
+        f"/api/v1/manage/clubs/{club_id}/designated-heads",
+        headers=h["admin"],
+        json={"club_head_ids": [ids["head1"], ids["head2"]]},
+    )
+    assert put_resp.status_code == 200, put_resp.text
+    assert set(put_resp.json()["designated_club_head_ids"]) == {ids["head1"], ids["head2"]}
+
+    # Reject invalid designated head (faculty user or cross-college user)
+    assert (
+        client.put(
+            f"/api/v1/manage/clubs/{club_id}/designated-heads",
+            headers=h["admin"],
+            json={"club_head_ids": [ids["fac"]]},
+        ).status_code
+        == 422
+    )
+
+    # 2. Faculty coordinator accepts -> auto-initiates club_head invitations & notifications, club remains hidden
+    fac_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac"]).json() if i["club_id"] == club_id
+    )
+    accept_fac = client.post(
+        f"/api/v1/clubs/invitations/{fac_inv['id']}/respond",
+        headers=h["fac"],
+        json={"decision": "accepted"},
+    )
+    assert accept_fac.status_code == 200, accept_fac.text
+    assert len(accept_fac.json()["auto_invited_club_heads"]) == 2
+    assert accept_fac.json()["club_is_active"] is False
+    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu"]).json()["items"])
+
+    with SL() as db:
+        pending_heads = (
+            db.query(ClubRoleInvitation)
+            .filter(
+                ClubRoleInvitation.club_id == UUID(club_id),
+                ClubRoleInvitation.role == "club_head",
+                ClubRoleInvitation.status == "pending",
+            )
+            .all()
+        )
+        assert {str(i.to_user_id) for i in pending_heads} == {ids["head1"], ids["head2"]}
+        notif_count = (
+            db.query(Notification)
+            .filter(Notification.user_id.in_([UUID(ids["head1"]), UUID(ids["head2"])]))
+            .count()
+        )
+        assert notif_count >= 2
+
+    # 3. First head accepts -> STILL hidden while second head is pending
+    h1_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["head1"]).json() if i["club_id"] == club_id
+    )
+    r1 = client.post(
+        f"/api/v1/clubs/invitations/{h1_inv['id']}/respond",
+        headers=h["head1"],
+        json={"decision": "accepted"},
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["club_is_active"] is False
+
+    # 4. Second head accepts -> club becomes visible AUTOMATICALLY (no vertical prerequisite!)
+    h2_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["head2"]).json() if i["club_id"] == club_id
+    )
+    r2 = client.post(
+        f"/api/v1/clubs/invitations/{h2_inv['id']}/respond",
+        headers=h["head2"],
+        json={"decision": "accepted"},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["club_is_active"] is True
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu"]).json()["items"])
+
+    # 5. Vertical creation & pending vertical-member invite happen AFTER visibility and keep club visible
+    team_resp = client.post(
+        f"/api/v1/clubs/{club_id}/teams",
+        headers=h["head1"],
+        json={"name": "Astrophotography", "description": "Imaging crew"},
+    )
+    assert team_resp.status_code == 201, team_resp.text
+    team_id = team_resp.json()["id"]
+    assert team_resp.json()["club_is_active"] is True
+    assert (
+        client.post(
+            f"/api/v1/clubs/teams/{team_id}/invite",
+            headers=h["head1"],
+            json={"user_id": ids["stu"], "position": "vertical_member"},
+        ).status_code
+        == 201
+    )
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu"]).json()["items"])
+
+
+def test_club_head_student_identity_qr_and_encrypted_id_photo(env):
+    client, SL, ids, h = env
+
+    # Setup an active club with head1 as active club_head
+    club_id = client.post(
+        "/api/v1/manage/clubs",
+        headers=h["admin"],
+        json={
+            "name": "Robotics Club",
+            "faculty_coordinator_ids": [ids["fac"]],
+            "club_head_ids": [ids["head1"]],
+        },
+    ).json()["id"]
+    fac_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac"]).json() if i["club_id"] == club_id
+    )
+    client.post(f"/api/v1/clubs/invitations/{fac_inv['id']}/respond", headers=h["fac"], json={"decision": "accepted"})
+    h1_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["head1"]).json() if i["club_id"] == club_id
+    )
+    client.post(f"/api/v1/clubs/invitations/{h1_inv['id']}/respond", headers=h["head1"], json={"decision": "accepted"})
+
+    # 1. Student gets signed identity QR (faculty/admin rejected)
+    qr_resp = client.get("/api/v1/identity/qr", headers=h["stu"])
+    assert qr_resp.status_code == 200, qr_resp.text
+    qr_payload = qr_resp.json()["qr_payload"]
+    assert qr_payload.startswith("clid1.")
+    assert client.get("/api/v1/identity/qr", headers=h["fac"]).status_code == 403
+
+    # 2. Unauthorized callers cannot scan or fetch student ID photo (403)
+    assert (
+        client.post(
+            f"/api/v1/clubs/{club_id}/identity/scan",
+            headers=h["stu"],
+            json={"qr_payload": qr_payload},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/clubs/{club_id}/identity/scan",
+            headers=h["fac"],
+            json={"qr_payload": qr_payload},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"/api/v1/clubs/{club_id}/identity/students/{ids['stu']}/photo",
+            headers=h["stu"],
+        ).status_code
+        == 403
+    )
+
+    # 3. Tampered QR & wrong-college QR are rejected
+    assert (
+        client.post(
+            f"/api/v1/clubs/{club_id}/identity/scan",
+            headers=h["head1"],
+            json={"qr_payload": qr_payload[:-4] + "0000"},
+        ).status_code
+        == 400
+    )
+    other_qr = client.get("/api/v1/identity/qr", headers=h["other_stu"]).json()["qr_payload"]
+    assert (
+        client.post(
+            f"/api/v1/clubs/{club_id}/identity/scan",
+            headers=h["head1"],
+            json={"qr_payload": other_qr},
+        ).status_code
+        == 403
+    )
+
+    # 4. Active club_head scans student QR -> gets student details + photo_endpoint
+    scan_resp = client.post(
+        f"/api/v1/clubs/{club_id}/identity/scan",
+        headers=h["head1"],
+        json={"qr_payload": qr_payload},
+    )
+    assert scan_resp.status_code == 200, scan_resp.text
+    body = scan_resp.json()
+    assert body["verified"] is True
+    assert body["student_id"] == ids["stu"]
+    assert body["name"] == "Aarav Student"
+    assert body["reg_number"] == "SNUC24CS001"
+    assert body["batch"] == "2024"
+    assert body["stream"] == "B.Tech CSE"
+    assert body["has_id_photo"] is True
+    assert body["photo_endpoint"]
+
+    # 5. Club head fetches decrypted ID photo -> 200 with no-store & IDFileAccessLog audit entry
+    photo_resp = client.get(f"/api/v1{body['photo_endpoint']}", headers=h["head1"])
+    assert photo_resp.status_code == 200, photo_resp.text
+    assert photo_resp.content == b"\x89PNG\r\n\x1a\nMOCK_ID_CARD_BYTES"
+    assert "no-store" in photo_resp.headers.get("cache-control", "")
+
+    with SL() as db:
+        logs = (
+            db.query(IDFileAccessLog)
+            .filter(
+                IDFileAccessLog.viewer_user_id == UUID(ids["head1"]),
+            )
+            .all()
+        )
+        assert len(logs) >= 1

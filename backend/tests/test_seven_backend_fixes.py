@@ -514,7 +514,7 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["stu1"]).status_code == 404
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["fac_other"]).status_code == 404
 
-    # Appoint stu1 as club_head -> STILL blocked from `faculty_advisors`, and STILL hidden until vertical is configured
+    # Appoint stu1 as club_head -> STILL blocked from `faculty_advisors`, and club becomes visible once coordinator + head accept!
     ch_inv = client.post(
         f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=h["fac_coord"],
@@ -522,17 +522,17 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
     ).json()
     assert client.post(f"/api/v1/clubs/invitations/{ch_inv['id']}/respond", headers=h["stu1"], json={"decision": "accepted"}).status_code == 200
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["stu1"]).status_code == 404
-    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
 
-    # Configure first vertical -> STILL hidden until club head explicitly completes vertical setup!
+    # Configure first vertical -> club remains active/visible, and club head can still mark vertical setup complete
     v_resp = client.post(
         f"/api/v1/clubs/{club_id}/teams",
         headers=h["stu1"],
         json={"name": "Technical", "description": "Core engineering vertical"},
     )
     assert v_resp.status_code == 201, v_resp.text
-    assert v_resp.json()["club_is_active"] is False
-    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
+    assert v_resp.json()["club_is_active"] is True
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
 
     comp = client.post(f"/api/v1/clubs/{club_id}/verticals/complete", headers=h["stu1"])
     assert comp.status_code == 200, comp.text
