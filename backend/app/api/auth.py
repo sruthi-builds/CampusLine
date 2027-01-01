@@ -894,9 +894,13 @@ def request_password_reset(request: Request, body: PasswordResetRequest, db: Ses
                 action_url=reset_url,
             )
         except (OSError, smtplib.SMTPException, RuntimeError) as exc:
-            # Never log SMTP credentials, email addresses, or reset tokens, and never leak delivery
+            # Never log SMTP/Resend credentials, email addresses, or reset tokens, and never leak delivery
             # errors differently for registered vs unregistered emails.
-            logger.warning("Password reset email delivery failed (%s)", type(exc).__name__)
+            logger.warning(
+                "Password reset email delivery failed (backend=%s, error=%s)",
+                settings.email_backend,
+                type(exc).__name__,
+            )
 
     return {"message": "If an account exists for that email, a reset link has been sent."}
 
