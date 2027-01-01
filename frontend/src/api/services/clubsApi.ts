@@ -561,10 +561,7 @@ export const clubsApi = {
       { method: 'PUT', body: { club_head_ids: clubHeadIds } }
     ),
 
-  getMyStudentIdentityQr: () =>
-    apiRequest<{ qr_payload: string; expires_in_seconds: number }>('/identity/qr'),
-
-  scanStudentIdentityQr: (clubId: string, qrPayload: string, eventId?: string | null) =>
+  scanEventRegistrationQr: (clubId: string, eventId: string, qrPayload: string) =>
     apiRequest<{
       verified: boolean;
       student_id: string;
@@ -580,12 +577,41 @@ export const clubsApi = {
       attendance_recorded: boolean;
       attendance_session_id: string | null;
       registration_id: string | null;
+      registration_status: string | null;
       event_id: string | null;
       event_title: string | null;
       od_eligible: boolean;
       od_marked: boolean;
+      od_status: string | null;
+    }>(`/clubs/${encodeURIComponent(clubId)}/events/${encodeURIComponent(eventId)}/qr/scan`, {
+      method: 'POST',
+      body: { qr_payload: qrPayload },
+    }),
+
+  scanStudentIdentityQr: (clubId: string, qrPayload: string, eventId: string) =>
+    apiRequest<{
+      verified: boolean;
+      student_id: string;
+      name: string;
+      reg_number: string | null;
+      batch: string | null;
+      stream: string | null;
+      specialization: string | null;
+      grad_year: number | null;
+      id_verification_status: string;
+      has_id_photo: boolean;
+      photo_endpoint: string | null;
+      attendance_recorded: boolean;
+      attendance_session_id: string | null;
+      registration_id: string | null;
+      registration_status: string | null;
+      event_id: string | null;
+      event_title: string | null;
+      od_eligible: boolean;
+      od_marked: boolean;
+      od_status: string | null;
     }>(`/clubs/${encodeURIComponent(clubId)}/identity/scan`, {
       method: 'POST',
-      body: { qr_payload: qrPayload, ...(eventId ? { event_id: eventId } : {}) },
+      body: { qr_payload: qrPayload, event_id: eventId },
     }),
 };
