@@ -74,8 +74,9 @@ class Settings(BaseSettings):
     graduation_cutoff_day: int = 30
     worker_poll_seconds: int = 60
 
-    # Stage 3: QR ticket signing & Razorpay test-mode payments
+    # Stage 3: QR ticket signing & Razorpay payments (test | live)
     qr_signing_secret: str = ""
+    razorpay_mode: str = "test"
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
@@ -104,7 +105,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        if self.is_local_dev and self.razorpay_key_id.strip().startswith("rzp_live_"):
+        rzp_mode = self.razorpay_mode.strip().lower() or "test"
+        if rzp_mode not in {"test", "live"}:
+            raise ValueError("RAZORPAY_MODE must be either 'test' or 'live'.")
+        key_id = self.razorpay_key_id.strip()
+        has_id = bool(key_id and not key_id.startswith("CHANGE_ME"))
+        if has_id:
+            if rzp_mode == "test" and not key_id.startswith("rzp_test_"):
+                raise ValueError("RAZORPAY_MODE=test requires a test key ID starting with 'rzp_test_'.")
+            if rzp_mode == "live" and not key_id.startswith("rzp_live_"):
+                raise ValueError("RAZORPAY_MODE=live requires a live key ID starting with 'rzp_live_'.")
+        if self.is_local_dev and (rzp_mode == "live" or key_id.startswith("rzp_live_")):
             raise ValueError(
                 "Live Razorpay keys (rzp_live_*) are not allowed when APP_ENV is a local/dev/test environment. "
                 "Use rzp_test_* keys instead."

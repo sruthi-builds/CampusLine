@@ -1092,6 +1092,41 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                     >
                       <Text style={{ color: '#FFF', fontWeight: '800' }}>Create Vertical &amp; Auto-Forum</Text>
                     </TouchableOpacity>
+                    {activeRoles.includes('club_head') && (
+                      activeClub.verticals_configured ? (
+                        <Text style={{ color: '#059669', fontWeight: '800', fontSize: 12 }}>
+                          Vertical Setup Completed ✓
+                        </Text>
+                      ) : (
+                        <TouchableOpacity
+                          disabled={clubTeams.length === 0}
+                          style={[
+                            styles.btn,
+                            {
+                              backgroundColor: '#059669',
+                              opacity: clubTeams.length === 0 ? 0.5 : 1,
+                            },
+                          ]}
+                          onPress={async () => {
+                            try {
+                              const res = await clubsApi.completeVerticalSetup(activeClub.id);
+                              setStatusBanner(
+                                res.is_active
+                                  ? 'Vertical setup completed! Your club is now live across the college.'
+                                  : 'Vertical setup marked complete.'
+                              );
+                              await Promise.all([loadClubs(), openManageModal()]);
+                            } catch (e: any) {
+                              setStatusBanner(e.message || 'Could not complete vertical setup.');
+                            }
+                          }}
+                        >
+                          <Text style={{ color: '#FFF', fontWeight: '800' }}>
+                            Complete Vertical Setup
+                          </Text>
+                        </TouchableOpacity>
+                      )
+                    )}
                   </View>
                 )}
               </View>

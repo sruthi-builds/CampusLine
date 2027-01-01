@@ -39,3 +39,27 @@ def verify_ticket_payload(payload: str) -> tuple[UUID, UUID, UUID] | None:
     if not hmac.compare_digest(payload.strip(), expected):
         return None
     return reg_id, event_id, user_id
+
+
+def sign_fest_pass_payload(purchase_id: UUID, fest_id: UUID, user_id: UUID) -> str:
+    """Sign an opaque HMAC-SHA256 QR token bound to a confirmed fest pass purchase."""
+    msg = f"clfp1.{purchase_id}.{fest_id}.{user_id}".encode()
+    sig = hmac.new(_get_key(), msg, hashlib.sha256).hexdigest()[:32]
+    return f"clfp1.{purchase_id}.{fest_id}.{user_id}.{sig}"
+
+
+def verify_fest_pass_payload(payload: str) -> tuple[UUID, UUID, UUID] | None:
+    """Verify a fest pass QR token in constant time; returns (purchase_id, fest_id, user_id) or None."""
+    parts = payload.strip().split(".")
+    if len(parts) != 5 or parts[0] != "clfp1":
+        return None
+    try:
+        purchase_id = UUID(parts[1])
+        fest_id = UUID(parts[2])
+        user_id = UUID(parts[3])
+    except ValueError:
+        return None
+    expected = sign_fest_pass_payload(purchase_id, fest_id, user_id)
+    if not hmac.compare_digest(payload.strip(), expected):
+        return None
+    return purchase_id, fest_id, user_id

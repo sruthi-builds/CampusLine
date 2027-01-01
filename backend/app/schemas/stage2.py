@@ -99,6 +99,8 @@ class ClubSummaryOut(BaseModel):
     payments_disabled: bool
     is_active: bool
     approval_status: Literal["pending_approval", "approved", "rejected"] = "approved"
+    verticals_configured: bool = False
+    verticals_configured_at: datetime | None = None
     joining_mode: ClubJoiningMode = "application"
     follower_count: int = 0
     member_count: int = 0

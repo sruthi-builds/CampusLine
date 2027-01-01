@@ -27,6 +27,7 @@ import type {
   PaymentTransactionOut,
   WalletTicketOut,
 } from '../api/types';
+import { FestPassDetailModal, getFestPassBadge } from '../components/FestPassDetailModal';
 import { LiquidGlassCard } from '../components/LiquidGlass';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { useAuth } from '../context/AuthContext';
@@ -38,9 +39,14 @@ const STATUS_STYLE: Record<string, { bg: string; label: string }> = {
   valid: { bg: '#059669', label: 'VALID PASS' },
   confirmed: { bg: '#059669', label: 'VALID PASS' },
   used: { bg: '#0284C7', label: 'ATTENDED · PUNCHED' },
+  checked_in: { bg: '#0284C7', label: 'CHECKED IN' },
+  completed: { bg: '#475569', label: 'COMPLETED' },
   cancelled: { bg: '#64748B', label: 'CANCELLED' },
   refunded: { bg: '#D97706', label: 'REFUNDED' },
   pending_payment: { bg: '#7C3AED', label: 'PAYMENT PENDING' },
+  payment_pending: { bg: '#7C3AED', label: 'PAYMENT PENDING' },
+  payment_failed: { bg: '#DC2626', label: 'PAYMENT FAILED' },
+  expired: { bg: '#B91C1C', label: 'EXPIRED' },
 };
 
 /**
@@ -64,6 +70,7 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
   const [festPasses, setFestPasses] = useState<FestPassPurchaseOut[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransactionOut[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [detailFestPass, setDetailFestPass] = useState<FestPassPurchaseOut | null>(null);
   const [offlineMode, setOfflineMode] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -337,31 +344,26 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
             {/* Purchased Fest Passes */}
             {festPasses.map((fp) => {
               const key = `fest_${fp.id}`;
-              const expanded = expandedId === key;
-              const st = STATUS_STYLE[fp.status] || STATUS_STYLE.valid;
+              const badge = getFestPassBadge(fp);
               return (
-                <TouchableOpacity key={key} activeOpacity={0.94} onPress={() => setExpandedId(expanded ? null : key)}>
+                <TouchableOpacity key={key} activeOpacity={0.94} onPress={() => setDetailFestPass(fp)}>
                   <LiquidGlassCard isDark={theme.isDark} radius={24} accentBorder="#7C3AED" style={{ overflow: 'hidden' }}>
                     <View style={[styles.passBand, { backgroundColor: '#6D28D9' }]}>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.passClub}>FEST PASS · {(fp.fest_name || 'COLLEGE FEST').toUpperCase()}</Text>
                         <Text style={styles.passTitle}>{fp.pass_name || 'Common Fest Pass'}</Text>
                       </View>
-                      <View style={[styles.statusPill, { backgroundColor: st.bg }]}>
-                        <Text style={styles.statusText}>{st.label}</Text>
+                      <View style={[styles.statusPill, { backgroundColor: badge.color }]}>
+                        <Text style={styles.statusText}>{badge.label}</Text>
                       </View>
                     </View>
                     <View style={styles.passBody}>
                       <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
                         {formatRupees(fp.amount_paise)} · {fp.selected_event_ids?.length || 0} linked sub-event(s)
                       </Text>
-                      {expanded && fp.qr_payload && (
-                        <View style={styles.qrSection}>
-                          <View style={styles.qrFrame}>
-                            <QrCodeSvg value={fp.qr_payload} size={172} />
-                          </View>
-                        </View>
-                      )}
+                      <Text style={{ fontSize: 11.5, color: theme.primary, fontWeight: '800', marginTop: 4 }}>
+                        Tap pass to view full details & QR
+                      </Text>
                     </View>
                   </LiquidGlassCard>
                 </TouchableOpacity>
@@ -411,6 +413,14 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
           )}
         </View>
       )}
+      <FestPassDetailModal
+        visible={Boolean(detailFestPass)}
+        passItem={detailFestPass}
+        timezone={tz}
+        fallbackHolderName={user?.name}
+        fallbackHolderEmail={user?.email}
+        onClose={() => setDetailFestPass(null)}
+      />
     </ScrollView>
   );
 };

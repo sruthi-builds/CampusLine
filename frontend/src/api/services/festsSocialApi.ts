@@ -144,6 +144,7 @@ export interface FestOut {
   id: string;
   name: string;
   description: string;
+  venue?: string;
   start_at: string;
   end_at: string;
   reg_close_at: string | null;
@@ -152,6 +153,7 @@ export interface FestOut {
   pass_price_paise: number;
   pass_capacity: number;
   is_published: boolean;
+  can_manage?: boolean;
   passes: FestPassOut[];
   sub_events: { id: string; title: string; tier: string | null; start_at: string; end_at: string }[];
 }
@@ -175,6 +177,9 @@ export interface FestPassPurchaseCreatedOut {
   pass_id: string;
   status: string;
   amount_paise: number;
+  reservation_expires_at?: string | null;
+  qr_payload?: string | null;
+  resumed?: boolean;
   payment_order: {
     provider: string;
     provider_order_id: string;
@@ -335,10 +340,36 @@ export const festsSocialApi = {
 
   listMyFestPasses: () => apiRequest<FestPassPurchaseOut[]>('/fests/my-passes'),
 
-  purchaseFestPass: (passId: string, selectedEventIds: string[] = []) =>
+  getMyFestPassDetail: (purchaseId: string) =>
+    apiRequest<FestPassPurchaseOut>(`/fests/my-passes/${encodeURIComponent(purchaseId)}`),
+
+  purchaseFestPass: (
+    passId: string,
+    selectedEventIds: string[] = [],
+    idempotencyKey?: string
+  ) =>
     apiRequest<FestPassPurchaseCreatedOut>(`/fests/passes/${encodeURIComponent(passId)}/purchase`, {
       method: 'POST',
-      body: { selected_event_ids: selectedEventIds },
+      body: {
+        selected_event_ids: selectedEventIds,
+        ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+      },
+    }),
+
+  scanFestPassQr: (festId: string, qrPayload: string) =>
+    apiRequest<{
+      status: string;
+      purchase_id: string;
+      fest_id: string;
+      fest_name: string;
+      pass_name: string;
+      holder_name: string;
+      holder_email: string;
+      checked_in_at: string;
+      checked_in_by: string;
+    }>(`/fests/${encodeURIComponent(festId)}/attendance/scan`, {
+      method: 'POST',
+      body: { qr_payload: qrPayload },
     }),
 
   cancelFestPassPurchase: (purchaseId: string) =>
