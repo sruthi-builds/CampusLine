@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCollegeTime, formatRupees, getUserTimezone } from '../api/http';
 import { eventsApi } from '../api/services/eventsApi';
 import { paymentsWalletApi } from '../api/services/paymentsWalletApi';
@@ -56,6 +57,7 @@ export const EventDetailModal: React.FC<Props> = ({
   const { theme } = useTheme();
   const { user } = useAuth();
   const { responsibilities, bumpDomain } = useSync();
+  const insets = useSafeAreaInsets();
   const tz = getUserTimezone(user);
 
   const [ev, setEv] = useState<EventOut | null>(null);
@@ -101,7 +103,7 @@ export const EventDetailModal: React.FC<Props> = ({
 
   const clubResp = useMemo(() => {
     if (!ev || !responsibilities) return null;
-    return responsibilities.club_roles.find((r) => r.club_id === ev.club_id) || null;
+    return responsibilities.club_roles?.find((r) => r.club_id === ev.club_id) || null;
   }, [ev, responsibilities]);
 
   const canManageEvent = useMemo(() => {
@@ -110,14 +112,14 @@ export const EventDetailModal: React.FC<Props> = ({
     if (clubResp) {
       if (['faculty_coordinator', 'club_head'].includes(clubResp.role)) return true;
       if (
-        clubResp.effective_capabilities.includes('manage_events') ||
-        clubResp.effective_capabilities.includes('create_activity')
+        clubResp.effective_capabilities?.includes('manage_events') ||
+        clubResp.effective_capabilities?.includes('create_activity')
       ) {
         return true;
       }
     }
     return Boolean(
-      responsibilities?.vertical_memberships.some(
+      responsibilities?.vertical_memberships?.some(
         (v) =>
           v.club_id === ev.club_id &&
           (v.delegated_permissions?.manage_events || v.delegated_permissions?.create_activity)
@@ -129,14 +131,14 @@ export const EventDetailModal: React.FC<Props> = ({
     if (!ev || !user) return false;
     if (canManageEvent) return true;
     if (clubResp?.role === 'faculty_advisor') return true;
-    if (clubResp?.effective_capabilities.includes('view_private')) return true;
+    if (clubResp?.effective_capabilities?.includes('view_private')) return true;
     return false;
   }, [ev, user, canManageEvent, clubResp]);
 
   const canScanThisEvent = useMemo(() => {
     if (!ev || !user || user.role === 'college_admin') return false;
-    if (responsibilities?.event_scanner_duties.some((d) => d.event_id === ev.id)) return true;
-    if (clubResp?.effective_capabilities.includes('scan_qr')) return true;
+    if (responsibilities?.event_scanner_duties?.some((d) => d.event_id === ev.id)) return true;
+    if (clubResp?.effective_capabilities?.includes('scan_qr')) return true;
     return false;
   }, [ev, user, responsibilities, clubResp]);
 
@@ -368,34 +370,20 @@ export const EventDetailModal: React.FC<Props> = ({
                 ? 'rgba(4, 10, 24, 0.14)'
                 : 'rgba(15, 23, 42, 0.08)'
               : theme.bg,
-            paddingTop: podGlassMode ? (Platform.OS === 'web' ? 28 : 42) : 0,
+            paddingTop: podGlassMode
+              ? Platform.OS === 'web'
+                ? 18
+                : Math.max(insets.top + 6, 48)
+              : 0,
             paddingHorizontal: podGlassMode ? 10 : 0,
-            paddingBottom: podGlassMode ? 14 : 0,
+            paddingBottom: podGlassMode
+              ? Platform.OS === 'web'
+                ? 14
+                : Math.max(insets.bottom + 8, 16)
+              : 0,
           },
         ]}
       >
-        {/* Top Panoramic Skyline Peek Strip when viewing from inside the London Eye Pod (§11) */}
-        {podGlassMode && (
-          <View style={styles.podPeekBar}>
-            <TouchableOpacity
-              onPress={onClose}
-              style={[
-                styles.podPeekPill,
-                {
-                  backgroundColor: theme.isDark ? 'rgba(8, 16, 36, 0.60)' : 'rgba(255, 255, 255, 0.72)',
-                  borderColor: podRimBorder,
-                },
-              ]}
-            >
-              <Ionicons name="aperture-outline" size={14} color={theme.isDark ? '#FDE68A' : '#0284C7'} />
-              <Text style={{ fontSize: 11, fontWeight: '900', color: theme.isDark ? '#F8FAFC' : '#0F172A' }}>
-                INSIDE LONDON EYE POD · LONDON SKYLINE LIVE
-              </Text>
-              <Ionicons name="close-circle" size={16} color={theme.textMuted} />
-            </TouchableOpacity>
-          </View>
-        )}
-
         <View
           style={[
             styles.podShell,
@@ -423,32 +411,54 @@ export const EventDetailModal: React.FC<Props> = ({
               {
                 backgroundColor: headerGlassBg,
                 borderBottomColor: podGlassMode ? podRimBorder : theme.border,
-                paddingTop: podGlassMode ? 14 : 48,
+                paddingTop: podGlassMode
+                  ? 14
+                  : Platform.OS === 'web'
+                    ? 16
+                    : Math.max(insets.top + 10, 48),
               },
             ]}
           >
             <TouchableOpacity
               onPress={onClose}
-              hitSlop={12}
+              hitSlop={10}
               accessibilityRole="button"
               accessibilityLabel="Back to events"
-              style={styles.backBtn}
+              style={[
+                styles.backBtn,
+                {
+                  backgroundColor: theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+                },
+              ]}
             >
-              <Ionicons name="arrow-back" size={22} color={theme.text} />
+              <Ionicons name="arrow-back" size={19} color={theme.text} />
               <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>Back</Text>
             </TouchableOpacity>
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 11, fontWeight: '900', color: ev?.accent_color || theme.primary }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                style={{
+                  fontSize: 11,
+                  fontWeight: '900',
+                  color: ev?.accent_color || theme.primary,
+                  letterSpacing: 0.6,
+                }}
+              >
                 {(ev?.club_name || 'EVENT').toUpperCase()}
               </Text>
-              <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }} numberOfLines={1}>
+              <Text
+                numberOfLines={2}
+                ellipsizeMode="tail"
+                style={{ fontSize: 17, fontWeight: '900', color: theme.text, lineHeight: 22 }}
+              >
                 {ev?.title || 'Loading...'}
               </Text>
             </View>
             {canManageEvent && ev && (
               <TouchableOpacity
                 onPress={() => setShowEditEvent(true)}
-                style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
+                style={[styles.miniBtn, { backgroundColor: theme.primarySoft, flexShrink: 0, alignSelf: 'flex-start' }]}
               >
                 <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Edit</Text>
               </TouchableOpacity>
@@ -1132,31 +1142,43 @@ export const EventDetailModal: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   modalBackdrop: { flex: 1 },
-  podPeekBar: { alignItems: 'center', marginBottom: 10 },
-  podPeekPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
   podShell: { flex: 1, overflow: 'hidden' },
   podGlassShell: {
-    borderRadius: 30,
+    borderRadius: 28,
     borderWidth: 1.4,
     maxWidth: 720,
     width: '100%',
     alignSelf: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.28,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 14,
+    ...(Platform.OS === 'web'
+      ? {
+          shadowColor: '#000',
+          shadowOpacity: 0.28,
+          shadowRadius: 24,
+          shadowOffset: { width: 0, height: 10 },
+        }
+      : { elevation: 14 }),
   },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 6, minHeight: 38, zIndex: 10 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 48,
+    paddingBottom: 14,
+    paddingHorizontal: 14,
+    borderBottomWidth: 1,
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    minHeight: 38,
+    borderRadius: 12,
+    flexShrink: 0,
+    alignSelf: 'flex-start',
+    zIndex: 10,
+  },
   subTabRow: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 8 },
   subTab: { flex: 1, paddingVertical: 11, alignItems: 'center' },
   body: { padding: 16, paddingBottom: 48, maxWidth: 680, width: '100%', alignSelf: 'center' },

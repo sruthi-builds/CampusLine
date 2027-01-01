@@ -582,6 +582,25 @@ export const Scene3DViewport: React.FC<Props> = ({
     const profileConfig = resolveGraphicsProfileConfig(activeProfile, softnessRef.current);
     setGlobalTextureAnisotropy(profileConfig.anisotropy);
 
+    // Explicit iOS OpenGL ES 3.0 Metal capability handling:
+    // Our 3D pipeline (CinematicPostProcessor + precomputed .cub PMREM atlases) strictly uses
+    // RGBA8 UnsignedByteType render targets when EXT_color_buffer_float is unavailable.
+    // However, Three.js 0.174 calls extensions.get('EXT_color_buffer_float') inside
+    // WebGLTextures.getInternalFormat() whenever a SkinnedMesh bone DataTexture (RGBA32F,
+    // which is sampled-only and core in OpenGL ES 3.0) uploads, triggering a spurious warnOnce.
+    // Return null cleanly without spamming the warning while keeping extensions.has() === false.
+    (renderer as unknown as { __hasColorBufferFloat?: boolean }).__hasColorBufferFloat =
+      glCaps.hasColorBufferFloat;
+    if (!glCaps.hasColorBufferFloat && renderer.extensions && typeof renderer.extensions.get === 'function') {
+      const origExtGet = renderer.extensions.get.bind(renderer.extensions);
+      renderer.extensions.get = ((name: string) => {
+        if (name === 'EXT_color_buffer_float' || name === 'EXT_color_buffer_half_float') {
+          return null;
+        }
+        return origExtGet(name);
+      }) as typeof renderer.extensions.get;
+    }
+
     renderer.setPixelRatio(1); // expo-gl drawingBuffer is already native device pixels
     renderer.setSize(w, h, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;

@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   cacheFestPasses,
   cacheWalletTickets,
@@ -63,6 +64,7 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
   const { user } = useAuth();
   const { gyroEnabled } = useGraphicsSettings();
   const { domainTicks } = useSync();
+  const insets = useSafeAreaInsets();
   const tz = getUserTimezone(user);
 
   const [section, setSection] = useState<'passes' | 'transactions'>('passes');
@@ -156,19 +158,31 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: theme.bg }}
-      contentContainerStyle={styles.container}
+      contentContainerStyle={[
+        styles.container,
+        {
+          paddingTop: Platform.OS === 'web' ? 20 : Math.max(insets.top + 10, 52),
+          paddingBottom: Math.max(insets.bottom, 12) + 108,
+        },
+      ]}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadWallet()} />}
     >
       <View style={styles.header}>
-        <View>
-          <Text style={{ fontSize: 10.5, fontWeight: '900', color: theme.accent, letterSpacing: 1.4 }}>
-            HOLOGRAPHIC BOARDING PASSES & QR
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text
+            style={{ fontSize: 10.5, fontWeight: '900', color: theme.accent, letterSpacing: 1.1 }}
+            numberOfLines={2}
+          >
+            HOLOGRAPHIC BOARDING PASSES &amp; QR
           </Text>
           <Text style={{ fontSize: 28, fontWeight: '900', color: theme.text }}>Wallet</Text>
         </View>
         <View style={[styles.offlineBadge, { backgroundColor: offlineMode ? '#D97706' : 'rgba(5,150,105,0.16)' }]}>
           <Ionicons name={offlineMode ? 'cloud-offline' : 'shield-checkmark'} size={14} color={offlineMode ? '#FFF' : '#059669'} />
-          <Text style={{ color: offlineMode ? '#FFF' : '#059669', fontWeight: '800', fontSize: 11 }}>
+          <Text
+            numberOfLines={1}
+            style={{ color: offlineMode ? '#FFF' : '#059669', fontWeight: '800', fontSize: 11 }}
+          >
             {offlineMode ? 'Offline Cache' : 'Offline Ready'}
           </Text>
         </View>
@@ -300,13 +314,15 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
                       </View>
 
                       <View style={styles.fieldRow}>
-                        <View style={{ flex: 1 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.fieldLabel}>PASS HOLDER</Text>
-                          <Text style={[styles.fieldVal, { color: theme.text }]}>{holderDisplay}</Text>
+                          <Text style={[styles.fieldVal, { color: theme.text }]} numberOfLines={2}>
+                            {holderDisplay}
+                          </Text>
                         </View>
-                        <View style={{ alignItems: 'flex-end' }}>
+                        <View style={{ alignItems: 'flex-end', flexShrink: 1, maxWidth: '48%' }}>
                           <Text style={styles.fieldLabel}>PRICE / OD</Text>
-                          <Text style={[styles.fieldVal, { color: theme.text }]}>
+                          <Text style={[styles.fieldVal, { color: theme.text, textAlign: 'right' }]} numberOfLines={2}>
                             {formatRupees(t.amount_paise, t.currency)} {t.od_marked ? '· OD MARKED ✓' : t.od_eligible ? '· OD ✓' : ''}
                           </Text>
                         </View>
@@ -427,8 +443,8 @@ export const WalletScreen: React.FC<{ refreshTick: number }> = ({ refreshTick })
 
 const styles = StyleSheet.create({
   container: { padding: 16, paddingTop: 52, paddingBottom: 110, maxWidth: 560, width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  offlineBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 12 },
+  offlineBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, flexShrink: 0 },
   segmentRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   segmentBtn: { flex: 1, paddingVertical: 10, borderRadius: 14, borderWidth: 1.2, alignItems: 'center' },
   emptyBox: { padding: 34, alignItems: 'center' },

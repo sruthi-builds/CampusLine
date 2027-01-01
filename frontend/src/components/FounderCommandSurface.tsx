@@ -379,11 +379,14 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     overflow: 'hidden',
-    shadowColor: '#020617',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.28,
-    shadowRadius: 20,
-    elevation: 8,
+    ...(Platform.OS === 'web'
+      ? {
+          shadowColor: '#020617',
+          shadowOffset: { width: 0, height: 10 },
+          shadowOpacity: 0.28,
+          shadowRadius: 20,
+        }
+      : { elevation: 8 }),
   },
   cardPadded: {
     padding: 18,

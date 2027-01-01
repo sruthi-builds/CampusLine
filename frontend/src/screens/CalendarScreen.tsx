@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -461,7 +462,18 @@ const styles = StyleSheet.create({
   tabChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999, borderWidth: 1 },
   addBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
   dayCell: { width: 56, height: 70, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.10, shadowRadius: 8, elevation: 3 },
-  agendaRow: { flexDirection: 'row', borderRadius: 18, borderWidth: 1, overflow: 'hidden', padding: 13, gap: 12, alignItems: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14, elevation: 5 },
+  agendaRow: {
+    flexDirection: 'row',
+    borderRadius: 18,
+    borderWidth: 1,
+    overflow: 'hidden',
+    padding: 13,
+    gap: 12,
+    alignItems: 'center',
+    ...(Platform.OS === 'web'
+      ? { shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14 }
+      : { elevation: 5 }),
+  },
   colorBar: { width: 5, height: '100%', minHeight: 48, borderRadius: 4 },
   emptyCard: { borderRadius: 20, padding: 26, borderWidth: 1, alignItems: 'center' },
   backdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.55)', justifyContent: 'flex-end' },

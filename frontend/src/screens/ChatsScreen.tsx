@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCollegeTime, getUserTimezone } from '../api/http';
 import { forumsDmApi } from '../api/services/forumsDmApi';
 import type {
@@ -39,7 +43,23 @@ export const ChatsScreen: React.FC = () => {
   const { theme } = useTheme();
   const { user } = useAuth();
   const { domainTicks, bumpDomain } = useSync();
+  const insets = useSafeAreaInsets();
   const tz = getUserTimezone(user);
+
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const msgListRef = useRef<React.ComponentRef<typeof FlatList<DmMessageOut>> | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const subShow = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const subHide = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
 
   const [segment, setSegment] = useState<'chats' | 'requests' | 'people'>('chats');
   const [search, setSearch] = useState('');
@@ -218,25 +238,56 @@ export const ChatsScreen: React.FC = () => {
 
   // ---------------- ACTIVE LIVE 1:1 DM THREAD ----------------
   if (activeThread) {
+    const tabBarReserve = Math.max(insets.bottom, Platform.OS === 'ios' ? 14 : 12) + 74;
+    const composerBottomPad =
+      keyboardVisible && Platform.OS !== 'web' ? 10 : tabBarReserve;
+
     return (
-      <View style={{ flex: 1, backgroundColor: theme.bg }}>
-        <View style={[styles.header, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
-          <TouchableOpacity onPress={() => { setActiveThread(null); void loadThreadsAndRequests(); }}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: theme.bg }}
+        behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
+        keyboardVerticalOffset={0}
+      >
+        <View
+          style={[
+            styles.header,
+            {
+              backgroundColor: theme.bgElevated,
+              borderBottomColor: theme.border,
+              paddingTop: Platform.OS === 'web' ? 16 : Math.max(insets.top + 8, 48),
+            },
+          ]}
+        >
+          <TouchableOpacity
+            onPress={() => {
+              Keyboard.dismiss();
+              setActiveThread(null);
+              void loadThreadsAndRequests();
+            }}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Back to Direct Messages"
+            style={{ padding: 4, flexShrink: 0 }}
+          >
             <Ionicons name="arrow-back" size={22} color={theme.text} />
           </TouchableOpacity>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setShowMemberCard((v) => !v)}>
+          <TouchableOpacity
+            style={{ flex: 1, minWidth: 0 }}
+            onPress={() => setShowMemberCard((v) => !v)}
+          >
             <Text style={{ fontSize: 16.5, fontWeight: '900', color: theme.text }} numberOfLines={1}>
               {activeThread.peer_name}
             </Text>
-            <Text style={{ fontSize: 11, color: theme.textMuted }}>
+            <Text style={{ fontSize: 11, color: theme.textMuted }} numberOfLines={1}>
               {activeThread.peer_role} · {wsState === 'connected' ? 'Live' : wsState} · Tap for member card
             </Text>
           </TouchableOpacity>
-          <View style={{ flexDirection: 'row', gap: 12 }}>
-            <TouchableOpacity onPress={() => void handleBlockActivePeer()}>
+          <View style={{ flexDirection: 'row', gap: 12, flexShrink: 0 }}>
+            <TouchableOpacity onPress={() => void handleBlockActivePeer()} hitSlop={8}>
               <Ionicons name="ban-outline" size={20} color="#DC2626" />
             </TouchableOpacity>
             <TouchableOpacity
+              hitSlop={8}
               onPress={async () => {
                 try {
                   await forumsDmApi.reportAccount(
@@ -271,9 +322,18 @@ export const ChatsScreen: React.FC = () => {
         )}
 
         <FlatList
+          ref={msgListRef}
+          style={{ flex: 1 }}
           data={messages}
           keyExtractor={(m) => m.id}
-          contentContainerStyle={{ padding: 14, gap: 8, paddingBottom: 24 }}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          onContentSizeChange={() => {
+            if (messages.length > 0) {
+              msgListRef.current?.scrollToEnd({ animated: false });
+            }
+          }}
+          contentContainerStyle={{ padding: 14, gap: 8, paddingBottom: 20, flexGrow: 1 }}
           renderItem={({ item }) => {
             const mine = item.sender_user_id === user?.id;
             return (
@@ -296,6 +356,7 @@ export const ChatsScreen: React.FC = () => {
                     )}
                     {!mine && (
                       <TouchableOpacity
+                        hitSlop={8}
                         onPress={async () => {
                           try {
                             await forumsDmApi.reportMessage(item.id, 'Reported DM message');
@@ -316,33 +377,69 @@ export const ChatsScreen: React.FC = () => {
         />
 
         {activeThread.is_blocked ? (
-          <View style={[styles.composer, { backgroundColor: theme.bgElevated, justifyContent: 'center' }]}>
+          <View
+            style={[
+              styles.composer,
+              {
+                backgroundColor: theme.bgElevated,
+                borderTopColor: theme.border,
+                justifyContent: 'center',
+                paddingBottom: composerBottomPad,
+              },
+            ]}
+          >
             <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 12.5 }}>
               Messaging is disabled because a block is active.
             </Text>
           </View>
         ) : (
-          <View style={[styles.composer, { backgroundColor: theme.bgElevated, borderTopColor: theme.border }]}>
+          <View
+            style={[
+              styles.composer,
+              {
+                backgroundColor: theme.bgElevated,
+                borderTopColor: theme.border,
+                paddingBottom: composerBottomPad,
+              },
+            ]}
+          >
             <TextInput
               value={draft}
               onChangeText={setDraft}
               placeholder="Write a message..."
               placeholderTextColor={theme.textMuted}
+              returnKeyType="send"
+              blurOnSubmit={false}
               style={[styles.input, { color: theme.text, backgroundColor: theme.card, borderColor: theme.border }]}
               onSubmitEditing={() => void handleSendDm()}
             />
-            <TouchableOpacity onPress={() => void handleSendDm()} style={styles.sendBtn}>
+            <TouchableOpacity
+              onPress={() => void handleSendDm()}
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
+              style={styles.sendBtn}
+            >
               <Ionicons name="send" size={18} color="#FFF" />
             </TouchableOpacity>
           </View>
         )}
-      </View>
+      </KeyboardAvoidingView>
     );
   }
 
   // ---------------- CONSENT DM HUB ----------------
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      style={{ flex: 1, backgroundColor: theme.bg }}
+      contentContainerStyle={[
+        styles.container,
+        {
+          paddingTop: Platform.OS === 'web' ? 20 : Math.max(insets.top + 10, 50),
+          paddingBottom: Math.max(insets.bottom, 12) + 104,
+        },
+      ]}
+      keyboardShouldPersistTaps="handled"
+    >
       <View style={styles.topRow}>
         <View>
           <Text style={{ fontSize: 11, fontWeight: '900', color: theme.accent, letterSpacing: 1.2 }}>

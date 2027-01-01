@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -10,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiError, formatCollegeTime, getUserTimezone } from '../api/http';
 import { IMAGE_UPLOAD_RULE, pickLocalFile } from '../api/multipart';
 import { festsSocialApi, ProfileMeOut } from '../api/services/festsSocialApi';
@@ -65,6 +67,7 @@ const fromLines = (t: string) =>
 export const ProfileScreen: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const { user, logout, offlineMode, refreshUser } = useAuth();
+  const insets = useSafeAreaInsets();
   const {
     profile: gfxProfile,
     shadowSoftness,
@@ -257,7 +260,16 @@ export const ProfileScreen: React.FC = () => {
   );
 
   const content = !user ? null : (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.container}>
+    <ScrollView
+      style={{ flex: 1, backgroundColor: theme.bg }}
+      contentContainerStyle={[
+        styles.container,
+        {
+          paddingTop: Platform.OS === 'web' ? 20 : Math.max(insets.top + 10, 50),
+          paddingBottom: Math.max(insets.bottom, 12) + 108,
+        },
+      ]}
+    >
       {offlineMode && (
         <Text style={{ color: theme.warning, fontWeight: '800', fontSize: 12 }}>
           Offline mode — editing is disabled until you reconnect.
@@ -371,12 +383,48 @@ export const ProfileScreen: React.FC = () => {
                 gap: 8,
               }}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  width: '100%',
+                }}
+              >
+                <Text
+                  style={{
+                    flex: 1,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    fontSize: 12.5,
+                    fontWeight: '900',
+                    color: theme.text,
+                  }}
+                >
                   CampusLine Student Identity QR
                 </Text>
-                <TouchableOpacity onPress={() => void loadIdentityQr()}>
-                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: theme.primary }}>Refresh</Text>
+                <TouchableOpacity
+                  onPress={() => void loadIdentityQr()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh Student Identity QR"
+                  hitSlop={6}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    minHeight: 32,
+                    borderRadius: 999,
+                    backgroundColor: theme.primarySoft,
+                    flexShrink: 0,
+                  }}
+                >
+                  <Ionicons name="refresh" size={13} color={theme.primary} />
+                  <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '800', color: theme.primary }}>
+                    Refresh
+                  </Text>
                 </TouchableOpacity>
               </View>
               {identityQrLoading ? (
@@ -522,16 +570,27 @@ export const ProfileScreen: React.FC = () => {
       {/* Global 3D Graphics Engine & Appearance Settings (HIGH / ULTRA + Independent PCF + Gyro + Spatial Audio) */}
       {(
         <LiquidGlassCard isDark={theme.isDark} radius={24} contentStyle={{ padding: 16, gap: 12 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <View>
-              <Text style={{ fontSize: 10, fontWeight: '900', color: theme.accent, letterSpacing: 1.2 }}>
-                APPEARANCE & 3D ENGINE
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 145 }}>
+              <Text style={{ fontSize: 10, fontWeight: '900', color: theme.accent, letterSpacing: 1.0 }}>
+                APPEARANCE &amp; 3D ENGINE
               </Text>
               <Text style={[styles.secHead, { color: theme.text, marginBottom: 0 }]}>Graphics Quality</Text>
             </View>
-            <TouchableOpacity onPress={toggleTheme} style={[styles.pillBtn, { backgroundColor: theme.primarySoft }]}>
+            <TouchableOpacity
+              onPress={toggleTheme}
+              style={[styles.pillBtn, { backgroundColor: theme.primarySoft, flexShrink: 0 }]}
+            >
               <Ionicons name={theme.isDark ? 'moon' : 'sunny'} size={15} color={theme.accent} />
-              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 11.5 }}>
+              <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '800', fontSize: 11.5 }}>
                 {theme.isDark ? 'Night Gold' : 'Morning Silver'}
               </Text>
             </TouchableOpacity>
@@ -576,7 +635,7 @@ export const ProfileScreen: React.FC = () => {
                     },
                   ]}
                 >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
                     <Ionicons name={opt.icon} size={18} color={active ? opt.accent : theme.textMuted} />
                     {active && (
                       <View style={{ backgroundColor: opt.accent, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
@@ -594,19 +653,19 @@ export const ProfileScreen: React.FC = () => {
           </View>
 
           {/* Independent Shadow Softness (PCF Filter Radius) */}
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1 }}>
+          <View style={[styles.switchRow, { flexWrap: 'wrap' }]}>
+            <View style={{ flex: 1, minWidth: 150 }}>
               <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>PCF Shadow Softness</Text>
               <Text style={{ color: theme.textMuted, fontSize: 11 }}>Independent from shadow resolution</Text>
             </View>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
+            <View style={{ flexDirection: 'row', gap: 6, flexShrink: 0 }}>
               {(['soft', 'crisp'] as const).map((mode) => (
                 <TouchableOpacity
                   key={mode}
                   onPress={() => setShadowSoftness(mode)}
                   style={{
                     paddingHorizontal: 10,
-                    paddingVertical: 5,
+                    paddingVertical: 6,
                     borderRadius: 999,
                     backgroundColor: shadowSoftness === mode ? theme.primary : theme.bgElevated,
                     borderWidth: 1,
@@ -622,13 +681,13 @@ export const ProfileScreen: React.FC = () => {
           </View>
 
           <View style={styles.switchRow}>
-            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Gyroscope 3D Parallax (≤ 4°)</Text>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1, minWidth: 0 }}>Gyroscope 3D Parallax (≤ 4°)</Text>
             <Switch value={gyroEnabled} onValueChange={setGyroEnabled} />
           </View>
 
           <View style={styles.switchRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>Spatial Station & Railway Audio</Text>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>Spatial Station &amp; Railway Audio</Text>
               <Text style={{ color: theme.textMuted, fontSize: 11 }}>
                 {soundEnabled
                   ? `3D Alpine ambience active · Volume ${Math.round(soundVolume * 100)}%`
@@ -639,25 +698,40 @@ export const ProfileScreen: React.FC = () => {
           </View>
 
           {soundEnabled && (
-            <View style={styles.switchRow}>
-              <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>Master Volume</Text>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
+            <View style={{ gap: 8 }}>
+              <View style={styles.switchRow}>
+                <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>Master Volume</Text>
+                <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800' }}>
+                  {Math.round(soundVolume * 100)}%
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 6, width: '100%' }}>
                 {[0.25, 0.5, 0.75, 1.0].map((v) => {
                   const selected = Math.abs(soundVolume - v) < 0.08;
                   return (
                     <TouchableOpacity
                       key={v}
                       onPress={() => setSoundVolume(v)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Set master volume to ${Math.round(v * 100)} percent`}
+                      accessibilityState={{ selected }}
                       style={{
-                        paddingHorizontal: 9,
-                        paddingVertical: 4,
+                        flex: 1,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        minHeight: 34,
+                        paddingHorizontal: 6,
+                        paddingVertical: 6,
                         borderRadius: 999,
                         backgroundColor: selected ? theme.primary : theme.bgElevated,
                         borderWidth: 1,
                         borderColor: selected ? theme.primary : theme.border,
                       }}
                     >
-                      <Text style={{ color: selected ? '#FFF' : theme.text, fontSize: 10.5, fontWeight: '800' }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: selected ? '#FFF' : theme.text, fontSize: 11, fontWeight: '800' }}
+                      >
                         {Math.round(v * 100)}%
                       </Text>
                     </TouchableOpacity>
@@ -703,10 +777,28 @@ export const ProfileScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { padding: 16, paddingTop: 50, paddingBottom: 110, gap: 14, maxWidth: 620, width: '100%', alignSelf: 'center' },
-  heroCard: { borderRadius: 26, borderWidth: 1.2, overflow: 'hidden', shadowColor: '#020617', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.18, shadowRadius: 20, elevation: 8 },
+  heroCard: {
+    borderRadius: 26,
+    borderWidth: 1.2,
+    overflow: 'hidden',
+    ...(Platform.OS === 'web'
+      ? { shadowColor: '#020617', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.18, shadowRadius: 20 }
+      : { elevation: 8 }),
+  },
   coverBand: { height: 84 },
-  avatarRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingHorizontal: 18, marginTop: -36, marginBottom: 10 },
-  bigAvatar: { width: 72, height: 72, borderRadius: 36, borderWidth: 4, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 12, elevation: 6 },
+  avatarRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 8, paddingHorizontal: 18, marginTop: -36, marginBottom: 10 },
+  bigAvatar: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    borderWidth: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    ...(Platform.OS === 'web'
+      ? { shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 12 }
+      : { elevation: 6 }),
+  },
   avatarBusy: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(2,6,23,0.5)', alignItems: 'center', justifyContent: 'center' },
   pillBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999 },
   badge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },

@@ -1483,31 +1483,62 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
       {/* Handed Torn Ticket Sheet (Follow / Join / Apply / Enter Platform) */}
       <Modal visible={Boolean(ticketClub)} transparent animationType="fade" onRequestClose={() => setTicketClub(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.bgElevated, borderColor: ticketClub?.ticket_color || theme.primary, borderWidth: 2 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 10, fontWeight: '900', color: ticketClub?.ticket_color || theme.primary, letterSpacing: 1.4 }}>
-                TORN CLUB TICKET · ADMIT ONE
-              </Text>
-              {ticketClub && (
-                <TouchableOpacity
-                  onPress={async () => {
-                    try {
-                      if (ticketClub.is_following) await clubsApi.unfollowClub(ticketClub.id);
-                      else await clubsApi.followClub(ticketClub.id);
-                      setTicketClub({ ...ticketClub, is_following: !ticketClub.is_following });
-                      void loadClubs();
-                    } catch {}
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: theme.bgElevated,
+                borderColor: ticketClub?.ticket_color || theme.primary,
+                borderWidth: 2,
+                maxHeight: '88%',
+                overflow: 'hidden',
+              },
+            ]}
+          >
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <Text
+                  style={{
+                    flex: 1,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    fontSize: 10,
+                    fontWeight: '900',
+                    color: ticketClub?.ticket_color || theme.primary,
+                    letterSpacing: 1.1,
                   }}
-                  style={[styles.miniPill, { backgroundColor: ticketClub.is_following ? theme.primary : theme.primarySoft }]}
                 >
-                  <Text style={{ color: ticketClub.is_following ? '#FFF' : theme.primary, fontWeight: '800', fontSize: 11 }}>
-                    {ticketClub.is_following ? 'Following ✓' : '+ Follow'}
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-            <Text style={{ fontSize: 22, fontWeight: '900', color: theme.text, marginTop: 4 }}>{ticketClub?.name}</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4, lineHeight: 19 }}>
+                  TORN CLUB TICKET · ADMIT ONE
+                </Text>
+                {ticketClub && (
+                  <TouchableOpacity
+                    onPress={async () => {
+                      try {
+                        if (ticketClub.is_following) await clubsApi.unfollowClub(ticketClub.id);
+                        else await clubsApi.followClub(ticketClub.id);
+                        setTicketClub({ ...ticketClub, is_following: !ticketClub.is_following });
+                        void loadClubs();
+                      } catch {}
+                    }}
+                    style={[
+                      styles.miniPill,
+                      {
+                        flexShrink: 0,
+                        backgroundColor: ticketClub.is_following ? theme.primary : theme.primarySoft,
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: ticketClub.is_following ? '#FFF' : theme.primary, fontWeight: '800', fontSize: 11 }}
+                    >
+                      {ticketClub.is_following ? 'Following ✓' : '+ Follow'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+              <Text style={{ fontSize: 22, fontWeight: '900', color: theme.text, marginTop: 6 }}>{ticketClub?.name}</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4, lineHeight: 19 }}>
               {ticketClub?.description || ticketClub?.short_tagline}
             </Text>
 
@@ -1787,16 +1818,31 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
               )}
 
               <TouchableOpacity
-                style={[styles.btn, { backgroundColor: theme.primary }]}
+                style={[
+                  styles.btn,
+                  {
+                    backgroundColor: theme.primary,
+                    flexDirection: 'row',
+                    gap: 8,
+                    paddingHorizontal: 16,
+                  },
+                ]}
                 onPress={() => ticketClub && void enterClubPlatform(ticketClub)}
               >
-                <Text style={{ color: '#FFF', fontWeight: '900' }}>Step onto Club Platform & Train →</Text>
+                <Text
+                  numberOfLines={2}
+                  style={{ color: '#FFF', fontWeight: '900', fontSize: 14, flexShrink: 1, textAlign: 'center' }}
+                >
+                  Step onto Club Platform &amp; Train
+                </Text>
+                <Ionicons name="arrow-forward" size={16} color="#FFF" style={{ flexShrink: 0 }} />
               </TouchableOpacity>
 
               <TouchableOpacity style={{ alignSelf: 'center', padding: 6 }} onPress={() => setTicketClub(null)}>
                 <Text style={{ color: theme.textMuted, fontWeight: '700' }}>Back to Ticket Counter</Text>
               </TouchableOpacity>
             </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>

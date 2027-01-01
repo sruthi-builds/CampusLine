@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   Modal,
   Platform,
   ScrollView,
@@ -11,6 +12,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCollegeTime, getUserTimezone } from './src/api/http';
 import { notificationsApi } from './src/api/services/notificationsApi';
 import type { NotificationOut } from './src/api/types';
@@ -51,6 +53,21 @@ const MainShell: React.FC = () => {
     refreshUnreadCount,
     bumpDomain,
   } = useSync();
+
+  const insets = useSafeAreaInsets();
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const subShow = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const subHide = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
 
   const [activeTab, setActiveTab] = useState<MainTab>('events');
   const [clubFilter, setClubFilter] = useState<{ id: string; name: string } | null>(null);
@@ -277,46 +294,55 @@ const MainShell: React.FC = () => {
         </View>
       )}
 
-      {/* Floating Apple Liquid Glass Bottom Tab Bar */}
-      <View style={styles.tabBarOuter} pointerEvents="box-none" collapsable={false}>
-        <LiquidGlassCard
-          isDark={theme.isDark}
-          radius={26}
-          intensity={50}
-          style={styles.tabBarShell}
-          contentStyle={styles.tabBar}
+      {/* Floating Apple Liquid Glass Bottom Tab Bar (hidden while native keyboard is open) */}
+      {!(keyboardVisible && Platform.OS !== 'web') && (
+        <View
+          style={[
+            styles.tabBarOuter,
+            { bottom: Math.max(insets.bottom, Platform.OS === 'ios' ? 14 : 12) },
+          ]}
+          pointerEvents="box-none"
+          collapsable={false}
         >
-          {tabs.map((t) => {
-            const active = activeTab === t.key;
-            return (
-              <TouchableOpacity
-                key={t.key}
-                onPress={() => setActiveTab(t.key)}
-                style={styles.tabItem}
-                hitSlop={{ top: 6, bottom: 8, left: 2, right: 2 }}
-                accessibilityRole="tab"
-                accessibilityLabel={t.label}
-                accessibilityState={{ selected: active }}
-              >
-                <Ionicons name={t.icon} size={20} color={active ? theme.primary : theme.textMuted} />
-                <Text
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.78}
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: active ? '900' : '700',
-                    color: active ? theme.primary : theme.textMuted,
-                    marginTop: 2,
-                  }}
+          <LiquidGlassCard
+            isDark={theme.isDark}
+            radius={26}
+            intensity={50}
+            style={styles.tabBarShell}
+            contentStyle={styles.tabBar}
+          >
+            {tabs.map((t) => {
+              const active = activeTab === t.key;
+              return (
+                <TouchableOpacity
+                  key={t.key}
+                  onPress={() => setActiveTab(t.key)}
+                  style={styles.tabItem}
+                  hitSlop={{ top: 6, bottom: 8, left: 2, right: 2 }}
+                  accessibilityRole="tab"
+                  accessibilityLabel={t.label}
+                  accessibilityState={{ selected: active }}
                 >
-                  {t.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </LiquidGlassCard>
-      </View>
+                  <Ionicons name={t.icon} size={20} color={active ? theme.primary : theme.textMuted} />
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                    style={{
+                      fontSize: 9.5,
+                      fontWeight: active ? '900' : '700',
+                      color: active ? theme.primary : theme.textMuted,
+                      marginTop: 2,
+                    }}
+                  >
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </LiquidGlassCard>
+        </View>
+      )}
 
       {/* Shared Modals */}
       <EventDetailModal
@@ -463,15 +489,17 @@ const MainShell: React.FC = () => {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <GraphicsSettingsProvider>
-        <AuthProvider>
-          <SyncProvider>
-            <MainShell />
-          </SyncProvider>
-        </AuthProvider>
-      </GraphicsSettingsProvider>
-    </ThemeProvider>
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <GraphicsSettingsProvider>
+          <AuthProvider>
+            <SyncProvider>
+              <MainShell />
+            </SyncProvider>
+          </AuthProvider>
+        </GraphicsSettingsProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }
 

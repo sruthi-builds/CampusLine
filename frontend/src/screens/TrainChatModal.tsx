@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCollegeTime, getUserTimezone } from '../api/http';
 import { forumsDmApi } from '../api/services/forumsDmApi';
 import type { DirectoryUserOut, ForumMemberOut, ForumMessageOut, ForumOut } from '../api/types';
@@ -51,7 +53,22 @@ export const TrainChatModal: React.FC<Props> = ({
   const { theme } = useTheme();
   const { user } = useAuth();
   const { soundEnabled, setSoundEnabled } = useGraphicsSettings();
+  const insets = useSafeAreaInsets();
   const tz = getUserTimezone(user);
+
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const subShow = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const subHide = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
 
   const [messages, setMessages] = useState<UiForumMessage[]>([]);
   const [members, setMembers] = useState<ForumMemberOut[]>([]);
@@ -332,7 +349,12 @@ export const TrainChatModal: React.FC<Props> = ({
                 {
                   backgroundColor: theme.bgElevated,
                   borderTopColor: theme.border,
-                  paddingBottom: !renderOwnBackdrop ? (Platform.OS === 'ios' ? 92 : 86) : 20,
+                  paddingBottom:
+                    keyboardVisible && Platform.OS !== 'web'
+                      ? 10
+                      : !renderOwnBackdrop
+                        ? Math.max(insets.bottom, Platform.OS === 'ios' ? 14 : 12) + 74
+                        : Math.max(insets.bottom + 8, 20),
                 },
               ]}
             >
@@ -341,6 +363,8 @@ export const TrainChatModal: React.FC<Props> = ({
                 onChangeText={setDraft}
                 placeholder="Write a message on the express..."
                 placeholderTextColor={theme.textMuted}
+                returnKeyType="send"
+                blurOnSubmit={false}
                 style={[styles.input, { color: theme.text, backgroundColor: theme.card, borderColor: theme.border }]}
                 onSubmitEditing={() => void sendMessage()}
               />
@@ -355,7 +379,10 @@ export const TrainChatModal: React.FC<Props> = ({
                 {
                   backgroundColor: theme.bgElevated,
                   justifyContent: 'center',
-                  paddingBottom: !renderOwnBackdrop ? (Platform.OS === 'ios' ? 92 : 86) : 20,
+                  paddingBottom:
+                    !renderOwnBackdrop
+                      ? Math.max(insets.bottom, Platform.OS === 'ios' ? 14 : 12) + 74
+                      : Math.max(insets.bottom + 8, 20),
                 },
               ]}
             >

@@ -212,11 +212,14 @@ const styles = StyleSheet.create({
   cardOuter: {
     borderWidth: 1.25,
     overflow: 'hidden',
-    shadowColor: '#020617',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.24,
-    shadowRadius: 20,
-    elevation: 10,
+    ...(Platform.OS === 'web'
+      ? {
+          shadowColor: '#020617',
+          shadowOffset: { width: 0, height: 10 },
+          shadowOpacity: 0.24,
+          shadowRadius: 20,
+        }
+      : { elevation: 10 }),
   },
   innerSpecular: {
     position: 'absolute',
@@ -240,11 +243,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     paddingVertical: 8,
     minHeight: 38,
-    shadowColor: '#020617',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.16,
-    shadowRadius: 10,
-    elevation: 4,
+    ...(Platform.OS === 'web'
+      ? {
+          shadowColor: '#020617',
+          shadowOffset: { width: 0, height: 4 },
+          shadowOpacity: 0.16,
+          shadowRadius: 10,
+        }
+      : { elevation: 4 }),
   },
   flapRow: {
     flexDirection: 'row',
