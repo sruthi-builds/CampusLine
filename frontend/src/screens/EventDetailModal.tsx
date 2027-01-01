@@ -25,10 +25,8 @@ import type {
   SheetVersionOut,
 } from '../api/types';
 import { AuthImage } from '../components/AuthImage';
-import { ClubHeadStudentQrScannerModal } from '../components/ClubHeadStudentQrScannerModal';
 import { ParachuteBookingOverlay } from '../components/art/ParachuteBookingOverlay';
 import { QrCameraScannerModal } from '../components/QrCameraScannerModal';
-import { QrCodeSvg } from '../components/QrCodeSvg';
 import { CheckoutModalPayload, RazorpayCheckoutModal } from '../components/RazorpayCheckoutModal';
 import { ScannerRosterModal } from '../components/ScannerRosterModal';
 import { useAuth } from '../context/AuthContext';
@@ -92,7 +90,6 @@ export const EventDetailModal: React.FC<Props> = ({
 
   // Nested modals (Live QR Scanner, Scanner Roster, Edit Event)
   const [showQrScanner, setShowQrScanner] = useState(false);
-  const [showHeadQrScanner, setShowHeadQrScanner] = useState(false);
   const [showScannerRoster, setShowScannerRoster] = useState(false);
   const [showEditEvent, setShowEditEvent] = useState(false);
 
@@ -145,12 +142,7 @@ export const EventDetailModal: React.FC<Props> = ({
     return false;
   }, [ev, user, responsibilities, clubResp]);
 
-  const isClubHeadForEvent = useMemo(() => {
-    if (!ev || !user || user.role === 'college_admin') return false;
-    return clubResp?.role === 'club_head';
-  }, [ev, user, clubResp]);
-
-  const canViewHostTabs = canViewPrivateSheets || canScanThisEvent || isClubHeadForEvent;
+  const canViewHostTabs = canViewPrivateSheets || canScanThisEvent;
 
   const loadEvent = useCallback(async () => {
     if (!eventId) return;
@@ -487,7 +479,7 @@ export const EventDetailModal: React.FC<Props> = ({
               {[
                 { k: 'details', l: 'Details' },
                 ...(canViewPrivateSheets ? [{ k: 'sheet', l: 'Sheet' }] : []),
-                ...(canScanThisEvent || canViewPrivateSheets || isClubHeadForEvent ? [{ k: 'scanner', l: 'QR & OD' }] : []),
+                ...(canScanThisEvent || canViewPrivateSheets ? [{ k: 'scanner', l: 'QR & OD' }] : []),
                 ...(canViewPrivateSheets ? [{ k: 'analytics', l: 'Analytics' }] : []),
               ].map((t) => (
                 <TouchableOpacity
@@ -625,35 +617,6 @@ export const EventDetailModal: React.FC<Props> = ({
                           <Ionicons name="checkmark-circle" size={24} color="#059669" />
                           <Text style={{ fontSize: 17, fontWeight: '900', color: '#059669' }}>Registration Confirmed</Text>
                         </View>
-                        {myReg?.qr_payload ? (
-                          <View
-                            style={{
-                              padding: 14,
-                              borderRadius: 16,
-                              borderWidth: 1,
-                              borderColor: theme.border,
-                              backgroundColor: theme.bgElevated,
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text, letterSpacing: 0.4 }}>
-                              EVENT REGISTRATION QR
-                            </Text>
-                            <View style={{ padding: 10, borderRadius: 12, backgroundColor: '#FFFFFF' }}>
-                              <QrCodeSvg value={myReg.qr_payload} size={172} />
-                            </View>
-                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: theme.text, textAlign: 'center' }}>
-                              {ev.title}
-                            </Text>
-                            <Text style={{ fontSize: 11, color: theme.textMuted, textAlign: 'center' }}>
-                              Status: CONFIRMED · {ev.od_eligible ? (myReg.od_marked ? 'OD Marked' : 'OD Eligible') : 'Standard Entry'}
-                            </Text>
-                            <Text style={{ fontSize: 10.5, color: theme.textMuted, textAlign: 'center' }}>
-                              Unique to this event registration — present to your Club Head or Event Scanner at check-in.
-                            </Text>
-                          </View>
-                        ) : null}
                         <TouchableOpacity
                           style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
                           onPress={() => {
@@ -1039,15 +1002,6 @@ export const EventDetailModal: React.FC<Props> = ({
                     </Text>
                   ) : (
                     <>
-                      {isClubHeadForEvent && (
-                        <TouchableOpacity
-                          style={[styles.primaryBtn, { backgroundColor: '#0284C7', flexDirection: 'row', gap: 8 }]}
-                          onPress={() => setShowHeadQrScanner(true)}
-                        >
-                          <Ionicons name="scan-outline" size={18} color="#FFF" />
-                          <Text style={styles.primaryBtnText}>Open Club Head Event QR Scanner</Text>
-                        </TouchableOpacity>
-                      )}
                       {canScanThisEvent && (
                         <TouchableOpacity
                           style={[styles.primaryBtn, { backgroundColor: '#0284C7', flexDirection: 'row', gap: 8 }]}
@@ -1154,20 +1108,6 @@ export const EventDetailModal: React.FC<Props> = ({
           eventId={ev?.id || null}
           eventTitle={ev?.title}
           onClose={() => setShowQrScanner(false)}
-          onAttendanceRecorded={() => {
-            if (tab === 'sheet') void loadHostTab('sheet');
-            if (tab === 'analytics') void loadHostTab('analytics');
-          }}
-        />
-
-        {/* Club Head Event-Specific QR & Student ID Scanner */}
-        <ClubHeadStudentQrScannerModal
-          visible={showHeadQrScanner}
-          clubId={ev?.club_id || null}
-          clubName={ev?.club_name || undefined}
-          defaultEventId={ev?.id || null}
-          lockEvent
-          onClose={() => setShowHeadQrScanner(false)}
           onAttendanceRecorded={() => {
             if (tab === 'sheet') void loadHostTab('sheet');
             if (tab === 'analytics') void loadHostTab('analytics');
