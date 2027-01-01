@@ -2735,7 +2735,7 @@ def get_or_create_college_faculty_forum(
 
 class StudentIdentityScanRequest(BaseModel):
     qr_payload: str = Field(min_length=8, max_length=512)
-    event_id: UUID | None = None
+    event_id: UUID
 
 
 class EventQrScanPayload(BaseModel):
@@ -2769,7 +2769,7 @@ def get_my_student_identity_qr(user: User = Depends(require_college_member)):
 def _scan_club_event_registration_qr(
     *,
     club_id: UUID,
-    event_id: UUID | None,
+    event_id: UUID,
     qr_payload: str,
     user: User,
     db: Session,
@@ -2796,12 +2796,11 @@ def _scan_club_event_registration_qr(
             detail="Invalid, tampered, or unsupported QR code. Please scan an event-specific registration QR code.",
         )
     reg_id, payload_event_id, payload_user_id = verified
-    target_event_id = event_id if event_id is not None else payload_event_id
 
     ev = (
         db.query(Event)
         .filter(
-            Event.id == target_event_id,
+            Event.id == event_id,
             Event.college_id == club.college_id,
             Event.club_id == club.id,
         )
