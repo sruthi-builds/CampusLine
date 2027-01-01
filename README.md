@@ -401,25 +401,22 @@ To deploy your own fork, provision your own Neon, Render, Vercel, Backblaze B2, 
 - **Role-Based Access Control & PostgreSQL RLS:** Primary account roles (`student`, `faculty`, `college_admin`, `founder`) are separated from delegated club positions (`club_head`, `faculty_coordinator`, etc.) and enforced via both FastAPI dependencies and PostgreSQL `FORCE ROW LEVEL SECURITY` (`campusline_app` with `NOBYPASSRLS`).
 - **Encrypted File Storage & ID Privacy:** College ID documents and media are encrypted at rest with **AES-256-GCM** using authenticated associated data (AAD). Student ID photos are never exposed via public URLs, are streamed with `Cache-Control: no-store, private`, and every view writes an `IDFileAccessLog` audit record.
 - **Signed QR Tokens:** Event tickets (`cl1.`), fest passes (`clfp1.`), and student identity QRs (`clid1.`) use HMAC-SHA256 with constant-time `hmac.compare_digest` verification and zero PII in `clid1.` payloads.
-- **Payment Integrity:** Razorpay order creation, payment signature verification, and webhook handling enforce server-side validation and atomic DB locking before issuing confirmed passes.
 
 ---
 
 ## Current Limitations
 
-- **Physical Mobile Camera Scanning:** `CameraView` QR scanning for event tickets, fest passes, and student identity QRs is verified through TypeScript, Metro web export, and backend API tests with a manual token fallback on web, but has not yet been fully verified on physical iOS/Android hardware.
 - **Live Authenticated Production Walkthroughs:** Production health, readiness, web asset loading, and unauthenticated route guards have been verified live, while full authenticated end-to-end journeys were verified primarily via automated test suites rather than live production mutations (to preserve real database records).
 - **Forgot-Password Email Delivery:** Enhanced Gmail API OAuth email delivery and `/reset-password?token=...` web link auto-handling are staged in an open, unmerged PR (**PR #23**) and are not yet deployed to live production.
+- Razorpay Payments: Payment gateway integration is not currently available in the user-facing application. Payment initiation, checkout and payment confirmation workflows remain to be implemented and verified.
 
 ---
 
 ## AI Assistance and Acknowledgements
 
-During the development of CampusLine, the student development team used AI tools for productivity and engineering support:
+During the development of CampusLine, our team used AI tools for productivity and engineering support:
 - **ChatGPT (OpenAI):** Assisted with brainstorming, technical explanations, planning, debugging guidance, architecture discussions, and development support.
 - **Google Antigravity:** Used for AI-assisted coding, implementation support, code analysis, and development workflows.
-
-All system design, product decisions, integration, testing, and final responsibility belong to the student development team.
 
 ---
 
