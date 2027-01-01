@@ -237,7 +237,7 @@ const MainShell: React.FC = () => {
           <WalletScreen refreshTick={refreshTick} />
         )}
         {activeTab === 'admin' && user.role === 'college_admin' && (
-          <CollegeAdminDashboardScreen />
+          <CollegeAdminDashboardScreen onOpenEvent={(id) => setOpenEventId(id)} />
         )}
         {activeTab === 'faculty' && user.role === 'faculty' && (
           <FacultyWorkspaceScreen

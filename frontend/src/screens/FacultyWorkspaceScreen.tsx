@@ -497,6 +497,7 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
                     </Text>
                     <Text style={{ fontSize: 11.5, color: theme.primary, fontWeight: '800', marginTop: 3 }}>
                       Confirmed {ev.confirmed_registrations}/{ev.capacity} · Attended {ev.attended_count}
+                      {ev.od_eligible ? ` · OD Marked ${ev.od_marked_count ?? 0}` : ''}
                       {ev.waitlisted_registrations > 0 ? ` · Waitlist ${ev.waitlisted_registrations}` : ''}
                     </Text>
                   </View>

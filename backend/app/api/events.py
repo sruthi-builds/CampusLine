@@ -723,6 +723,7 @@ def get_faculty_activity_overview(
     tot_cancelled = 0
     tot_refunded = 0
     tot_attended = 0
+    tot_od_marked = 0
     tot_records = 0
 
     if managed_ids:
@@ -752,6 +753,16 @@ def get_faculty_activity_overview(
             cancelled = sum(1 for st in statuses if st in ("cancelled", "expired"))
             refunded = sum(1 for st in statuses if st == "refunded")
             attended = _event_attendance_count(db, ev.id, ev.college_id)
+            od_marked_count = (
+                db.query(func.count(EventRegistration.id))
+                .filter(
+                    EventRegistration.college_id == ev.college_id,
+                    EventRegistration.event_id == ev.id,
+                    EventRegistration.od_marked.is_(True),
+                )
+                .scalar()
+                or 0
+            )
             ev_end = ev.end_at.replace(tzinfo=UTC) if ev.end_at.tzinfo is None else ev.end_at
             is_upcoming = ev_end >= now
 
@@ -767,6 +778,7 @@ def get_faculty_activity_overview(
             tot_cancelled += cancelled
             tot_refunded += refunded
             tot_attended += attended
+            tot_od_marked += od_marked_count
             tot_records += len(statuses)
 
             events_out.append(
@@ -782,9 +794,11 @@ def get_faculty_activity_overview(
                     "is_upcoming": is_upcoming,
                     "is_published": ev.is_published,
                     "is_paid": ev.price_paise > 0,
+                    "od_eligible": ev.od_eligible,
                     "capacity": ev.capacity,
                     "confirmed_registrations": confirmed,
                     "attended_count": attended,
+                    "od_marked_count": od_marked_count,
                     "pending_payment_registrations": pending_pay,
                     "waitlist_offered_registrations": wl_offered,
                     "waitlisted_registrations": waitlisted,
@@ -870,6 +884,7 @@ def get_faculty_activity_overview(
             "cancelled_registrations": tot_cancelled,
             "refunded_registrations": tot_refunded,
             "attended_count": tot_attended,
+            "od_marked_count": tot_od_marked,
             "total_registration_records": tot_records,
         },
         "events": events_out,
@@ -922,6 +937,16 @@ def list_events_registration_overview(
         cancelled = sum(1 for st in statuses if st in ("cancelled", "expired"))
         refunded = sum(1 for st in statuses if st == "refunded")
         attended = _event_attendance_count(db, ev.id, ev.college_id)
+        od_marked_count = (
+            db.query(func.count(EventRegistration.id))
+            .filter(
+                EventRegistration.college_id == ev.college_id,
+                EventRegistration.event_id == ev.id,
+                EventRegistration.od_marked.is_(True),
+            )
+            .scalar()
+            or 0
+        )
         out.append(
             {
                 "id": str(ev.id),
@@ -934,8 +959,10 @@ def list_events_registration_overview(
                 "capacity": ev.capacity,
                 "is_paid": ev.price_paise > 0,
                 "is_published": ev.is_published,
+                "od_eligible": ev.od_eligible,
                 "confirmed_registrations": confirmed,
                 "attended_count": attended,
+                "od_marked_count": od_marked_count,
                 "pending_payment_registrations": pending_payment,
                 "waitlist_offered_registrations": waitlist_offered,
                 "pending_registrations": pending_payment + waitlist_offered,
