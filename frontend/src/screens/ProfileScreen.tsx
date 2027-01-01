@@ -15,10 +15,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiError, formatCollegeTime, getUserTimezone } from '../api/http';
 import { IMAGE_UPLOAD_RULE, pickLocalFile } from '../api/multipart';
 import { festsSocialApi, ProfileMeOut } from '../api/services/festsSocialApi';
+import { clubsApi } from '../api/services/clubsApi';
 import { notificationsApi } from '../api/services/notificationsApi';
 import type { NotificationPreferencesOut, UserStatus } from '../api/types';
 import { AuthImage } from '../components/AuthImage';
 import { LiquidGlassCard } from '../components/LiquidGlass';
+import { QrCodeSvg } from '../components/QrCodeSvg';
 import { useAuth } from '../context/AuthContext';
 import { useGraphicsSettings } from '../context/GraphicsSettingsContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -219,6 +221,26 @@ export const ProfileScreen: React.FC = () => {
     }
   };
 
+  const [identityQr, setIdentityQr] = useState<string | null>(null);
+  const [identityQrLoading, setIdentityQrLoading] = useState(false);
+
+  const loadIdentityQr = useCallback(async () => {
+    if (!user || user.role !== 'student') return;
+    setIdentityQrLoading(true);
+    try {
+      const res = await clubsApi.getMyStudentIdentityQr();
+      setIdentityQr(res.qr_payload);
+    } catch {
+      setIdentityQr(null);
+    } finally {
+      setIdentityQrLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadIdentityQr();
+  }, [loadIdentityQr]);
+
   const statusInfo = user ? STATUS_COPY[user.status] : null;
 
   const field = (label: string, value: string, set: (v: string) => void, hint: string, max: number, multiline = true) => (
@@ -346,6 +368,82 @@ export const ProfileScreen: React.FC = () => {
             <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 4 }}>
               Your college ID photo is locked and private. This profile photo is separate.
             </Text>
+          )}
+
+          {user.role === 'student' && (
+            <View
+              style={{
+                marginTop: 14,
+                padding: 14,
+                borderRadius: 16,
+                borderWidth: 1,
+                borderColor: theme.border,
+                backgroundColor: theme.bg,
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  width: '100%',
+                }}
+              >
+                <Text
+                  style={{
+                    flex: 1,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    fontSize: 12.5,
+                    fontWeight: '900',
+                    color: theme.text,
+                  }}
+                >
+                  CampusLine Student Identity QR
+                </Text>
+                <TouchableOpacity
+                  onPress={() => void loadIdentityQr()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh Student Identity QR"
+                  hitSlop={6}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    minHeight: 32,
+                    borderRadius: 999,
+                    backgroundColor: theme.primarySoft,
+                    flexShrink: 0,
+                  }}
+                >
+                  <Ionicons name="refresh" size={13} color={theme.primary} />
+                  <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '800', color: theme.primary }}>
+                    Refresh
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {identityQrLoading ? (
+                <ActivityIndicator color={theme.primary} />
+              ) : identityQr ? (
+                <>
+                  <View style={{ padding: 10, borderRadius: 12, backgroundColor: '#FFFFFF' }}>
+                    <QrCodeSvg value={identityQr} size={164} />
+                  </View>
+                  <Text style={{ fontSize: 11, color: theme.textMuted, textAlign: 'center' }}>
+                    Show this signed QR to an authorized Club Head for instant identity &amp; college ID verification.
+                  </Text>
+                </>
+              ) : (
+                <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                  Identity QR is available once your student account is active.
+                </Text>
+              )}
+            </View>
           )}
 
           {profile?.bio && !editing ? (
