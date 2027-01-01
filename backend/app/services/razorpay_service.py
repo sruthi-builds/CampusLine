@@ -52,14 +52,33 @@ def _handle_http_error(exc: httpx.HTTPError, operation: str) -> RazorpayProvider
     )
 
 
-def has_live_or_test_credentials() -> bool:
+def get_razorpay_mode() -> str:
+    mode = get_settings().razorpay_mode.strip().lower() or "test"
+    return mode if mode in {"test", "live"} else "test"
+
+
+def validate_razorpay_credentials_pairing() -> tuple[bool, str | None]:
+    """Validate RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET pairing against RAZORPAY_MODE."""
     s = get_settings()
-    return bool(
-        s.razorpay_key_id.strip()
-        and not s.razorpay_key_id.startswith("CHANGE_ME")
-        and s.razorpay_key_secret.strip()
-        and not s.razorpay_key_secret.startswith("CHANGE_ME")
-    )
+    key_id = s.razorpay_key_id.strip()
+    key_secret = s.razorpay_key_secret.strip()
+    has_id = bool(key_id and not key_id.startswith("CHANGE_ME"))
+    has_secret = bool(key_secret and not key_secret.startswith("CHANGE_ME"))
+    if not has_id and not has_secret:
+        return False, "Razorpay credentials are not configured."
+    if has_id != has_secret:
+        return False, "Razorpay key ID and key secret must both be configured."
+    mode = get_razorpay_mode()
+    if mode == "test" and not key_id.startswith("rzp_test_"):
+        return False, "RAZORPAY_MODE=test requires a test key ID (rzp_test_*)."
+    if mode == "live" and not key_id.startswith("rzp_live_"):
+        return False, "RAZORPAY_MODE=live requires a live key ID (rzp_live_*)."
+    return True, None
+
+
+def has_live_or_test_credentials() -> bool:
+    ok, _ = validate_razorpay_credentials_pairing()
+    return ok
 
 
 def _key_secret() -> bytes:

@@ -311,7 +311,7 @@ def _serialize_reg(
             amount_paise=order.amount_paise,
             currency=order.currency,
             status=order.status,
-            razorpay_key_id=settings.razorpay_key_id or "rzp_test_demo",
+            razorpay_key_id=settings.razorpay_key_id or "rzp_test_unconfigured",
         )
         if order is not None
         else None

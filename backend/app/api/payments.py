@@ -17,6 +17,7 @@ from app.models.stage3 import Event, EventRegistration, PaymentOrder, PaymentWeb
 from app.models.stage4 import Fest, FestPass, FestPassPurchase
 from app.schemas.stage3 import PaymentConfirmRequest, PaymentFailRequest
 from app.services.audit import notify_user, write_audit
+from app.services.qr_signing import sign_fest_pass_payload
 from app.services.razorpay_service import (
     RazorpayProviderError,
     create_razorpay_payment_link,
@@ -284,6 +285,9 @@ def get_payment_status(
                             locked_fp.provider_payment_id = str(p_item["id"])
                             locked_fp.paid_at = datetime.now(UTC)
                             locked_fp.reservation_expires_at = None
+                            locked_fp.failure_reason = None
+                            if not locked_fp.qr_token:
+                                locked_fp.qr_token = sign_fest_pass_payload(locked_fp.id, fest_row.id, user.id)
                             notify_user(
                                 db,
                                 user_id=user.id,
@@ -416,14 +420,25 @@ def confirm_fest_pass_payment(
         .one()
     )
     if purch.status == "confirmed":
-        return {"status": "confirmed", "purchase_id": str(purch.id)}
-    if purch.status != "pending_payment":
+        if not purch.qr_token:
+            purch.qr_token = sign_fest_pass_payload(purch.id, fest.id, user.id)
+            db.commit()
+        return {"status": "confirmed", "purchase_id": str(purch.id), "qr_payload": purch.qr_token}
+    if purch.status not in ("pending_payment", "payment_failed", "expired"):
         raise HTTPException(status_code=409, detail=f"Fest pass order cannot be confirmed (status: {purch.status}).")
     now = datetime.now(UTC)
     purch.status = "confirmed"
     purch.provider_payment_id = body.provider_payment_id
     purch.paid_at = now
     purch.reservation_expires_at = None
+    purch.failure_reason = None
+    if not purch.qr_token:
+        purch.qr_token = sign_fest_pass_payload(purch.id, fest.id, user.id)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="You already hold an active confirmed pass for this fest.") from None
     notify_user(
         db,
         user_id=user.id,
@@ -434,10 +449,10 @@ def confirm_fest_pass_payment(
         data={"fest_id": str(fest.id), "purchase_id": str(purch.id)},
     )
     write_audit(db, action="fest.pass_payment_confirmed", entity_type="fest_pass_purchase", entity_id=purch.id, actor_user_id=user.id, college_id=purch.college_id)
-    _cid, _uid, _pid = purch.college_id, user.id, str(purch.id)
+    _cid, _uid, _pid, _qr = purch.college_id, user.id, str(purch.id), purch.qr_token
     db.commit()
     emit_sync(college_id=_cid, domains=("events", "wallet", "notifications"), user_ids=(_uid,))
-    return {"status": "confirmed", "purchase_id": _pid}
+    return {"status": "confirmed", "purchase_id": _pid, "qr_payload": _qr}
 
 
 @router.post("/fest-fail")
@@ -478,15 +493,16 @@ def fail_fest_pass_payment(
         raise HTTPException(status_code=409, detail="Fest pass has already been refunded.")
     if purch.status == "cancelled":
         raise HTTPException(status_code=409, detail="Fest pass has already been cancelled.")
-    if purch.status == "expired":
-        return {"status": "expired", "seat_released": False}
-    purch.status = "expired"
+    if purch.status in ("expired", "payment_failed"):
+        return {"status": purch.status, "seat_released": False}
+    purch.status = "payment_failed"
+    purch.failure_reason = (body.reason or "cancelled_by_student")[:240]
     purch.reservation_expires_at = None
     write_audit(db, action="fest.pass_payment_failed", entity_type="fest_pass_purchase", entity_id=purch.id, actor_user_id=user.id, college_id=purch.college_id)
     _cid, _uid = purch.college_id, user.id
     db.commit()
     emit_sync(college_id=_cid, domains=("events", "wallet"), user_ids=(_uid,))
-    return {"status": "expired", "seat_released": True}
+    return {"status": "payment_failed", "seat_released": True}
 
 
 @router.post("/webhook")
@@ -628,31 +644,45 @@ async def razorpay_webhook(
                     db.flush()
                     promote_next_waitlisted(db, ev, now)
         elif fest_purch is not None:
-            if is_capture_event and payment_id and fest_purch.status == "pending_payment":
-                fest_purch.status = "confirmed"
-                fest_purch.provider_payment_id = payment_id
-                fest_purch.paid_at = now
-                fest_purch.reservation_expires_at = None
-                if fest_row is not None and fp_def is not None:
-                    notify_user(
+            if is_capture_event and payment_id and fest_purch.status in ("pending_payment", "payment_failed", "expired"):
+                try:
+                    with db.begin_nested():
+                        fest_purch.status = "confirmed"
+                        fest_purch.provider_payment_id = payment_id
+                        fest_purch.paid_at = now
+                        fest_purch.reservation_expires_at = None
+                        fest_purch.failure_reason = None
+                        if fest_row is not None and not fest_purch.qr_token:
+                            fest_purch.qr_token = sign_fest_pass_payload(fest_purch.id, fest_row.id, fest_purch.user_id)
+                        db.flush()
+                except IntegrityError:
+                    # Another active confirmed pass already exists for this user/pass; do not issue duplicate.
+                    fest_purch.failure_reason = "duplicate_confirmed_pass_prevented"
+                else:
+                    if fest_row is not None and fp_def is not None:
+                        notify_user(
+                            db,
+                            user_id=fest_purch.user_id,
+                            college_id=target_college_id,
+                            category="event_booking",
+                            title=f"Fest Pass Confirmed: {fp_def.name}",
+                            body=f"Your pass for {fest_row.name} is now active!",
+                            data={"fest_id": str(fest_row.id), "purchase_id": str(fest_purch.id)},
+                        )
+                    write_audit(
                         db,
-                        user_id=fest_purch.user_id,
+                        action="fest.pass_payment_confirmed",
+                        entity_type="fest_pass_purchase",
+                        entity_id=fest_purch.id,
+                        actor_user_id=fest_purch.user_id,
                         college_id=target_college_id,
-                        category="event_booking",
-                        title=f"Fest Pass Confirmed: {fp_def.name}",
-                        body=f"Your pass for {fest_row.name} is now active!",
-                        data={"fest_id": str(fest_row.id), "purchase_id": str(fest_purch.id)},
+                        metadata={"provider_order_id": order_id, "provider_payment_id": payment_id, "via": "webhook"},
                     )
-                write_audit(
-                    db,
-                    action="fest.pass_payment_confirmed",
-                    entity_type="fest_pass_purchase",
-                    entity_id=fest_purch.id,
-                    actor_user_id=fest_purch.user_id,
-                    college_id=target_college_id,
-                    metadata={"provider_order_id": order_id, "provider_payment_id": payment_id, "via": "webhook"},
-                )
-            elif event_type in ("payment.failed", "payment_link.cancelled", "payment_link.expired") and fest_purch.status == "pending_payment":
+            elif event_type == "payment.failed" and fest_purch.status == "pending_payment":
+                fest_purch.status = "payment_failed"
+                fest_purch.failure_reason = str(payment_entity.get("error_description") or "payment_failed")[:240]
+                fest_purch.reservation_expires_at = None
+            elif event_type in ("payment_link.cancelled", "payment_link.expired") and fest_purch.status == "pending_payment":
                 fest_purch.status = "expired"
                 fest_purch.reservation_expires_at = None
 

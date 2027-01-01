@@ -311,7 +311,7 @@ class FestPassPurchase(Base):
     __tablename__ = "fest_pass_purchases"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending_payment', 'confirmed', 'cancelled', 'refunded', 'expired')",
+            "status IN ('pending_payment', 'confirmed', 'payment_failed', 'cancelled', 'refunded', 'expired')",
             name="ck_fest_pass_purchases_status",
         ),
         Index(
@@ -321,6 +321,15 @@ class FestPassPurchase(Base):
             unique=True,
             postgresql_where=text("status IN ('pending_payment', 'confirmed')"),
             sqlite_where=text("status IN ('pending_payment', 'confirmed')"),
+        ),
+        Index(
+            "uq_fest_pass_user_idem",
+            "college_id",
+            "user_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+            sqlite_where=text("idempotency_key IS NOT NULL"),
         ),
         ForeignKeyConstraint(["college_id", "pass_id"], ["fest_passes.college_id", "fest_passes.id"], name="fk_fest_pass_purchases_college_pass", ondelete="CASCADE"),
         ForeignKeyConstraint(["college_id", "user_id"], ["users.college_id", "users.id"], name="fk_fest_pass_purchases_college_user", ondelete="CASCADE"),
@@ -337,6 +346,11 @@ class FestPassPurchase(Base):
     provider_order_id: Mapped[str | None] = mapped_column(String(120), unique=True)
     provider_payment_id: Mapped[str | None] = mapped_column(String(120), unique=True)
     refund_id: Mapped[str | None] = mapped_column(String(120))
+    qr_token: Mapped[str | None] = mapped_column(String(256), unique=True)
+    checked_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checked_in_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    failure_reason: Mapped[str | None] = mapped_column(String(240))
+    idempotency_key: Mapped[str | None] = mapped_column(String(120))
     reservation_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

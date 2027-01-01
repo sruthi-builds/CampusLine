@@ -23,6 +23,8 @@ import {
 import { paymentsWalletApi } from '../api/services/paymentsWalletApi';
 import type { EventOut, FestPassPurchaseOut, PaymentOrderOut } from '../api/types';
 import { DateTimeField } from '../components/DateTimeField';
+import { FestPassDetailModal, getFestPassBadge } from '../components/FestPassDetailModal';
+import { FestQrScannerModal } from '../components/FestQrScannerModal';
 import { LiquidGlassCard } from '../components/LiquidGlass';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { CheckoutModalPayload, RazorpayCheckoutModal } from '../components/RazorpayCheckoutModal';
@@ -91,6 +93,9 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
   const [checkoutPayload, setCheckoutPayload] = useState<CheckoutModalPayload | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [detailPass, setDetailPass] = useState<FestPassPurchaseOut | null>(null);
+  const [showScanner, setShowScanner] = useState(false);
+  const purchaseAttemptRef = React.useRef<{ passId: string; key: string } | null>(null);
 
   // Admin Create / Edit Fest drawer
   const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null);
@@ -325,11 +330,22 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
     setBanner(null);
     setServerClashes([]);
     try {
-      const res = await festsSocialApi.purchaseFestPass(pass.id, pickedSubEvents);
+      if (!purchaseAttemptRef.current || purchaseAttemptRef.current.passId !== pass.id) {
+        purchaseAttemptRef.current = {
+          passId: pass.id,
+          key: `fp_${pass.id.slice(0, 8)}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        };
+      }
+      const res = await festsSocialApi.purchaseFestPass(
+        pass.id,
+        pickedSubEvents,
+        purchaseAttemptRef.current.key
+      );
       if (Array.isArray(res.time_clashes) && res.time_clashes.length > 0) {
         setServerClashes(res.time_clashes);
       }
       if (res.status === 'confirmed') {
+        purchaseAttemptRef.current = null;
         setBanner({ ok: true, text: 'Fest Pass confirmed! View it under My Passes or Wallet.' });
         bumpDomain('fests', 'wallet');
         await loadAll();
@@ -348,7 +364,8 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
           kind: 'fest',
           title: `${fest.name} · ${pass.name}`,
           order: orderOut,
-          reservationExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+          reservationExpiresAt:
+            res.reservation_expires_at || new Date(Date.now() + 10 * 60 * 1000).toISOString(),
         });
       } else {
         setBanner({ ok: true, text: `Fest pass status: ${res.status}.` });
@@ -467,7 +484,12 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
 
   const commonPass = selectedFest?.passes[0] || null;
   const existingPurchaseForSelectedPass = commonPass
-    ? myPasses.find((p) => p.pass_id === commonPass.id)
+    ? myPasses.find(
+        (p) =>
+          p.pass_id === commonPass.id &&
+          (p.status === 'confirmed' ||
+            (p.status === 'pending_payment' && p.pass_state !== 'expired'))
+      )
     : undefined;
   const regClosed = Boolean(
     selectedFest?.reg_close_at && Date.now() > new Date(selectedFest.reg_close_at).getTime()
@@ -772,9 +794,19 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                             )}
                           </View>
 
-                          {/* Admin / Faculty Controls */}
-                          {isFacultyOrAdmin && (
+                          {/* Admin / Organizer / Faculty Controls */}
+                          {(isFacultyOrAdmin || selectedFest.can_manage) && (
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                              {selectedFest.can_manage && (
+                                <TouchableOpacity
+                                  disabled={offlineMode}
+                                  onPress={() => setShowScanner(true)}
+                                  style={[styles.miniBtn, { backgroundColor: '#7C3AED' }]}
+                                >
+                                  <Ionicons name="qr-code-outline" size={14} color="#FFF" />
+                                  <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Scan Fest Pass</Text>
+                                </TouchableOpacity>
+                              )}
                               {isCollegeAdmin && (
                                 <>
                                   <TouchableOpacity
@@ -1010,15 +1042,18 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                       !festStarted &&
                       (p.status === 'confirmed' || p.status === 'pending_payment');
                     const isBusy = actionBusyId === p.id;
-                    const statusColor =
-                      p.status === 'confirmed'
-                        ? '#059669'
-                        : p.status === 'pending_payment'
-                          ? '#D97706'
-                          : '#DC2626';
+                    const badge = getFestPassBadge(p);
+                    const statusColor = badge.color;
 
                     return (
-                      <LiquidGlassCard key={p.id} isDark={theme.isDark} radius={20} contentStyle={{ padding: 16, gap: 8 }}>
+                      <TouchableOpacity
+                        key={p.id}
+                        activeOpacity={0.92}
+                        onPress={() => setDetailPass(p)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open pass details for ${p.fest_name || 'College Fest'}`}
+                      >
+                      <LiquidGlassCard isDark={theme.isDark} radius={20} contentStyle={{ padding: 16, gap: 8 }}>
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                           <View style={{ flex: 1 }}>
                             <Text style={{ fontSize: 16, fontWeight: '900', color: theme.text }}>
@@ -1030,13 +1065,15 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                           </View>
                           <View style={[styles.badge, { backgroundColor: statusColor + '22' }]}>
                             <Text style={{ color: statusColor, fontWeight: '900', fontSize: 11 }}>
-                              {p.status.replace(/_/g, ' ').toUpperCase()}
+                              {badge.label}
                             </Text>
                           </View>
                         </View>
 
                         <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
-                          Created {formatCollegeTime(p.created_at, tz)}
+                          {p.fest_start_at
+                            ? `Event: ${formatCollegeTime(p.fest_start_at, tz)}`
+                            : `Created ${formatCollegeTime(p.created_at, tz)}`}
                           {p.provider_order_id ? ` · Order ${p.provider_order_id}` : ''}
                         </Text>
                         {p.refund_id && (
@@ -1047,14 +1084,17 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
 
                         {/* Confirmed QR payload ONLY when Backend V1 actually supplies qr_payload */}
                         {p.status === 'confirmed' && p.qr_payload ? (
-                          <View style={{ alignItems: 'center', paddingVertical: 10 }}>
-                            <QrCodeSvg value={p.qr_payload} size={150} />
+                          <View style={{ alignItems: 'center', paddingVertical: 10, gap: 4 }}>
+                            <QrCodeSvg value={p.qr_payload} size={136} />
+                            <Text style={{ fontSize: 11.5, color: theme.primary, fontWeight: '800' }}>
+                              Tap pass to open full details & entry QR
+                            </Text>
                           </View>
-                        ) : p.status === 'confirmed' ? (
-                          <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
-                            Pass confirmed (ID: {p.id.slice(0, 8)}…). Individual sub-event QR passes appear in Wallet when registered.
+                        ) : (
+                          <Text style={{ fontSize: 11.5, color: theme.primary, fontWeight: '800' }}>
+                            Tap pass to view full details
                           </Text>
-                        ) : null}
+                        )}
 
                         {/* Pending Payment Recovery Controls */}
                         {p.status === 'pending_payment' && p.provider_order_id && (
@@ -1125,6 +1165,7 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                             </TouchableOpacity>
                           ))}
                       </LiquidGlassCard>
+                      </TouchableOpacity>
                     );
                   })
                 )}
@@ -1183,15 +1224,45 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
           payload={checkoutPayload}
           onClose={() => setCheckoutPayload(null)}
           onConfirmed={() => {
+            purchaseAttemptRef.current = null;
             setCheckoutPayload(null);
             setBanner({ ok: true, text: 'Fest Pass payment confirmed by server! View it in My Passes or Wallet.' });
             bumpDomain('fests', 'wallet');
             loadAll();
           }}
           onFailedOrCancelled={(msg: string) => {
+            purchaseAttemptRef.current = null;
             setCheckoutPayload(null);
             setBanner({ ok: false, text: msg });
             loadAll();
+          }}
+        />
+
+        <FestPassDetailModal
+          visible={Boolean(detailPass)}
+          passItem={detailPass}
+          timezone={tz}
+          fallbackHolderName={user?.name}
+          fallbackHolderEmail={user?.email}
+          onClose={() => setDetailPass(null)}
+          onCheckPaymentStatus={(p) => {
+            setDetailPass(null);
+            void handleCheckPaymentStatus(p);
+          }}
+          onReleasePendingHold={(p) => {
+            setDetailPass(null);
+            void handleReleasePendingHold(p);
+          }}
+        />
+
+        <FestQrScannerModal
+          visible={showScanner}
+          festId={selectedFest?.id || null}
+          festName={selectedFest?.name}
+          onClose={() => setShowScanner(false)}
+          onCheckedIn={() => {
+            bumpDomain('fests');
+            void loadAll();
           }}
         />
       </View>

@@ -1161,14 +1161,33 @@ export interface FestPassPurchaseOut {
   fest_id?: string;
   fest_name?: string;
   fest_start_at?: string;
+  fest_end_at?: string;
+  fest_venue?: string;
+  holder_name?: string;
+  holder_email?: string;
   status: RegistrationStatus | string;
+  pass_state?:
+    | 'payment_pending'
+    | 'payment_failed'
+    | 'valid'
+    | 'checked_in'
+    | 'completed'
+    | 'expired'
+    | 'cancelled'
+    | 'refunded'
+    | string;
   amount_paise: number;
   selected_event_ids?: string[];
   qr_payload?: string | null;
+  provider?: string | null;
   provider_order_id?: string | null;
+  provider_payment_id?: string | null;
   pass_type?: string;
   refund_id?: string | null;
+  failure_reason?: string | null;
   reservation_expires_at?: string | null;
+  paid_at?: string | null;
+  checked_in_at?: string | null;
   created_at: string;
 }
 

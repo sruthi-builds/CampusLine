@@ -40,6 +40,7 @@ from app.models.stage4 import (
 )
 from app.services.audit import write_audit
 from app.services.content_moderation import moderate_str, moderate_str_list
+from app.services.qr_signing import sign_fest_pass_payload, verify_fest_pass_payload
 from app.services.razorpay_service import (
     RazorpayProviderError,
     create_razorpay_order,
@@ -121,6 +122,11 @@ class FestPassCreateRequest(BaseModel):
 
 class FestPassPurchaseRequest(BaseModel):
     selected_event_ids: list[UUID] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class FestPassScanRequest(BaseModel):
+    qr_payload: str = Field(min_length=8, max_length=512)
 
 
 # --- LinkedIn-inspired Profile ---
@@ -957,6 +963,7 @@ def list_fests(
                 "pass_price_paise": f.pass_price_paise,
                 "pass_capacity": f.pass_capacity,
                 "is_published": f.is_published,
+                "can_manage": _can_manage_fest(db, f, user),
                 "passes": [
                     {
                         "id": str(p.id),
@@ -1307,10 +1314,72 @@ def create_fest_pass(fest_id: UUID, body: FestPassCreateRequest, user: User = De
     return out
 
 
+def _compute_fest_pass_state(purch: FestPassPurchase, fest: Fest, now: datetime) -> str:
+    """Compute human-accurate pass lifecycle state using payment status, check-in, and fest dates."""
+    if purch.status == "cancelled":
+        return "cancelled"
+    if purch.status == "refunded":
+        return "refunded"
+    if purch.status == "payment_failed":
+        return "payment_failed"
+    if purch.status == "expired":
+        return "expired"
+    if purch.status == "pending_payment":
+        if purch.reservation_expires_at is not None and _to_utc(purch.reservation_expires_at) <= now:
+            return "expired"
+        return "payment_pending"
+    if purch.status == "confirmed":
+        if purch.checked_in_at is not None:
+            return "checked_in"
+        if now > _to_utc(fest.end_at):
+            return "completed"
+        return "valid"
+    return purch.status
+
+
+def _serialize_my_fest_pass(
+    purch: FestPassPurchase,
+    fp: FestPass,
+    fest: Fest,
+    holder_name: str,
+    holder_email: str,
+    now: datetime,
+) -> dict:
+    pass_state = _compute_fest_pass_state(purch, fest, now)
+    qr_payload = purch.qr_token if purch.status == "confirmed" else None
+    return {
+        "id": str(purch.id),
+        "pass_id": str(purch.pass_id),
+        "fest_id": str(fest.id),
+        "pass_name": fp.name,
+        "pass_type": fp.pass_type,
+        "fest_name": fest.name,
+        "fest_start_at": fest.start_at.isoformat(),
+        "fest_end_at": fest.end_at.isoformat(),
+        "fest_venue": getattr(fest, "venue", None),
+        "holder_name": holder_name,
+        "holder_email": holder_email,
+        "status": purch.status,
+        "pass_state": pass_state,
+        "amount_paise": purch.amount_paise,
+        "provider": purch.provider,
+        "provider_order_id": purch.provider_order_id,
+        "provider_payment_id": purch.provider_payment_id,
+        "refund_id": purch.refund_id,
+        "failure_reason": purch.failure_reason,
+        "reservation_expires_at": purch.reservation_expires_at.isoformat() if purch.reservation_expires_at else None,
+        "paid_at": purch.paid_at.isoformat() if purch.paid_at else None,
+        "checked_in_at": purch.checked_in_at.isoformat() if purch.checked_in_at else None,
+        "qr_payload": qr_payload,
+        "selected_event_ids": purch.selected_event_ids_json or [],
+        "created_at": purch.created_at.isoformat(),
+    }
+
+
 @router.get("/fests/my-passes")
 def list_my_fest_passes(user: User = Depends(require_college_member), db: Session = Depends(get_db)):
     rows = (
-        db.query(FestPassPurchase, FestPass.name, FestPass.pass_type, Fest.name)
+        db.query(FestPassPurchase, FestPass, Fest)
         .join(FestPass, FestPass.id == FestPassPurchase.pass_id)
         .join(Fest, Fest.id == FestPass.fest_id)
         .filter(
@@ -1320,22 +1389,37 @@ def list_my_fest_passes(user: User = Depends(require_college_member), db: Sessio
         .order_by(FestPassPurchase.created_at.desc())
         .all()
     )
-    return [
-        {
-            "id": str(purch.id),
-            "pass_id": str(purch.pass_id),
-            "pass_name": pname,
-            "pass_type": ptype,
-            "fest_name": fname,
-            "status": purch.status,
-            "amount_paise": purch.amount_paise,
-            "provider_order_id": purch.provider_order_id,
-            "refund_id": purch.refund_id,
-            "selected_event_ids": purch.selected_event_ids_json or [],
-            "created_at": purch.created_at.isoformat(),
-        }
-        for purch, pname, ptype, fname in rows
-    ]
+    now = datetime.now(UTC)
+    backfilled = False
+    for purch, _fp, fest in rows:
+        if purch.status == "confirmed" and not purch.qr_token:
+            purch.qr_token = sign_fest_pass_payload(purch.id, fest.id, user.id)
+            backfilled = True
+    if backfilled:
+        db.commit()
+    return [_serialize_my_fest_pass(purch, fp, fest, user.name, user.email, now) for purch, fp, fest in rows]
+
+
+@router.get("/fests/my-passes/{purchase_id}")
+def get_my_fest_pass_detail(purchase_id: UUID, user: User = Depends(require_college_member), db: Session = Depends(get_db)):
+    row = (
+        db.query(FestPassPurchase, FestPass, Fest)
+        .join(FestPass, FestPass.id == FestPassPurchase.pass_id)
+        .join(Fest, Fest.id == FestPass.fest_id)
+        .filter(
+            FestPassPurchase.id == purchase_id,
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.user_id == user.id,
+        )
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Fest pass not found.")
+    purch, fp, fest = row
+    if purch.status == "confirmed" and not purch.qr_token:
+        purch.qr_token = sign_fest_pass_payload(purch.id, fest.id, user.id)
+        db.commit()
+    return _serialize_my_fest_pass(purch, fp, fest, user.name, user.email, datetime.now(UTC))
 
 
 @router.post("/fests/passes/{pass_id}/purchase", status_code=status.HTTP_201_CREATED)
@@ -1379,6 +1463,97 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
                     clashes.append(f"{evs[i].title} overlaps with {evs[j].title}")
 
     now = datetime.now(UTC)
+    idem_key = (body.idempotency_key or "").strip() or None
+
+    # Idempotency-key replay check (prevents double-click / network-retry duplicates)
+    if idem_key is not None:
+        existing_idem = (
+            db.query(FestPassPurchase)
+            .filter(
+                FestPassPurchase.college_id == user.college_id,
+                FestPassPurchase.user_id == user.id,
+                FestPassPurchase.idempotency_key == idem_key,
+            )
+            .first()
+        )
+        if existing_idem is not None:
+            if existing_idem.status == "confirmed":
+                if not existing_idem.qr_token:
+                    existing_idem.qr_token = sign_fest_pass_payload(existing_idem.id, fest.id, user.id)
+                    db.commit()
+                return {
+                    "id": str(existing_idem.id),
+                    "pass_id": str(existing_idem.pass_id),
+                    "status": existing_idem.status,
+                    "amount_paise": existing_idem.amount_paise,
+                    "payment_order": None,
+                    "qr_payload": existing_idem.qr_token,
+                    "time_clashes": clashes,
+                    "resumed": True,
+                }
+            if existing_idem.status == "pending_payment" and existing_idem.provider_order_id and (
+                existing_idem.reservation_expires_at is None or _to_utc(existing_idem.reservation_expires_at) > now
+            ):
+                s_cfg = get_settings()
+                return {
+                    "id": str(existing_idem.id),
+                    "pass_id": str(existing_idem.pass_id),
+                    "status": existing_idem.status,
+                    "amount_paise": existing_idem.amount_paise,
+                    "reservation_expires_at": existing_idem.reservation_expires_at.isoformat() if existing_idem.reservation_expires_at else None,
+                    "payment_order": {
+                        "provider": existing_idem.provider,
+                        "provider_order_id": existing_idem.provider_order_id,
+                        "amount_paise": existing_idem.amount_paise,
+                        "currency": "INR",
+                        "razorpay_key_id": s_cfg.razorpay_key_id or "rzp_test_unconfigured",
+                        "is_mock": existing_idem.provider == "razorpay_mock_dev",
+                    },
+                    "time_clashes": clashes,
+                    "resumed": True,
+                }
+
+    # Check existing active purchase for this pass (or any active confirmed pass for this fest if General Admission)
+    active_existing = (
+        db.query(FestPassPurchase)
+        .filter(
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.pass_id == p.id,
+            FestPassPurchase.user_id == user.id,
+            FestPassPurchase.status.in_(("confirmed", "pending_payment")),
+        )
+        .with_for_update()
+        .first()
+    )
+    if active_existing is not None:
+        if active_existing.status == "confirmed":
+            raise HTTPException(status_code=409, detail="You already hold a confirmed pass for this fest.")
+        if active_existing.reservation_expires_at is not None and _to_utc(active_existing.reservation_expires_at) <= now:
+            active_existing.status = "expired"
+            active_existing.reservation_expires_at = None
+            db.flush()
+        elif active_existing.provider_order_id:
+            s_cfg = get_settings()
+            return {
+                "id": str(active_existing.id),
+                "pass_id": str(p.id),
+                "status": active_existing.status,
+                "amount_paise": active_existing.amount_paise,
+                "reservation_expires_at": active_existing.reservation_expires_at.isoformat() if active_existing.reservation_expires_at else None,
+                "payment_order": {
+                    "provider": active_existing.provider,
+                    "provider_order_id": active_existing.provider_order_id,
+                    "amount_paise": active_existing.amount_paise,
+                    "currency": "INR",
+                    "razorpay_key_id": s_cfg.razorpay_key_id or "rzp_test_unconfigured",
+                    "is_mock": active_existing.provider == "razorpay_mock_dev",
+                },
+                "time_clashes": clashes,
+                "resumed": True,
+            }
+        else:
+            raise HTTPException(status_code=409, detail="A payment order is currently being initialized. Please retry in a moment.")
+
     if p.price_paise > 0:
         settings = get_settings()
         # Phase 1: commit the pass hold BEFORE calling Razorpay so row locks are never held across network I/O.
@@ -1391,6 +1566,7 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
             amount_paise=p.price_paise,
             provider="razorpay_pending",
             provider_order_id=None,
+            idempotency_key=idem_key,
             reservation_expires_at=now + timedelta(minutes=settings.payment_hold_minutes),
             paid_at=None,
         )
@@ -1417,7 +1593,8 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
             db.query(FestPass).filter(FestPass.id == _pass_id, FestPass.college_id == _cid).with_for_update().first()
             cp = db.query(FestPassPurchase).filter(FestPassPurchase.id == _purch_id, FestPassPurchase.college_id == _cid).with_for_update().first()
             if cp is not None and cp.status == "pending_payment":
-                cp.status = "expired"
+                cp.status = "payment_failed"
+                cp.failure_reason = str(exc)[:240]
                 cp.reservation_expires_at = None
                 db.commit()
             if isinstance(exc, RazorpayProviderError):
@@ -1446,8 +1623,10 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
             "pass_id": str(_pass_id),
             "status": purch.status,
             "amount_paise": purch.amount_paise,
+            "reservation_expires_at": purch.reservation_expires_at.isoformat() if purch.reservation_expires_at else None,
             "payment_order": payment_order_info,
             "time_clashes": clashes,
+            "resumed": False,
         }
         db.commit()
         return out
@@ -1461,6 +1640,7 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
         amount_paise=0,
         provider="free",
         provider_order_id=None,
+        idempotency_key=idem_key,
         reservation_expires_at=None,
         paid_at=now,
     )
@@ -1470,13 +1650,16 @@ def purchase_fest_pass(pass_id: UUID, body: FestPassPurchaseRequest, user: User 
             db.flush()
     except IntegrityError:
         raise HTTPException(status_code=409, detail="You already hold or have a pending order for this fest pass.") from None
+    purch.qr_token = sign_fest_pass_payload(purch.id, fest.id, user.id)
     out = {
         "id": str(purch.id),
         "pass_id": str(p.id),
         "status": purch.status,
         "amount_paise": purch.amount_paise,
         "payment_order": None,
+        "qr_payload": purch.qr_token,
         "time_clashes": clashes,
+        "resumed": False,
     }
     db.commit()
     return out
@@ -1588,3 +1771,101 @@ def cancel_fest_pass_purchase(purchase_id: UUID, user: User = Depends(require_st
     purch.reservation_expires_at = None
     db.commit()
     return {"id": str(purch.id), "status": purch.status, "refund_id": purch.refund_id}
+
+
+@router.post("/fests/{fest_id}/attendance/scan")
+def scan_fest_pass_qr(
+    fest_id: UUID,
+    body: FestPassScanRequest,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Verify a signed fest pass QR token and atomically mark fest gate attendance."""
+    fest = db.query(Fest).filter(Fest.id == fest_id, Fest.college_id == user.college_id).first()
+    if fest is None:
+        raise HTTPException(status_code=404, detail="Fest not found.")
+    if not _can_manage_fest(db, fest, user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only authorized fest organizers or college administrators can scan fest passes.",
+        )
+
+    token = body.qr_payload.strip()
+    verified = verify_fest_pass_payload(token)
+    if verified is None:
+        raise HTTPException(status_code=400, detail="Invalid or tampered fest pass QR code.")
+    purch_id, qr_fest_id, qr_user_id = verified
+    if qr_fest_id != fest.id:
+        raise HTTPException(status_code=400, detail="This pass belongs to a different fest.")
+
+    purch = (
+        db.query(FestPassPurchase)
+        .filter(
+            FestPassPurchase.id == purch_id,
+            FestPassPurchase.college_id == user.college_id,
+            FestPassPurchase.user_id == qr_user_id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if purch is None:
+        raise HTTPException(status_code=404, detail="Fest pass purchase record not found.")
+
+    fp = db.query(FestPass).filter(FestPass.id == purch.pass_id, FestPass.college_id == user.college_id).first()
+    if fp is None or fp.fest_id != fest.id:
+        raise HTTPException(status_code=400, detail="Pass does not match this fest.")
+
+    if purch.qr_token and purch.qr_token != token:
+        raise HTTPException(status_code=400, detail="QR token mismatch or superseded pass.")
+
+    if purch.status != "confirmed":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Pass cannot be checked in (status: {purch.status.replace('_', ' ')}).",
+        )
+
+    if purch.checked_in_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Pass already checked in at {purch.checked_in_at.isoformat()}.",
+        )
+
+    now = datetime.now(UTC)
+    window_start = _to_utc(fest.start_at) - timedelta(hours=2)
+    window_end = _to_utc(fest.end_at) + timedelta(hours=2)
+    if now < window_start:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Check-in has not opened yet. Opens 2 hours before {fest.start_at.isoformat()}.",
+        )
+    if now > window_end:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Check-in window closed after {fest.end_at.isoformat()}.",
+        )
+
+    holder = db.query(User).filter(User.id == purch.user_id, User.college_id == user.college_id).first()
+    purch.checked_in_at = now
+    purch.checked_in_by_user_id = user.id
+    write_audit(
+        db,
+        action="fest.pass_checked_in",
+        entity_type="fest_pass_purchase",
+        entity_id=purch.id,
+        actor_user_id=user.id,
+        college_id=user.college_id,
+        metadata={"fest_id": str(fest.id), "pass_id": str(fp.id)},
+    )
+    db.commit()
+
+    return {
+        "status": "checked_in",
+        "purchase_id": str(purch.id),
+        "fest_id": str(fest.id),
+        "fest_name": fest.name,
+        "pass_name": fp.name,
+        "holder_name": holder.name if holder else "Student",
+        "holder_email": holder.email if holder else "",
+        "checked_in_at": now.isoformat(),
+        "checked_in_by": user.name,
+    }
