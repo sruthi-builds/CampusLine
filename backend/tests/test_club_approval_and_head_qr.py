@@ -325,7 +325,7 @@ def test_designated_club_heads_auto_invite_and_visibility_without_verticals(env)
     assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu"]).json()["items"])
 
 
-def test_club_head_student_identity_qr_and_encrypted_id_photo(env):
+def test_club_head_event_specific_qr_and_encrypted_id_photo(env):
     client, SL, ids, h = env
 
     # Setup an active club with head1 as active club_head
@@ -347,27 +347,70 @@ def test_club_head_student_identity_qr_and_encrypted_id_photo(env):
     )
     client.post(f"/api/v1/clubs/invitations/{h1_inv['id']}/respond", headers=h["head1"], json={"decision": "accepted"})
 
-    # 1. Student gets signed identity QR (faculty/admin rejected)
-    qr_resp = client.get("/api/v1/identity/qr", headers=h["stu"])
-    assert qr_resp.status_code == 200, qr_resp.text
-    qr_payload = qr_resp.json()["qr_payload"]
-    assert qr_payload.startswith("clid1.")
-    assert client.get("/api/v1/identity/qr", headers=h["fac"]).status_code == 403
+    # 1. Generic profile Student Identity QR endpoint is disabled (410)
+    assert client.get("/api/v1/identity/qr", headers=h["stu"]).status_code == 410
+    assert client.get("/api/v1/identity/qr", headers=h["fac"]).status_code == 410
+
+    # Create two events under Robotics Club + a third event for cancelled-QR verification
+    start_at = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    end_at = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
+    ev1_id = client.post(
+        "/api/v1/events",
+        headers=h["fac"],
+        json={
+            "club_id": club_id,
+            "title": "Robotics Summit",
+            "description": "Event 1",
+            "category": "Workshop",
+            "delivery_mode": "offline",
+            "venue": "Hall A",
+            "start_at": start_at,
+            "end_at": end_at,
+            "capacity": 50,
+            "od_eligible": True,
+        },
+    ).json()["id"]
+    ev2_id = client.post(
+        "/api/v1/events",
+        headers=h["fac"],
+        json={
+            "club_id": club_id,
+            "title": "Drone Expo",
+            "description": "Event 2",
+            "category": "Workshop",
+            "delivery_mode": "offline",
+            "venue": "Hall B",
+            "start_at": (datetime.now(UTC) + timedelta(hours=5)).isoformat(),
+            "end_at": (datetime.now(UTC) + timedelta(hours=6)).isoformat(),
+            "capacity": 50,
+            "od_eligible": False,
+        },
+    ).json()["id"]
+
+    # Register stu for both events -> separate event-specific cl1. QRs, zero PII in payload
+    reg1 = client.post(f"/api/v1/events/{ev1_id}/register", headers=h["stu"], json={}).json()
+    reg2 = client.post(f"/api/v1/events/{ev2_id}/register", headers=h["stu"], json={}).json()
+    qr1 = reg1["qr_payload"]
+    qr2 = reg2["qr_payload"]
+    assert qr1.startswith("cl1.")
+    assert qr2.startswith("cl1.")
+    assert qr1 != qr2
+    assert "Aarav" not in qr1 and "SNUC24CS001" not in qr1
 
     # 2. Unauthorized callers cannot scan or fetch student ID photo (403)
     assert (
         client.post(
-            f"/api/v1/clubs/{club_id}/identity/scan",
+            f"/api/v1/clubs/{club_id}/events/{ev1_id}/qr/scan",
             headers=h["stu"],
-            json={"qr_payload": qr_payload},
+            json={"qr_payload": qr1},
         ).status_code
         == 403
     )
     assert (
         client.post(
-            f"/api/v1/clubs/{club_id}/identity/scan",
+            f"/api/v1/clubs/{club_id}/events/{ev1_id}/qr/scan",
             headers=h["fac"],
-            json={"qr_payload": qr_payload},
+            json={"qr_payload": qr1},
         ).status_code
         == 403
     )
@@ -379,30 +422,62 @@ def test_club_head_student_identity_qr_and_encrypted_id_photo(env):
         == 403
     )
 
-    # 3. Tampered QR & wrong-college QR are rejected
+    # 3. Tampered QR, generic clid1 QR, and cross-event QR are rejected
     assert (
         client.post(
-            f"/api/v1/clubs/{club_id}/identity/scan",
+            f"/api/v1/clubs/{club_id}/events/{ev1_id}/qr/scan",
             headers=h["head1"],
-            json={"qr_payload": qr_payload[:-4] + "0000"},
+            json={"qr_payload": qr1[:-4] + "0000"},
         ).status_code
         == 400
     )
-    other_qr = client.get("/api/v1/identity/qr", headers=h["other_stu"]).json()["qr_payload"]
+    from app.services.qr_signing import sign_student_identity_qr
+
+    legacy_clid = sign_student_identity_qr(UUID(ids["stu"]), UUID(ids["stu"]))
     assert (
         client.post(
-            f"/api/v1/clubs/{club_id}/identity/scan",
+            f"/api/v1/clubs/{club_id}/events/{ev1_id}/qr/scan",
             headers=h["head1"],
-            json={"qr_payload": other_qr},
+            json={"qr_payload": legacy_clid},
         ).status_code
-        == 403
+        == 400
+    )
+    # Cross-event QR: qr2 scanned for ev1_id -> 409
+    assert (
+        client.post(
+            f"/api/v1/clubs/{club_id}/events/{ev1_id}/qr/scan",
+            headers=h["head1"],
+            json={"qr_payload": qr2},
+        ).status_code
+        == 409
     )
 
-    # 4. Active club_head scans student QR -> gets student details + photo_endpoint
+    # Cancelled registration QR is rejected and wallet/my-registrations returns qr_payload=None
+    assert (
+        client.post(
+            f"/api/v1/events/{ev2_id}/registrations/{reg2['id']}/cancel",
+            headers=h["stu"],
+        ).status_code
+        == 200
+    )
+    my_regs = client.get("/api/v1/wallet/my-registrations", headers=h["stu"]).json()
+    cancelled_reg2 = next(r for r in my_regs if r["id"] == reg2["id"])
+    assert cancelled_reg2["status"] == "cancelled"
+    assert cancelled_reg2["qr_payload"] is None
+    assert (
+        client.post(
+            f"/api/v1/clubs/{club_id}/events/{ev2_id}/qr/scan",
+            headers=h["head1"],
+            json={"qr_payload": qr2},
+        ).status_code
+        == 409
+    )
+
+    # 4. Active club_head scans ev1 QR -> gets student details, event/reg/OD status + photo_endpoint
     scan_resp = client.post(
-        f"/api/v1/clubs/{club_id}/identity/scan",
+        f"/api/v1/clubs/{club_id}/events/{ev1_id}/qr/scan",
         headers=h["head1"],
-        json={"qr_payload": qr_payload},
+        json={"qr_payload": qr1},
     )
     assert scan_resp.status_code == 200, scan_resp.text
     body = scan_resp.json()
@@ -410,8 +485,12 @@ def test_club_head_student_identity_qr_and_encrypted_id_photo(env):
     assert body["student_id"] == ids["stu"]
     assert body["name"] == "Aarav Student"
     assert body["reg_number"] == "SNUC24CS001"
-    assert body["batch"] == "2024"
-    assert body["stream"] == "B.Tech CSE"
+    assert body["event_id"] == ev1_id
+    assert body["event_title"] == "Robotics Summit"
+    assert body["registration_status"] == "confirmed"
+    assert body["od_eligible"] is True
+    assert body["od_marked"] is True
+    assert body["od_status"] == "OD Marked"
     assert body["has_id_photo"] is True
     assert body["photo_endpoint"]
 
@@ -476,27 +555,19 @@ def test_identity_qr_scan_records_activity_attendance_and_updates_od_analysis(en
     assert ev_resp.status_code == 201, ev_resp.text
     event_id = ev_resp.json()["id"]
 
-    # Unregistered student (head2) scan for this activity -> 409
-    head2_qr = client.get("/api/v1/identity/qr", headers=h["head2"]).json()["qr_payload"]
-    unreg_scan = client.post(
-        f"/api/v1/clubs/{club_id}/identity/scan",
-        headers=h["head1"],
-        json={"qr_payload": head2_qr, "event_id": event_id},
-    )
-    assert unreg_scan.status_code == 409
-
-    # Register stu -> confirmed, od_marked initially False
+    # Register stu -> confirmed, od_marked initially False, event-specific cl1. QR issued
     reg_resp = client.post(f"/api/v1/events/{event_id}/register", headers=h["stu"], json={})
     assert reg_resp.status_code == 201, reg_resp.text
     assert reg_resp.json()["status"] == "confirmed"
     assert reg_resp.json()["od_marked"] is False
+    stu_qr = reg_resp.json()["qr_payload"]
+    assert stu_qr.startswith("cl1.")
 
-    # Active club_head scans stu's clid1 QR in context of event_id -> records attendance + OD + notifies fac
-    stu_qr = client.get("/api/v1/identity/qr", headers=h["stu"]).json()["qr_payload"]
+    # Active club_head scans stu's event-specific QR -> records attendance + OD + notifies fac
     scan_resp = client.post(
-        f"/api/v1/clubs/{club_id}/identity/scan",
+        f"/api/v1/clubs/{club_id}/events/{event_id}/qr/scan",
         headers=h["head1"],
-        json={"qr_payload": stu_qr, "event_id": event_id},
+        json={"qr_payload": stu_qr},
     )
     assert scan_resp.status_code == 200, scan_resp.text
     body = scan_resp.json()
@@ -507,11 +578,11 @@ def test_identity_qr_scan_records_activity_attendance_and_updates_od_analysis(en
     assert body["od_marked"] is True
     assert body["has_id_photo"] is True
 
-    # Duplicate scan for same student + activity -> 409 and no duplicate AttendanceRecord
+    # Duplicate scan for same student + event -> 409 and no duplicate AttendanceRecord
     dup_resp = client.post(
-        f"/api/v1/clubs/{club_id}/identity/scan",
+        f"/api/v1/clubs/{club_id}/events/{event_id}/qr/scan",
         headers=h["head1"],
-        json={"qr_payload": stu_qr, "event_id": event_id},
+        json={"qr_payload": stu_qr},
     )
     assert dup_resp.status_code == 409
     with SL() as db:

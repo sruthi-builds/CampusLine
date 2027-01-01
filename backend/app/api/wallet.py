@@ -133,7 +133,13 @@ def list_my_registrations(
     )
     out: list[RegistrationOut] = []
     for reg, etitle in rows:
-        qr = db.query(QrTicket.qr_payload).filter(QrTicket.registration_id == reg.id, QrTicket.is_revoked.is_(False)).scalar()
+        qr = (
+            db.query(QrTicket.qr_payload)
+            .filter(QrTicket.registration_id == reg.id, QrTicket.is_revoked.is_(False))
+            .scalar()
+            if reg.status == "confirmed"
+            else None
+        )
         out.append(
             RegistrationOut(
                 id=reg.id,
