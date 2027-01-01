@@ -40,9 +40,13 @@ class Settings(BaseSettings):
     local_storage_dir: str = "./storage/encrypted_files"
 
     # Email settings
-    email_backend: str = "local_file"  # local_file | smtp
+    email_backend: str = "local_file"  # local_file | smtp | gmail_api | resend
     mail_outbox_dir: str = "./storage/mail_outbox"
     email_from: str = "no-reply@campusline.app"
+    resend_api_key: str = ""
+    gmail_client_id: str = ""
+    gmail_client_secret: str = ""
+    gmail_refresh_token: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -108,6 +112,9 @@ class Settings(BaseSettings):
         rzp_mode = self.razorpay_mode.strip().lower() or "test"
         if rzp_mode not in {"test", "live"}:
             raise ValueError("RAZORPAY_MODE must be either 'test' or 'live'.")
+        email_backend = self.email_backend.strip().lower() or "local_file"
+        if email_backend not in {"local_file", "smtp", "gmail_api", "resend"}:
+            raise ValueError("EMAIL_BACKEND must be 'local_file', 'smtp', 'gmail_api', or 'resend'.")
         key_id = self.razorpay_key_id.strip()
         has_id = bool(key_id and not key_id.startswith("CHANGE_ME"))
         if has_id:
