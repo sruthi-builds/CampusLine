@@ -114,7 +114,8 @@ def create_razorpay_order(
 ) -> dict:
     """Create a real order via Razorpay REST API when configured, or honest dev mock in local dev."""
     s = get_settings()
-    if has_live_or_test_credentials():
+    creds_ok, creds_reason = validate_razorpay_credentials_pairing()
+    if creds_ok:
         payload = {
             "amount": amount_paise,
             "currency": currency.upper(),
@@ -145,7 +146,7 @@ def create_razorpay_order(
         }
 
     if s.is_strict_env:
-        raise RuntimeError(f"Razorpay credentials are not configured in {s.app_env}.")
+        raise RuntimeError(creds_reason or f"Razorpay credentials are not configured in {s.app_env}.")
 
     return {
         "provider": "razorpay_mock_dev",

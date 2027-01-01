@@ -109,11 +109,7 @@ class Settings(BaseSettings):
         if rzp_mode not in {"test", "live"}:
             raise ValueError("RAZORPAY_MODE must be either 'test' or 'live'.")
         key_id = self.razorpay_key_id.strip()
-        key_secret = self.razorpay_key_secret.strip()
         has_id = bool(key_id and not key_id.startswith("CHANGE_ME"))
-        has_secret = bool(key_secret and not key_secret.startswith("CHANGE_ME"))
-        if self.is_strict_env and has_id != has_secret:
-            raise ValueError("Both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set together.")
         if has_id:
             if rzp_mode == "test" and not key_id.startswith("rzp_test_"):
                 raise ValueError("RAZORPAY_MODE=test requires a test key ID starting with 'rzp_test_'.")

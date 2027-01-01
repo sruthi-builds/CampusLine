@@ -21,7 +21,10 @@ from app.core.security import hash_password
 from app.main import app
 from app.models.stage1 import College, CollegeDomain, User
 from app.models.stage4 import Fest, FestCoordinator, FestPass, FestPassPurchase
-from app.services.razorpay_service import compute_payment_signature
+from app.services.razorpay_service import (
+    compute_payment_signature,
+    validate_razorpay_credentials_pairing,
+)
 
 
 @pytest.fixture()
@@ -196,7 +199,7 @@ def _webhook_headers(raw_body: bytes, event_id: str) -> dict[str, str]:
     }
 
 
-def test_razorpay_mode_and_key_pairing_validation():
+def test_razorpay_mode_and_key_pairing_validation(monkeypatch):
     with pytest.raises(ValueError, match="RAZORPAY_MODE=test requires"):
         Settings(
             app_env="production",
@@ -208,17 +211,14 @@ def test_razorpay_mode_and_key_pairing_validation():
             razorpay_key_id="rzp_live_123",
             razorpay_key_secret="secret123",
         )
-    with pytest.raises(ValueError, match="Both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET"):
-        Settings(
-            app_env="production",
-            jwt_secret="x" * 32,
-            file_encryption_key="y" * 32,
-            email_payload_encryption_key="z" * 32,
-            qr_signing_secret="q" * 32,
-            razorpay_mode="test",
-            razorpay_key_id="rzp_test_123",
-            razorpay_key_secret="",
-        )
+    monkeypatch.setenv("RAZORPAY_MODE", "test")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_123")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "")
+    get_settings.cache_clear()
+    ok, reason = validate_razorpay_credentials_pairing()
+    assert ok is False
+    assert reason == "Razorpay key ID and key secret must both be configured."
+    get_settings.cache_clear()
 
 
 def test_idempotent_purchase_fail_retry_and_no_duplicate_pass(env):
