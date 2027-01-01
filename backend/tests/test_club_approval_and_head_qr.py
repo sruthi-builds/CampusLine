@@ -229,19 +229,37 @@ def test_designated_club_heads_auto_invite_and_visibility_without_verticals(env)
         == 422
     )
 
-    # 2. Faculty coordinator accepts -> auto-initiates club_head invitations & notifications, club remains hidden
-    fac_inv = next(
-        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac"]).json() if i["club_id"] == club_id
-    )
-    accept_fac = client.post(
-        f"/api/v1/clubs/invitations/{fac_inv['id']}/respond",
-        headers=h["fac"],
-        json={"decision": "accepted"},
-    )
+    # 2. Faculty coordinator accepts -> auto-initiates club_head invitations, DB notifications & WS emit_sync targets
+    emitted_syncs: list[dict[str, object]] = []
+    import app.api.workflows as workflows_mod
+
+    orig_emit_sync = workflows_mod.emit_sync
+
+    def spy_emit_sync(*, college_id, domains, user_ids=(), club_id=None, event_id=None):
+        emitted_syncs.append({"domains": tuple(domains), "user_ids": tuple(str(u) for u in user_ids)})
+        return orig_emit_sync(college_id=college_id, domains=domains, user_ids=user_ids, club_id=club_id, event_id=event_id)
+
+    workflows_mod.emit_sync = spy_emit_sync
+    try:
+        fac_inv = next(
+            i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac"]).json() if i["club_id"] == club_id
+        )
+        accept_fac = client.post(
+            f"/api/v1/clubs/invitations/{fac_inv['id']}/respond",
+            headers=h["fac"],
+            json={"decision": "accepted"},
+        )
+    finally:
+        workflows_mod.emit_sync = orig_emit_sync
+
     assert accept_fac.status_code == 200, accept_fac.text
     assert len(accept_fac.json()["auto_invited_club_heads"]) == 2
     assert accept_fac.json()["club_is_active"] is False
     assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu"]).json()["items"])
+    assert len(emitted_syncs) == 1
+    assert "notifications" in emitted_syncs[0]["domains"]
+    assert {ids["fac"], ids["admin"], ids["head1"], ids["head2"]}.issubset(set(emitted_syncs[0]["user_ids"]))
+    assert len(emitted_syncs[0]["user_ids"]) == len(set(emitted_syncs[0]["user_ids"]))
 
     with SL() as db:
         pending_heads = (

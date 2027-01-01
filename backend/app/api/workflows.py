@@ -1877,11 +1877,20 @@ def respond_club_role_invitation(
         "auto_invited_club_heads": auto_invited_heads,
     }
     _cid, _club_id, _uid, _from_uid = inv.college_id, inv.club_id, user.id, inv.from_user_id
+    auto_invited_user_ids: list[UUID] = []
+    if auto_invited_heads:
+        auto_invited_user_ids = [
+            row[0]
+            for row in db.query(ClubRoleInvitation.to_user_id)
+            .filter(ClubRoleInvitation.id.in_([UUID(x) for x in auto_invited_heads]))
+            .all()
+        ]
+    sync_user_ids = tuple(dict.fromkeys([_uid, _from_uid, *auto_invited_user_ids]))
     db.commit()
     emit_sync(
         college_id=_cid,
         domains=("appointments", "responsibilities", "clubs", "forums", "notifications"),
-        user_ids=(_uid, _from_uid),
+        user_ids=sync_user_ids,
         club_id=_club_id,
     )
     return out
