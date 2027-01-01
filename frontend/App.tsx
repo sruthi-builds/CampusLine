@@ -198,7 +198,7 @@ const MainShell: React.FC = () => {
         </View>
       )}
 
-      <View style={{ flex: 1 }}>
+      <View style={styles.screenHost} collapsable={false}>
         {activeTab === 'events' && (
           <EventsFerrisWheelScreen
             clubFilter={clubFilter}
@@ -278,7 +278,7 @@ const MainShell: React.FC = () => {
       )}
 
       {/* Floating Apple Liquid Glass Bottom Tab Bar */}
-      <View style={styles.tabBarOuter} pointerEvents="box-none">
+      <View style={styles.tabBarOuter} pointerEvents="box-none" collapsable={false}>
         <LiquidGlassCard
           isDark={theme.isDark}
           radius={26}
@@ -293,8 +293,10 @@ const MainShell: React.FC = () => {
                 key={t.key}
                 onPress={() => setActiveTab(t.key)}
                 style={styles.tabItem}
+                hitSlop={{ top: 6, bottom: 8, left: 2, right: 2 }}
                 accessibilityRole="tab"
                 accessibilityLabel={t.label}
+                accessibilityState={{ selected: active }}
               >
                 <Ionicons name={t.icon} size={20} color={active ? theme.primary : theme.textMuted} />
                 <Text
@@ -484,6 +486,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  screenHost: {
+    flex: 1,
+    position: 'relative',
+    zIndex: 0,
+    isolation: 'isolate',
+  },
   advisoryWrap: {
     position: 'absolute',
     left: 14,
@@ -491,14 +499,23 @@ const styles = StyleSheet.create({
     bottom: Platform.OS === 'ios' ? 92 : 84,
     maxWidth: 540,
     alignSelf: 'center',
-    zIndex: 60,
+    zIndex: 190,
+    elevation: 20,
   },
   advisoryInner: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 },
   advisoryBtn: { backgroundColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999 },
-  tabBarOuter: { position: 'absolute', left: 10, right: 10, bottom: Platform.OS === 'ios' ? 18 : 12, alignItems: 'center' },
+  tabBarOuter: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: Platform.OS === 'ios' ? 18 : 12,
+    alignItems: 'center',
+    zIndex: 200,
+    elevation: 24,
+  },
   tabBarShell: { width: '100%', maxWidth: 560 },
   tabBar: { width: '100%', height: 62, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 4 },
-  tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 2 },
+  tabItem: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 2 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.74)', justifyContent: 'flex-end' },
   notifCard: { borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 22, borderTopWidth: 1.5, maxWidth: 540, width: '100%', alignSelf: 'center' },
   notifRow: { padding: 13, borderRadius: 14, borderBottomWidth: 1, marginBottom: 6 },

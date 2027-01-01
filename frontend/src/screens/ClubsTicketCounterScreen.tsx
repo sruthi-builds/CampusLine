@@ -125,6 +125,12 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   const [tearingClub, setTearingClub] = useState<ClubSummaryOut | null>(null);
   const tearTimer = useRef<any>(null);
 
+  useEffect(() => {
+    return () => {
+      if (tearTimer.current) clearTimeout(tearTimer.current);
+    };
+  }, []);
+
   // Handed ticket preview (Follow / Join / Apply / Enter Platform)
   const [ticketClub, setTicketClub] = useState<ClubDetailOut | null>(null);
   const [applyAnswers, setApplyAnswers] = useState<Record<string, any>>({});
@@ -403,7 +409,10 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
     const myMembershipRow = members.find((m) => m.user_id === user?.id && !m.removed_at);
 
     return (
-      <View style={{ flex: 1, backgroundColor: theme.bg, position: 'relative' }}>
+      <View
+        style={{ flex: 1, backgroundColor: theme.bg, position: 'relative', zIndex: 0, isolation: 'isolate' }}
+        collapsable={false}
+      >
         {!insideTrainBoard ? (
           <View style={{ flex: 1 }}>
             <PlatformTrainTopView
@@ -1233,8 +1242,11 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
 
   // ---------------- VIEW A: GRAND STATION 3D TICKET COUNTER ----------------
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <View style={{ zIndex: 60, elevation: 16, overflow: 'visible' }}>
+    <View
+      style={{ flex: 1, backgroundColor: theme.bg, position: 'relative', zIndex: 0, isolation: 'isolate' }}
+      collapsable={false}
+    >
+      <View style={{ position: 'relative', zIndex: 60, elevation: 16, overflow: 'visible' }}>
         <TicketCounterHeader
           isDark={theme.isDark}
           paused={paused || Boolean(ticketClub) || showCreateClub || showMyApps}
@@ -1245,7 +1257,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
       </View>
 
       <ScrollView
-        style={{ flex: 1, zIndex: 1 }}
+        style={{ flex: 1 }}
         contentContainerStyle={styles.counterBody}
         keyboardShouldPersistTaps="handled"
       >

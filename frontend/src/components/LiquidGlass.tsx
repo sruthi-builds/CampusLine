@@ -61,6 +61,7 @@ export const LiquidGlassCard: React.FC<LiquidGlassCardProps> = ({
     >
       {Platform.OS !== 'web' && (
         <BlurView
+          pointerEvents="none"
           intensity={intensity}
           tint={isDark ? 'dark' : 'light'}
           style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
