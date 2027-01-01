@@ -252,6 +252,8 @@ export interface ClubSummaryOut {
   is_active: boolean;
   joining_mode: ClubJoiningMode;
   approval_status?: 'pending_approval' | 'approved' | 'rejected' | string;
+  verticals_configured?: boolean;
+  verticals_configured_at?: string | null;
   follower_count: number;
   member_count: number;
   is_following: boolean;

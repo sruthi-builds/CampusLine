@@ -1996,7 +1996,10 @@ def update_club_team(
         raise HTTPException(status_code=404, detail="Club vertical not found.")
     require_club_capability(db, team.club_id, user, ClubCapability.MANAGE_VERTICALS)
     if body.name is not None:
-        team.name = body.name.strip()
+        cleaned_name = body.name.strip()
+        if len(cleaned_name) < 2:
+            raise HTTPException(status_code=422, detail="Vertical name must be at least 2 characters.")
+        team.name = cleaned_name
     if body.description is not None:
         team.description = body.description.strip()
     try:
@@ -2004,6 +2007,9 @@ def update_club_team(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="A vertical with this name already exists in the club.") from None
+    club = db.query(Club).filter(Club.id == team.club_id, Club.college_id == team.college_id).with_for_update().first()
+    if club is not None:
+        sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
     write_audit(
         db,
         action="club.team_updated",
@@ -2014,7 +2020,94 @@ def update_club_team(
         metadata={"club_id": str(team.club_id), "name": team.name},
     )
     out = {"id": str(team.id), "name": team.name, "description": team.description}
+    _cid, _club_id, _uid = team.college_id, team.club_id, user.id
     db.commit()
+    emit_sync(college_id=_cid, domains=("clubs", "responsibilities", "forums"), user_ids=(_uid,), club_id=_club_id)
+    return out
+
+
+@router.post("/clubs/{club_id}/verticals/complete")
+def complete_club_vertical_setup(
+    club_id: UUID,
+    user: User = Depends(require_college_member),
+    db: Session = Depends(get_db),
+):
+    """Explicitly mark a club's vertical structure setup complete (authorized club head only)."""
+    club = (
+        db.query(Club)
+        .filter(Club.id == club_id, Club.college_id == user.college_id)
+        .with_for_update()
+        .first()
+    )
+    if club is None:
+        raise HTTPException(status_code=404, detail="Club not found.")
+
+    roles = get_active_roles(db, club.id, club.college_id, user.id, user_role=user.role)
+    caps = get_capabilities_for_roles(roles)
+    if "club_head" not in roles or ClubCapability.MANAGE_VERTICALS not in caps:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an authorized Club Head can complete vertical configuration.",
+        )
+
+    if club.approval_status != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Faculty coordinator approval must be completed first.",
+        )
+
+    pending_heads = (
+        db.query(ClubRoleInvitation.id)
+        .filter(
+            ClubRoleInvitation.club_id == club.id,
+            ClubRoleInvitation.college_id == club.college_id,
+            ClubRoleInvitation.role == "club_head",
+            ClubRoleInvitation.status == "pending",
+        )
+        .first()
+    )
+    if pending_heads is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="All invited club heads must respond before completing vertical setup.",
+        )
+
+    teams = (
+        db.query(ClubTeam)
+        .filter(ClubTeam.club_id == club.id, ClubTeam.college_id == club.college_id)
+        .all()
+    )
+    valid_teams = [t for t in teams if (t.name or "").strip() and len(t.name.strip()) >= 2]
+    if not valid_teams:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Create at least one valid club vertical before completing setup.",
+        )
+
+    if club.verticals_configured_at is None:
+        club.verticals_configured_at = datetime.now(UTC)
+        club.verticals_configured_by_user_id = user.id
+
+    lifecycle_after = sync_club_lifecycle_and_visibility(db, club, actor_user_id=user.id)
+    write_audit(
+        db,
+        action="club.verticals_completed",
+        entity_type="club",
+        entity_id=club.id,
+        actor_user_id=user.id,
+        college_id=club.college_id,
+        metadata={"vertical_count": len(valid_teams), "club_is_active": club.is_active},
+    )
+    out = {
+        "club_id": str(club.id),
+        "verticals_configured": bool(lifecycle_after["verticals_configured"]),
+        "verticals_configured_at": club.verticals_configured_at.isoformat() if club.verticals_configured_at else None,
+        "is_active": club.is_active,
+        "eligible_for_visibility": bool(lifecycle_after["eligible_for_visibility"]),
+    }
+    _cid, _club_id, _uid = club.college_id, club.id, user.id
+    db.commit()
+    emit_sync(college_id=_cid, domains=("clubs", "responsibilities", "forums"), user_ids=(_uid,), club_id=_club_id)
     return out
 
 

@@ -497,6 +497,15 @@ export const clubsApi = {
       { method: 'PATCH', body: payload }
     ),
 
+  completeVerticalSetup: (clubId: string) =>
+    apiRequest<{
+      club_id: string;
+      verticals_configured: boolean;
+      verticals_configured_at: string | null;
+      is_active: boolean;
+      eligible_for_visibility: boolean;
+    }>(`/clubs/${encodeURIComponent(clubId)}/verticals/complete`, { method: 'POST' }),
+
   inviteTeamMember: (
     teamId: string,
     payload: { user_id: string; position?: string; permissions_json?: Record<string, boolean> }

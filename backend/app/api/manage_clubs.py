@@ -166,6 +166,8 @@ def _serialize_club_detail(db: Session, club: Club, user: User) -> ClubDetailOut
         payments_disabled=club.payments_disabled,
         is_active=club.is_active,
         approval_status=club.approval_status,  # type: ignore[arg-type]
+        verticals_configured=club.verticals_configured_at is not None,
+        verticals_configured_at=club.verticals_configured_at,
         joining_mode=club.joining_mode,  # type: ignore[arg-type]
         application_form_json=club.application_form_json or [],
         follower_count=follower_count,

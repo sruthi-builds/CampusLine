@@ -81,7 +81,7 @@ def evaluate_club_lifecycle(db: Session, club: Club) -> dict[str, object]:
 
     coordinator_approved = active_coords >= 1
     heads_accepted = active_heads >= 1 and pending_heads == 0
-    verticals_configured = vertical_count >= 1
+    verticals_configured = (club.verticals_configured_at is not None) and (vertical_count >= 1)
     eligible_for_visibility = coordinator_approved and heads_accepted and verticals_configured
 
     return {

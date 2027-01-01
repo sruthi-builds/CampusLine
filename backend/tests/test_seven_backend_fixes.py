@@ -524,14 +524,20 @@ def test_issue6_and_7_club_approval_and_faculty_advisors_forum(env):
     assert client.get(f"/api/v1/forums/{fa_fid}/messages", headers=h["stu1"]).status_code == 404
     assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
 
-    # Configure first vertical -> club becomes visible to students!
+    # Configure first vertical -> STILL hidden until club head explicitly completes vertical setup!
     v_resp = client.post(
         f"/api/v1/clubs/{club_id}/teams",
         headers=h["stu1"],
         json={"name": "Technical", "description": "Core engineering vertical"},
     )
     assert v_resp.status_code == 201, v_resp.text
-    assert v_resp.json()["club_is_active"] is True
+    assert v_resp.json()["club_is_active"] is False
+    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
+
+    comp = client.post(f"/api/v1/clubs/{club_id}/verticals/complete", headers=h["stu1"])
+    assert comp.status_code == 200, comp.text
+    assert comp.json()["verticals_configured"] is True
+    assert comp.json()["is_active"] is True
     assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu1"]).json()["items"])
 
     # Only college_admin can remove a faculty_advisor role; once removed, advisor immediately loses `faculty_advisors` access

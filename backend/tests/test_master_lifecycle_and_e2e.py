@@ -147,7 +147,10 @@ def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
     assert client.post(f"/api/v1/clubs/invitations/{ch_inv.json()['id']}/respond", headers=h["head1"], json={"decision": "accepted"}).status_code == 200
     assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
 
-    # 4. Club head creates vertical, edits it, and invites a vertical member (left PENDING)
+    # 4. Club head cannot complete vertical setup before creating a vertical (409)
+    assert client.post(f"/api/v1/clubs/{club_id}/verticals/complete", headers=h["head1"]).status_code == 409
+
+    # Create vertical -> creating a ClubTeam row alone does NOT activate the club yet!
     v_resp = client.post(
         f"/api/v1/clubs/{club_id}/teams",
         headers=h["head1"],
@@ -155,18 +158,14 @@ def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
     )
     assert v_resp.status_code == 201, v_resp.text
     team_id = v_resp.json()["id"]
-    assert v_resp.json()["club_is_active"] is True
+    assert v_resp.json()["club_is_active"] is False
+    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
 
-    # Edit vertical name/description
-    v_patch = client.patch(
-        f"/api/v1/clubs/teams/{team_id}",
-        headers=h["head1"],
-        json={"name": "Quantum Research", "description": "Updated desc"},
-    )
-    assert v_patch.status_code == 200
-    assert v_patch.json()["name"] == "Quantum Research"
+    # Unauthorized roles (faculty coordinator, advisor, admin, ordinary student) CANNOT complete vertical setup (403)
+    for role_key in ("fac1", "fac2", "admin", "stu2"):
+        assert client.post(f"/api/v1/clubs/{club_id}/verticals/complete", headers=h[role_key]).status_code == 403
 
-    # Invite vertical member (left pending) -> club REMAINS visible to students!
+    # Invite vertical member (left pending) -> pending vertical-member invitation must NOT block completion or visibility
     assert (
         client.post(
             f"/api/v1/clubs/teams/{team_id}/invite",
@@ -175,6 +174,22 @@ def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
         ).status_code
         == 201
     )
+
+    # Authorized club head explicitly completes vertical setup -> club becomes visible!
+    comp = client.post(f"/api/v1/clubs/{club_id}/verticals/complete", headers=h["head1"])
+    assert comp.status_code == 200, comp.text
+    assert comp.json()["verticals_configured"] is True
+    assert comp.json()["is_active"] is True
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
+
+    # Subsequent edit by club head preserves verticals_configured & club visibility consistently
+    v_patch = client.patch(
+        f"/api/v1/clubs/teams/{team_id}",
+        headers=h["head1"],
+        json={"name": "Quantum Research", "description": "Updated desc"},
+    )
+    assert v_patch.status_code == 200
+    assert v_patch.json()["name"] == "Quantum Research"
     assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
 
 

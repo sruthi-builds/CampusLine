@@ -18,6 +18,23 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column(
+        "clubs",
+        sa.Column("verticals_configured_at", sa.DateTime(timezone=True), nullable=True),
+    )
+    op.add_column(
+        "clubs",
+        sa.Column(
+            "verticals_configured_by_user_id",
+            sa.Uuid(),
+            sa.ForeignKey("users.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+    op.execute(
+        "UPDATE clubs SET verticals_configured_at = CURRENT_TIMESTAMP WHERE is_active = TRUE AND verticals_configured_at IS NULL;"
+    )
+
     op.add_column("fest_pass_purchases", sa.Column("qr_token", sa.String(length=256), nullable=True))
     op.add_column(
         "fest_pass_purchases",
@@ -85,3 +102,5 @@ def downgrade() -> None:
     op.drop_column("fest_pass_purchases", "checked_in_by_user_id")
     op.drop_column("fest_pass_purchases", "checked_in_at")
     op.drop_column("fest_pass_purchases", "qr_token")
+    op.drop_column("clubs", "verticals_configured_by_user_id")
+    op.drop_column("clubs", "verticals_configured_at")
