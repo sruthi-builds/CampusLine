@@ -13,6 +13,8 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { clubsApi } from '../api/services/clubsApi';
+import { eventsApi } from '../api/services/eventsApi';
+import type { EventOut } from '../api/types';
 import { useTheme } from '../theme/ThemeContext';
 import { AuthImage } from './AuthImage';
 
@@ -20,7 +22,9 @@ interface Props {
   visible: boolean;
   clubId: string | null;
   clubName?: string;
+  defaultEventId?: string | null;
   onClose: () => void;
+  onAttendanceRecorded?: () => void;
 }
 
 interface ScanResultState {
@@ -36,16 +40,26 @@ interface ScanResultState {
   idVerificationStatus?: string;
   hasIdPhoto?: boolean;
   photoEndpoint?: string | null;
+  attendanceRecorded?: boolean;
+  eventTitle?: string | null;
+  odEligible?: boolean;
+  odMarked?: boolean;
 }
 
 export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
   visible,
   clubId,
   clubName,
+  defaultEventId = null,
   onClose,
+  onAttendanceRecorded,
 }) => {
   const { theme } = useTheme();
   const [permission, requestPermission] = useCameraPermissions();
+
+  const [clubEvents, setClubEvents] = useState<EventOut[]>([]);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(defaultEventId);
+  const [eventsLoading, setEventsLoading] = useState(false);
 
   const [manualToken, setManualToken] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,8 +72,29 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
       setManualToken('');
       setBusy(false);
       lastScannedRef.current = null;
+      return;
     }
-  }, [visible]);
+    if (!clubId) return;
+    setEventsLoading(true);
+    eventsApi
+      .listEvents({ club_id: clubId })
+      .then((rows) => {
+        const list = Array.isArray(rows) ? rows.filter((e) => !e.is_cancelled) : [];
+        setClubEvents(list);
+        if (defaultEventId && list.some((e) => e.id === defaultEventId)) {
+          setSelectedEventId(defaultEventId);
+        } else if (list.length > 0) {
+          setSelectedEventId(list[0].id);
+        } else {
+          setSelectedEventId(null);
+        }
+      })
+      .catch(() => {
+        setClubEvents([]);
+        setSelectedEventId(defaultEventId);
+      })
+      .finally(() => setEventsLoading(false));
+  }, [visible, clubId, defaultEventId]);
 
   const handleScanToken = async (rawToken: string) => {
     const token = rawToken.trim();
@@ -72,7 +107,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
     setBusy(true);
     setResult(null);
     try {
-      const res = await clubsApi.scanStudentIdentityQr(clubId, token);
+      const res = await clubsApi.scanStudentIdentityQr(clubId, token, selectedEventId);
       setResult({
         ok: true,
         studentId: res.student_id,
@@ -85,8 +120,15 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
         idVerificationStatus: res.id_verification_status,
         hasIdPhoto: res.has_id_photo,
         photoEndpoint: res.photo_endpoint,
+        attendanceRecorded: res.attendance_recorded,
+        eventTitle: res.event_title,
+        odEligible: res.od_eligible,
+        odMarked: res.od_marked,
       });
       setManualToken('');
+      if (res.attendance_recorded) {
+        onAttendanceRecorded?.();
+      }
     } catch (e: any) {
       setResult({
         ok: false,
@@ -111,7 +153,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
             <View style={styles.header}>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 11, fontWeight: '900', color: '#0284C7', letterSpacing: 1 }}>
-                  CLUB HEAD IDENTITY VERIFIER
+                  CLUB HEAD IDENTITY &amp; OD SCANNER
                 </Text>
                 <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text }}>
                   {clubName || 'Scan Student ID QR'}
@@ -124,6 +166,57 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
               >
                 <Ionicons name="close" size={20} color={theme.text} />
               </TouchableOpacity>
+            </View>
+
+            {/* Activity Selector for Attendance & OD Marking */}
+            <View style={[styles.manualBox, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+              <Text style={{ fontSize: 11.5, fontWeight: '900', color: theme.textMuted }}>
+                ACTIVITY CONTEXT (RECORDS ATTENDANCE &amp; OD)
+              </Text>
+              {eventsLoading ? (
+                <ActivityIndicator color={theme.primary} size="small" />
+              ) : clubEvents.length === 0 ? (
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  No active club activities found — scanning will verify student identity only.
+                </Text>
+              ) : (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {clubEvents.map((ev) => {
+                    const active = selectedEventId === ev.id;
+                    return (
+                      <TouchableOpacity
+                        key={ev.id}
+                        onPress={() => setSelectedEventId(ev.id)}
+                        style={[
+                          styles.eventChip,
+                          {
+                            backgroundColor: active ? '#0284C7' : theme.bgElevated,
+                            borderColor: active ? '#0284C7' : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: active ? '#FFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                          {ev.title}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  <TouchableOpacity
+                    onPress={() => setSelectedEventId(null)}
+                    style={[
+                      styles.eventChip,
+                      {
+                        backgroundColor: selectedEventId === null ? '#64748B' : theme.bgElevated,
+                        borderColor: selectedEventId === null ? '#64748B' : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: selectedEventId === null ? '#FFF' : theme.textMuted, fontWeight: '800', fontSize: 12 }}>
+                      Identity Only
+                    </Text>
+                  </TouchableOpacity>
+                </ScrollView>
+              )}
             </View>
 
             {/* Camera Section */}
@@ -193,7 +286,7 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                     <ActivityIndicator color="#FFF" size="small" />
                   ) : (
                     <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 13 }}>
-                      Verify & Load Student ID Photo
+                      {selectedEventId ? 'Verify ID & Record Attendance' : 'Verify & Load Student ID Photo'}
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -224,12 +317,36 @@ export const ClubHeadStudentQrScannerModal: React.FC<Props> = ({
                       flex: 1,
                     }}
                   >
-                    {result.ok ? 'Verified CampusLine Student Identity' : result.message}
+                    {result.ok
+                      ? result.attendanceRecorded
+                        ? 'Identity Verified & Attendance Recorded'
+                        : 'Verified CampusLine Student Identity'
+                      : result.message}
                   </Text>
                 </View>
 
                 {result.ok && (
                   <View style={{ marginTop: 12, gap: 10 }}>
+                    {result.attendanceRecorded && (
+                      <View
+                        style={{
+                          padding: 10,
+                          borderRadius: 12,
+                          backgroundColor: '#05966920',
+                          borderWidth: 1,
+                          borderColor: '#059669',
+                          gap: 2,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#059669' }}>
+                          Activity: {result.eventTitle}
+                        </Text>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
+                          Attendance: ATTENDED · OD Status: {result.odMarked ? 'OD MARKED ✓' : result.odEligible ? 'PENDING' : 'NOT OD ELIGIBLE'}
+                        </Text>
+                      </View>
+                    )}
+
                     {result.hasIdPhoto && result.photoEndpoint ? (
                       <View style={[styles.photoWrap, { borderColor: theme.border, backgroundColor: theme.bg }]}>
                         <AuthImage
@@ -319,6 +436,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  eventChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
   },
   cameraBox: {
     marginTop: 14,

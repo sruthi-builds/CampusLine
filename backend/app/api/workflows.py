@@ -2735,6 +2735,7 @@ def get_or_create_college_faculty_forum(
 
 class StudentIdentityScanRequest(BaseModel):
     qr_payload: str = Field(min_length=8, max_length=512)
+    event_id: UUID | None = None
 
 
 def _require_active_club_head(db: Session, club_id: UUID, user: User) -> Club:
@@ -2775,6 +2776,7 @@ def scan_student_identity_qr(
     from urllib.parse import quote
 
     from app.models.stage1 import EncryptedFile
+    from app.models.stage3 import AttendanceRecord, AttendanceSession, Event, EventRegistration
     from app.services.qr_signing import verify_student_identity_qr
 
     club = _require_active_club_head(db, club_id, user)
@@ -2826,6 +2828,135 @@ def scan_student_identity_qr(
                 is not None
             )
 
+    attendance_recorded = False
+    attendance_session_id: str | None = None
+    registration_id: str | None = None
+    matched_event_id: str | None = None
+    matched_event_title: str | None = None
+    od_eligible = False
+    od_marked = False
+    notify_coord_ids: list[UUID] = []
+
+    if body.event_id is not None:
+        ev = (
+            db.query(Event)
+            .filter(
+                Event.id == body.event_id,
+                Event.college_id == club.college_id,
+                Event.club_id == club.id,
+            )
+            .first()
+        )
+        if ev is None:
+            raise HTTPException(status_code=404, detail="Activity not found for this club.")
+        if ev.is_cancelled or not ev.is_published:
+            raise HTTPException(status_code=409, detail="Activity is cancelled or not published.")
+
+        reg = (
+            db.query(EventRegistration)
+            .filter(
+                EventRegistration.college_id == club.college_id,
+                EventRegistration.event_id == ev.id,
+                EventRegistration.user_id == student.id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if reg is None or reg.status != "confirmed":
+            raise HTTPException(
+                status_code=409,
+                detail="Student does not have a confirmed registration for this activity.",
+            )
+
+        already_att = (
+            db.query(AttendanceRecord.id)
+            .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
+            .filter(
+                AttendanceSession.college_id == club.college_id,
+                AttendanceSession.event_id == ev.id,
+                AttendanceRecord.college_id == club.college_id,
+                AttendanceRecord.registration_id == reg.id,
+            )
+            .first()
+        )
+        if already_att is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Duplicate scan: attendance is already recorded for this student and activity.",
+            )
+
+        sess = (
+            db.query(AttendanceSession)
+            .filter(
+                AttendanceSession.college_id == club.college_id,
+                AttendanceSession.event_id == ev.id,
+                AttendanceSession.is_open.is_(True),
+            )
+            .order_by(AttendanceSession.created_at.desc())
+            .first()
+        )
+        if sess is None:
+            sess = AttendanceSession(
+                college_id=club.college_id,
+                event_id=ev.id,
+                name="Club Head Identity QR Check-In",
+                created_by_user_id=user.id,
+                is_open=True,
+            )
+            db.add(sess)
+            db.flush()
+
+        db.add(
+            AttendanceRecord(
+                college_id=club.college_id,
+                session_id=sess.id,
+                registration_id=reg.id,
+                scanned_by_user_id=user.id,
+                method="qr",
+            )
+        )
+        if ev.od_eligible:
+            reg.od_marked = True
+
+        attendance_recorded = True
+        attendance_session_id = str(sess.id)
+        registration_id = str(reg.id)
+        matched_event_id = str(ev.id)
+        matched_event_title = ev.title
+        od_eligible = bool(ev.od_eligible)
+        od_marked = bool(reg.od_marked)
+
+        write_audit(
+            db,
+            action="event.identity_qr_attendance_recorded",
+            entity_type="event_registration",
+            entity_id=reg.id,
+            actor_user_id=user.id,
+            college_id=club.college_id,
+            metadata={"club_id": str(club.id), "event_id": str(ev.id), "od_marked": od_marked},
+        )
+        notify_coord_ids = [
+            uid
+            for (uid,) in db.query(ClubRole.user_id)
+            .filter(
+                ClubRole.club_id == club.id,
+                ClubRole.college_id == club.college_id,
+                ClubRole.role == "faculty_coordinator",
+                ClubRole.removed_at.is_(None),
+            )
+            .all()
+        ]
+        for coord_uid in notify_coord_ids:
+            notify_user(
+                db,
+                user_id=coord_uid,
+                college_id=club.college_id,
+                category="attendance",
+                title=f"Attendance & OD Updated: {ev.title}",
+                body=f"{student.name} checked in via Student Identity QR ({'OD Marked' if od_marked else 'Attended'}).",
+                data={"club_id": str(club.id), "event_id": str(ev.id), "registration_id": str(reg.id), "od_marked": od_marked},
+            )
+
     write_audit(
         db,
         action="club.student_qr_verified",
@@ -2833,9 +2964,18 @@ def scan_student_identity_qr(
         entity_id=student.id,
         actor_user_id=user.id,
         college_id=club.college_id,
-        metadata={"club_id": str(club.id), "has_id_photo": has_id_photo},
+        metadata={"club_id": str(club.id), "has_id_photo": has_id_photo, "event_id": matched_event_id},
     )
+    _cid, _club_id, _stu_id, _scan_uid = club.college_id, club.id, student.id, user.id
     db.commit()
+    if attendance_recorded:
+        emit_sync(
+            college_id=_cid,
+            domains=("events", "wallet", "clubs", "notifications"),
+            user_ids=tuple(dict.fromkeys([_stu_id, _scan_uid, *notify_coord_ids])),
+            club_id=_club_id,
+            event_id=body.event_id,
+        )
 
     return {
         "verified": True,
@@ -2853,6 +2993,13 @@ def scan_student_identity_qr(
             if has_id_photo
             else None
         ),
+        "attendance_recorded": attendance_recorded,
+        "attendance_session_id": attendance_session_id,
+        "registration_id": registration_id,
+        "event_id": matched_event_id,
+        "event_title": matched_event_title,
+        "od_eligible": od_eligible,
+        "od_marked": od_marked,
     }
 
 

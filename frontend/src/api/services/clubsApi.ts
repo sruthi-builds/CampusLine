@@ -564,7 +564,7 @@ export const clubsApi = {
   getMyStudentIdentityQr: () =>
     apiRequest<{ qr_payload: string; expires_in_seconds: number }>('/identity/qr'),
 
-  scanStudentIdentityQr: (clubId: string, qrPayload: string) =>
+  scanStudentIdentityQr: (clubId: string, qrPayload: string, eventId?: string | null) =>
     apiRequest<{
       verified: boolean;
       student_id: string;
@@ -577,8 +577,15 @@ export const clubsApi = {
       id_verification_status: string;
       has_id_photo: boolean;
       photo_endpoint: string | null;
+      attendance_recorded: boolean;
+      attendance_session_id: string | null;
+      registration_id: string | null;
+      event_id: string | null;
+      event_title: string | null;
+      od_eligible: boolean;
+      od_marked: boolean;
     }>(`/clubs/${encodeURIComponent(clubId)}/identity/scan`, {
       method: 'POST',
-      body: { qr_payload: qrPayload },
+      body: { qr_payload: qrPayload, ...(eventId ? { event_id: eventId } : {}) },
     }),
 };

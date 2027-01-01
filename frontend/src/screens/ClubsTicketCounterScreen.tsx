@@ -1264,6 +1264,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
           clubId={activeClub.id}
           clubName={activeClub.name}
           onClose={() => setShowHeadQrScanner(false)}
+          onAttendanceRecorded={() => bumpDomain('events', 'wallet', 'clubs')}
         />
       </View>
     );

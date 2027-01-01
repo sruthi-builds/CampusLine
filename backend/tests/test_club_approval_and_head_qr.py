@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -26,6 +26,7 @@ from app.models.stage1 import (
     User,
 )
 from app.models.stage2 import ClubRoleInvitation
+from app.models.stage3 import AttendanceRecord
 from app.services.file_storage import store_encrypted_file
 
 
@@ -429,3 +430,113 @@ def test_club_head_student_identity_qr_and_encrypted_id_photo(env):
             .all()
         )
         assert len(logs) >= 1
+
+
+def test_identity_qr_scan_records_activity_attendance_and_updates_od_analysis(env):
+    client, SL, ids, h = env
+
+    # Setup active club with fac (faculty_coordinator) and head1 (club_head)
+    club_id = client.post(
+        "/api/v1/manage/clubs",
+        headers=h["admin"],
+        json={
+            "name": "QR & OD Demo Club",
+            "faculty_coordinator_ids": [ids["fac"]],
+            "club_head_ids": [ids["head1"]],
+        },
+    ).json()["id"]
+    fac_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["fac"]).json() if i["club_id"] == club_id
+    )
+    client.post(f"/api/v1/clubs/invitations/{fac_inv['id']}/respond", headers=h["fac"], json={"decision": "accepted"})
+    h1_inv = next(
+        i for i in client.get("/api/v1/clubs/my/invitations", headers=h["head1"]).json() if i["club_id"] == club_id
+    )
+    client.post(f"/api/v1/clubs/invitations/{h1_inv['id']}/respond", headers=h["head1"], json={"decision": "accepted"})
+
+    # Create OD-eligible event under the club
+    start_at = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    end_at = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
+    ev_resp = client.post(
+        "/api/v1/events",
+        headers=h["fac"],
+        json={
+            "club_id": club_id,
+            "title": "CampusLine QR Identity & OD Workshop",
+            "description": "Demo workshop",
+            "category": "Workshop",
+            "delivery_mode": "offline",
+            "venue": "Main Auditorium",
+            "start_at": start_at,
+            "end_at": end_at,
+            "capacity": 100,
+            "od_eligible": True,
+        },
+    )
+    assert ev_resp.status_code == 201, ev_resp.text
+    event_id = ev_resp.json()["id"]
+
+    # Unregistered student (head2) scan for this activity -> 409
+    head2_qr = client.get("/api/v1/identity/qr", headers=h["head2"]).json()["qr_payload"]
+    unreg_scan = client.post(
+        f"/api/v1/clubs/{club_id}/identity/scan",
+        headers=h["head1"],
+        json={"qr_payload": head2_qr, "event_id": event_id},
+    )
+    assert unreg_scan.status_code == 409
+
+    # Register stu -> confirmed, od_marked initially False
+    reg_resp = client.post(f"/api/v1/events/{event_id}/register", headers=h["stu"], json={})
+    assert reg_resp.status_code == 201, reg_resp.text
+    assert reg_resp.json()["status"] == "confirmed"
+    assert reg_resp.json()["od_marked"] is False
+
+    # Active club_head scans stu's clid1 QR in context of event_id -> records attendance + OD + notifies fac
+    stu_qr = client.get("/api/v1/identity/qr", headers=h["stu"]).json()["qr_payload"]
+    scan_resp = client.post(
+        f"/api/v1/clubs/{club_id}/identity/scan",
+        headers=h["head1"],
+        json={"qr_payload": stu_qr, "event_id": event_id},
+    )
+    assert scan_resp.status_code == 200, scan_resp.text
+    body = scan_resp.json()
+    assert body["verified"] is True
+    assert body["attendance_recorded"] is True
+    assert body["event_id"] == event_id
+    assert body["od_eligible"] is True
+    assert body["od_marked"] is True
+    assert body["has_id_photo"] is True
+
+    # Duplicate scan for same student + activity -> 409 and no duplicate AttendanceRecord
+    dup_resp = client.post(
+        f"/api/v1/clubs/{club_id}/identity/scan",
+        headers=h["head1"],
+        json={"qr_payload": stu_qr, "event_id": event_id},
+    )
+    assert dup_resp.status_code == 409
+    with SL() as db:
+        assert db.query(AttendanceRecord).count() == 1
+        assert (
+            db.query(Notification)
+            .filter(Notification.user_id == UUID(ids["fac"]), Notification.category == "attendance")
+            .count()
+            == 1
+        )
+
+    # Faculty & College Admin overviews both reflect attended_count=1 and od_marked_count=1
+    fac_ov = client.get("/api/v1/events/faculty/activity-overview", headers=h["fac"]).json()
+    fac_ev = next(e for e in fac_ov["events"] if e["id"] == event_id)
+    assert fac_ev["attended_count"] == 1
+    assert fac_ev["od_eligible"] is True
+    assert fac_ev["od_marked_count"] == 1
+
+    adm_ov = client.get("/api/v1/events/admin/overview", headers=h["admin"]).json()
+    adm_ev = next(e for e in adm_ov if e["id"] == event_id)
+    assert adm_ev["attended_count"] == 1
+    assert adm_ev["od_eligible"] is True
+    assert adm_ev["od_marked_count"] == 1
+
+    # OD CSV export includes stu
+    od_csv = client.get(f"/api/v1/events/{event_id}/od/export", headers=h["fac"])
+    assert od_csv.status_code == 200
+    assert "Aarav Student" in od_csv.text

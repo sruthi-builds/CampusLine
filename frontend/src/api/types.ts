@@ -584,8 +584,10 @@ export interface AdminEventOverviewOut {
   capacity: number;
   is_paid: boolean;
   is_published: boolean;
+  od_eligible?: boolean;
   confirmed_registrations: number;
   attended_count: number;
+  od_marked_count?: number;
   pending_payment_registrations: number;
   waitlist_offered_registrations: number;
   pending_registrations: number;
@@ -618,6 +620,7 @@ export interface FacultyActivityTotalsOut {
   cancelled_registrations: number;
   refunded_registrations: number;
   attended_count: number;
+  od_marked_count?: number;
   total_registration_records: number;
 }
 
@@ -633,9 +636,11 @@ export interface FacultyOverviewEventOut {
   is_upcoming: boolean;
   is_published: boolean;
   is_paid: boolean;
+  od_eligible?: boolean;
   capacity: number;
   confirmed_registrations: number;
   attended_count: number;
+  od_marked_count?: number;
   pending_payment_registrations: number;
   waitlist_offered_registrations: number;
   waitlisted_registrations: number;

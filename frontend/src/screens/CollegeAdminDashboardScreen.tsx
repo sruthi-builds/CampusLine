@@ -35,7 +35,11 @@ type AdminTab = 'overview' | 'import' | 'people' | 'policy' | 'domains';
  * Replaces Student-only Wallet tab for `user.role === "college_admin"`.
  * Pure 2D UI (zero 3D overhead per product design decision §9).
  */
-export const CollegeAdminDashboardScreen: React.FC = () => {
+interface Props {
+  onOpenEvent?: (eventId: string) => void;
+}
+
+export const CollegeAdminDashboardScreen: React.FC<Props> = ({ onOpenEvent }) => {
   const { theme } = useTheme();
   const { user } = useAuth();
   const tz = getUserTimezone(user);
@@ -213,15 +217,24 @@ export const CollegeAdminDashboardScreen: React.FC = () => {
               <Text style={{ color: theme.textMuted, fontSize: 13 }}>No active campus events found.</Text>
             ) : (
               overview.map((e) => (
-                <View key={e.id} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 4 }]}>
-                  <Text style={{ fontWeight: '900', color: theme.text, fontSize: 15 }}>{e.title}</Text>
+                <TouchableOpacity
+                  key={e.id}
+                  onPress={() => onOpenEvent?.(e.id)}
+                  activeOpacity={0.8}
+                  style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 4 }]}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontWeight: '900', color: theme.text, fontSize: 15, flex: 1 }}>{e.title}</Text>
+                    {onOpenEvent && <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />}
+                  </View>
                   <Text style={{ color: theme.textMuted, fontSize: 12 }}>
                     {e.club_name} · {e.venue} · {formatCollegeTime(e.start_at, tz)}
                   </Text>
                   <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12, marginTop: 2 }}>
-                    Confirmed: {e.confirmed_registrations}/{e.capacity} · Attended: {e.attended_count} · Waitlist: {e.waitlisted_registrations}
+                    Confirmed: {e.confirmed_registrations}/{e.capacity} · Attended: {e.attended_count}
+                    {e.od_eligible ? ` · OD Marked: ${e.od_marked_count ?? 0}` : ''} · Waitlist: {e.waitlisted_registrations}
                   </Text>
-                </View>
+                </TouchableOpacity>
               ))
             )}
           </View>
