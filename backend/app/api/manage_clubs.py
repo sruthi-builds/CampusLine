@@ -166,6 +166,7 @@ def _serialize_club_detail(db: Session, club: Club, user: User) -> ClubDetailOut
         payments_disabled=club.payments_disabled,
         is_active=club.is_active,
         approval_status=club.approval_status,  # type: ignore[arg-type]
+        legacy_visibility_exempt=club.legacy_visibility_exempt,
         verticals_configured=club.verticals_configured_at is not None,
         verticals_configured_at=club.verticals_configured_at,
         joining_mode=club.joining_mode,  # type: ignore[arg-type]
@@ -473,6 +474,8 @@ def update_club(
         for field in ("name", "short_tagline", "description", "category", "ticket_color", "joining_mode", "is_active"):
             val = getattr(body, field)
             if val is not None:
+                if field == "is_active" and val is False:
+                    club.legacy_visibility_exempt = False
                 if field == "is_active" and val is True:
                     if club.approval_status != "approved":
                         raise HTTPException(

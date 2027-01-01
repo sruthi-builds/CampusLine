@@ -307,3 +307,66 @@ def test_scenario_d_fest_pass_qr_and_coordinator_scan(env):
     assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["stu1"], json={"qr_payload": qr}).status_code == 403
     assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["fac1"], json={"qr_payload": qr}).status_code == 200
     assert client.post(f"/api/v1/fests/{fest_id}/attendance/scan", headers=h["fac1"], json={"qr_payload": qr}).status_code == 409
+
+
+def test_samatva_legacy_visibility_exemption_and_graduation(env):
+    client, SL, ids, h = env
+    with SL() as db:
+        cid = UUID(ids["college_id"])
+        samatva = Club(
+            college_id=cid,
+            name="Samatva",
+            slug="samatva",
+            description="Legacy active club",
+            category="General",
+            is_active=True,
+            approval_status="approved",
+            legacy_visibility_exempt=True,
+            verticals_configured_at=None,
+            created_by_user_id=UUID(ids["admin"]),
+        )
+        db.add(samatva)
+        db.commit()
+        sam_id = str(samatva.id)
+
+    # 1. Samatva remains visible while verticals_configured is False
+    listed = client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"]
+    sam_item = next(c for c in listed if c["id"] == sam_id)
+    assert sam_item["is_active"] is True
+    assert sam_item["legacy_visibility_exempt"] is True
+    assert sam_item["verticals_configured"] is False
+
+    # 2. New clubs created after migration do NOT receive legacy_visibility_exempt
+    new_club = client.post(
+        "/api/v1/manage/clubs",
+        headers=h["admin"],
+        json={"name": "New Strict Club", "faculty_coordinator_ids": [ids["fac1"]]},
+    ).json()
+    assert new_club["legacy_visibility_exempt"] is False
+    assert new_club["is_active"] is False
+
+    # 3. Completing coordinator + club_head + vertical + complete graduates Samatva out of legacy_visibility_exempt
+    inv_coord = client.post(
+        f"/api/v1/manage/clubs/{sam_id}/invitations",
+        headers=h["admin"],
+        json={"to_user_id": ids["fac1"], "role": "faculty_coordinator"},
+    ).json()
+    assert client.post(f"/api/v1/clubs/invitations/{inv_coord['id']}/respond", headers=h["fac1"], json={"decision": "accepted"}).status_code == 200
+    inv_head = client.post(
+        f"/api/v1/manage/clubs/{sam_id}/invitations",
+        headers=h["fac1"],
+        json={"to_user_id": ids["head1"], "role": "club_head"},
+    ).json()
+    assert client.post(f"/api/v1/clubs/invitations/{inv_head['id']}/respond", headers=h["head1"], json={"decision": "accepted"}).status_code == 200
+    assert client.post(f"/api/v1/clubs/{sam_id}/teams", headers=h["head1"], json={"name": "Core"}).status_code == 201
+    comp = client.post(f"/api/v1/clubs/{sam_id}/verticals/complete", headers=h["head1"])
+    assert comp.status_code == 200 and comp.json()["is_active"] is True
+
+    with SL() as db:
+        refreshed = db.query(Club).filter(Club.id == UUID(sam_id)).one()
+        assert refreshed.legacy_visibility_exempt is False
+        assert refreshed.verticals_configured_at is not None
+
+    # 4. Explicit deactivation clears exemption and stays inactive
+    assert client.patch(f"/api/v1/manage/clubs/{sam_id}", headers=h["fac1"], json={"is_active": False}).status_code == 200
+    assert all(c["id"] != sam_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])

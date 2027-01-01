@@ -111,6 +111,25 @@ def sync_club_lifecycle_and_visibility(
     prev_approval = club.approval_status
     prev_active = club.is_active
 
+    if club.legacy_visibility_exempt:
+        if not prev_active:
+            club.legacy_visibility_exempt = False
+        elif state["eligible_for_visibility"]:
+            club.legacy_visibility_exempt = False
+            club.approval_status = "approved"
+            club.is_active = True
+            write_audit(
+                db,
+                action="club.legacy_exemption_graduated",
+                entity_type="club",
+                entity_id=club.id,
+                actor_user_id=actor_user_id,
+                college_id=club.college_id,
+                metadata={"club_name": club.name},
+            )
+        else:
+            return state
+
     if state["coordinator_approved"]:
         club.approval_status = "approved"
     elif state["pending_coordinators"] == 0 and state["declined_or_expired_coordinators"] > 0:
