@@ -280,6 +280,7 @@ export function FilterChipBar<T extends string>({
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        style={Platform.OS === 'web' ? ({ touchAction: 'pan-x pan-y' } as any) : undefined}
         contentContainerStyle={styles.filterRow}
       >
         {options.map((opt) => {

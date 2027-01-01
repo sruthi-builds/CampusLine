@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -214,7 +214,56 @@ export const FounderDashboardScreen: React.FC = () => {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 1024;
   const isTablet = width >= 700 && width < 1024;
+  const isMobile = width < 700;
   const isWideCards = width >= 900;
+
+  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const [webViewportHeight, setWebViewportHeight] = useState<number | null>(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+    const vv = window.visualViewport;
+    if (vv && vv.scale <= 1.01 && vv.height > 0) {
+      return Math.round(Math.min(window.innerHeight || vv.height, vv.height));
+    }
+    return window.innerHeight > 0 ? Math.round(window.innerHeight) : null;
+  });
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+
+    const prevHtmlBg = document.documentElement.style.backgroundColor;
+    const prevBodyBg = document.body.style.backgroundColor;
+    document.documentElement.style.backgroundColor = P.bgBase;
+    document.body.style.backgroundColor = P.bgBase;
+
+    const syncViewportHeight = () => {
+      const vv = window.visualViewport;
+      if (vv && vv.scale <= 1.01 && vv.height > 0) {
+        const next = Math.round(Math.min(window.innerHeight || vv.height, vv.height));
+        setWebViewportHeight((prev) => (prev === next ? prev : next));
+        return;
+      }
+      if (window.innerHeight > 0) {
+        const next = Math.round(window.innerHeight);
+        setWebViewportHeight((prev) => (prev === next ? prev : next));
+      }
+    };
+
+    syncViewportHeight();
+    window.addEventListener('resize', syncViewportHeight);
+    window.addEventListener('orientationchange', syncViewportHeight);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncViewportHeight);
+
+    return () => {
+      document.documentElement.style.backgroundColor = prevHtmlBg;
+      document.body.style.backgroundColor = prevBodyBg;
+      window.removeEventListener('resize', syncViewportHeight);
+      window.removeEventListener('orientationchange', syncViewportHeight);
+      vv?.removeEventListener('resize', syncViewportHeight);
+    };
+  }, []);
 
   const { user, logout } = useAuth();
 
@@ -486,6 +535,7 @@ export const FounderDashboardScreen: React.FC = () => {
   const switchTab = (next: FounderTab) => {
     setTab(next);
     setBanner(null);
+    mainScrollRef.current?.scrollTo({ y: 0, animated: false });
   };
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
@@ -518,7 +568,7 @@ export const FounderDashboardScreen: React.FC = () => {
       </View>
 
       <ScrollView
-        style={{ flex: 1 }}
+        style={{ flex: 1, minHeight: 0 }}
         contentContainerStyle={styles.sidebarNavScroll}
         showsVerticalScrollIndicator={false}
       >
@@ -612,6 +662,7 @@ export const FounderDashboardScreen: React.FC = () => {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        style={Platform.OS === 'web' ? ({ touchAction: 'pan-x pan-y' } as any) : undefined}
         contentContainerStyle={styles.compactNavRow}
       >
         {NAV_ITEMS.map((item) => {
@@ -654,7 +705,24 @@ export const FounderDashboardScreen: React.FC = () => {
   // =========================================================================
 
   return (
-    <View style={[styles.root, Platform.OS === 'web' && ({ height: '100vh', overflow: 'hidden' } as any)]}>
+    <View
+      style={[
+        styles.root,
+        Platform.OS === 'web' &&
+          ({
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: '100%',
+            height: webViewportHeight ?? '100%',
+            maxHeight: webViewportHeight ?? '100%',
+            minHeight: 0,
+            overflow: 'hidden',
+          } as any),
+      ]}
+    >
       <FounderCommandBackdrop />
 
       <View style={[styles.shell, isDesktop && styles.shellDesktop]}>
@@ -663,7 +731,7 @@ export const FounderDashboardScreen: React.FC = () => {
         <View style={styles.mainColumn}>
           {/* Top Command Header */}
           <View style={[styles.topHeader, !isDesktop && styles.topHeaderCompact]}>
-            <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <View style={styles.headerBreadcrumbRow}>
                 {!isDesktop ? (
                   <View style={styles.compactBrandTag}>
@@ -676,8 +744,10 @@ export const FounderDashboardScreen: React.FC = () => {
                   </Text>
                 )}
               </View>
-              <Text style={styles.headerTitle}>{activeNav.label}</Text>
-              <Text style={styles.headerSubtitle} numberOfLines={2}>
+              <Text style={[styles.headerTitle, isMobile && styles.headerTitleCompact]}>
+                {activeNav.label}
+              </Text>
+              <Text style={styles.headerSubtitle} numberOfLines={isMobile ? 1 : 2}>
                 {activeNav.description}
               </Text>
             </View>
@@ -734,12 +804,30 @@ export const FounderDashboardScreen: React.FC = () => {
           {!isDesktop ? renderCompactNav() : null}
 
           <ScrollView
-            style={{ flex: 1 }}
+            ref={mainScrollRef}
+            style={[
+              styles.mainScroll,
+              Platform.OS === 'web' &&
+                ({
+                  overflowY: 'auto',
+                  overflowX: 'hidden',
+                  WebkitOverflowScrolling: 'touch',
+                  overscrollBehaviorY: 'contain',
+                  touchAction: 'pan-y',
+                } as any),
+            ]}
             contentContainerStyle={[
               styles.contentScroll,
               isDesktop && styles.contentScrollDesktop,
+              !isDesktop && styles.contentScrollMobile,
+              Platform.OS === 'web' &&
+                !isDesktop &&
+                ({
+                  paddingBottom: 'calc(128px + env(safe-area-inset-bottom, 0px))',
+                } as any),
             ]}
             keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator
           >
             {/* Overview Metrics Strip (Live Backend V1 Counts) */}
             <View style={[styles.metricsGrid, !isDesktop && !isTablet && styles.metricsGridMobile]}>
@@ -2569,10 +2657,14 @@ const WEB_STICKY_HEADER =
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
     backgroundColor: P.bgBase,
   },
   shell: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
     flexDirection: 'column',
   },
   shellDesktop: {
@@ -2580,6 +2672,8 @@ const styles = StyleSheet.create({
   },
   sidebar: {
     width: 256,
+    minHeight: 0,
+    flexShrink: 0,
     backgroundColor: P.sidebarBg,
     borderRightWidth: 1,
     borderRightColor: P.border,
@@ -2753,11 +2847,19 @@ const styles = StyleSheet.create({
   },
   mainColumn: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+  },
+  mainScroll: {
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
   },
   topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexShrink: 0,
     gap: 14,
     paddingHorizontal: 28,
     paddingTop: 22,
@@ -2768,9 +2870,9 @@ const styles = StyleSheet.create({
     ...WEB_STICKY_HEADER,
   },
   topHeaderCompact: {
-    paddingHorizontal: 16,
-    paddingTop: Platform.OS === 'web' ? 16 : 48,
-    paddingBottom: 12,
+    paddingHorizontal: 14,
+    paddingTop: Platform.OS === 'web' ? 12 : 48,
+    paddingBottom: 10,
   },
   headerBreadcrumbRow: {
     flexDirection: 'row',
@@ -2794,7 +2896,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: P.borderGold,
     alignSelf: 'flex-start',
-    marginBottom: 4,
+    marginBottom: 2,
   },
   compactBrandTagText: {
     fontSize: 10,
@@ -2807,6 +2909,9 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: P.text,
     letterSpacing: -0.3,
+  },
+  headerTitleCompact: {
+    fontSize: 19,
   },
   headerSubtitle: {
     fontSize: 12.5,
@@ -2859,6 +2964,7 @@ const styles = StyleSheet.create({
     color: P.onGold,
   },
   compactNavContainer: {
+    flexShrink: 0,
     backgroundColor: 'rgba(8, 13, 27, 0.78)',
     borderBottomWidth: 1,
     borderBottomColor: P.borderSubtle,
@@ -2896,15 +3002,22 @@ const styles = StyleSheet.create({
   },
   contentScroll: {
     padding: 16,
-    paddingBottom: 56,
+    paddingBottom: 72,
     gap: 16,
     maxWidth: 1220,
     width: '100%',
     alignSelf: 'center',
   },
+  contentScrollMobile: {
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 128,
+    gap: 14,
+  },
   contentScrollDesktop: {
     paddingHorizontal: 28,
     paddingTop: 22,
+    paddingBottom: 72,
     gap: 18,
   },
   metricsGrid: {
