@@ -35,6 +35,7 @@ import type {
 } from '../api/types';
 import { SpatialAudio } from '../audio/spatialAudio';
 import { AuthImage } from '../components/AuthImage';
+import { ClubHeadStudentQrScannerModal } from '../components/ClubHeadStudentQrScannerModal';
 import { LiquidGlassCard, LiquidGlassPill, SplitFlapText } from '../components/LiquidGlass';
 import { PlatformTrainTopView } from '../components/art/PlatformTrainTopView';
 import { TicketCounterHeader } from '../components/art/TicketCounterArt';
@@ -168,8 +169,11 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   const [newClubJoinMode, setNewClubJoinMode] = useState<'open' | 'application'>('application');
   const [newClubColor, setNewClubColor] = useState('#0EA5E9');
   const [createFacultyList, setCreateFacultyList] = useState<DirectoryUserOut[]>([]);
+  const [createStudentList, setCreateStudentList] = useState<DirectoryUserOut[]>([]);
   const [newClubCoordIds, setNewClubCoordIds] = useState<string[]>([]);
   const [newClubAdvIds, setNewClubAdvIds] = useState<string[]>([]);
+  const [newClubHeadIds, setNewClubHeadIds] = useState<string[]>([]);
+  const [showHeadQrScanner, setShowHeadQrScanner] = useState(false);
 
   // Create Forum modal
   const [showCreateForum, setShowCreateForum] = useState(false);
@@ -234,8 +238,14 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
     if (!showCreateClub) return;
     forumsDmApi
       .searchDirectory('')
-      .then((rows) => setCreateFacultyList(rows.filter((u) => u.role === 'faculty')))
-      .catch(() => setCreateFacultyList([]));
+      .then((rows) => {
+        setCreateFacultyList(rows.filter((u) => u.role === 'faculty'));
+        setCreateStudentList(rows.filter((u) => u.role === 'student'));
+      })
+      .catch(() => {
+        setCreateFacultyList([]);
+        setCreateStudentList([]);
+      });
   }, [showCreateClub]);
 
   useEffect(() => {
@@ -667,6 +677,18 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
               >
                 <Ionicons name="add" size={15} color="#FFF" />
                 <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Event</Text>
+              </LiquidGlassPill>
+            )}
+            {activeRoles.includes('club_head') && (
+              <LiquidGlassPill
+                isDark={theme.isDark}
+                active
+                activeColor="#0284C7"
+                onPress={() => setShowHeadQrScanner(true)}
+                style={{ paddingHorizontal: 10, paddingVertical: 7 }}
+              >
+                <Ionicons name="qr-code-outline" size={15} color="#FFF" />
+                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Scan ID QR</Text>
               </LiquidGlassPill>
             )}
             {(activeRoles.length > 0 || user?.role === 'college_admin') && (
@@ -1236,6 +1258,13 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
             </ScrollView>
           </View>
         </Modal>
+
+        <ClubHeadStudentQrScannerModal
+          visible={showHeadQrScanner}
+          clubId={activeClub.id}
+          clubName={activeClub.name}
+          onClose={() => setShowHeadQrScanner(false)}
+        />
       </View>
     );
   }
@@ -1907,6 +1936,35 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                       );
                     })}
                 </ScrollView>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted }}>
+                  DESIGNATED CLUB HEADS (AUTO-INVITED AFTER FACULTY ACCEPTS)
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {createStudentList.map((s) => {
+                    const picked = newClubHeadIds.includes(s.id);
+                    return (
+                      <TouchableOpacity
+                        key={s.id}
+                        onPress={() =>
+                          setNewClubHeadIds((prev) =>
+                            prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id]
+                          )
+                        }
+                        style={[
+                          styles.selChip,
+                          {
+                            backgroundColor: picked ? '#0284C7' : theme.card,
+                            borderColor: picked ? '#0284C7' : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: picked ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+                          {s.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
               </View>
             )}
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -1949,12 +2007,14 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                       ticket_color: newClubColor,
                       ...(newClubCoordIds.length > 0 ? { faculty_coordinator_ids: newClubCoordIds } : {}),
                       ...(newClubAdvIds.length > 0 ? { faculty_advisor_ids: newClubAdvIds } : {}),
+                      ...(newClubHeadIds.length > 0 ? { club_head_ids: newClubHeadIds } : {}),
                     });
                     setNewClubName('');
                     setNewClubTagline('');
                     setNewClubDesc('');
                     setNewClubCoordIds([]);
                     setNewClubAdvIds([]);
+                    setNewClubHeadIds([]);
                     setShowCreateClub(false);
                     await loadClubs();
                   } catch (e: any) {

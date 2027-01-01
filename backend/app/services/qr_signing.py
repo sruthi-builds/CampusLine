@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import time
 from uuid import UUID
 
 from app.core.config import get_settings
@@ -63,3 +64,40 @@ def verify_fest_pass_payload(payload: str) -> tuple[UUID, UUID, UUID] | None:
     if not hmac.compare_digest(payload.strip(), expected):
         return None
     return purchase_id, fest_id, user_id
+
+
+def sign_student_identity_qr(
+    user_id: UUID,
+    college_id: UUID,
+    *,
+    issued_at_ts: int | None = None,
+) -> str:
+    """Sign an opaque HMAC-SHA256 student identity QR token with zero PII."""
+    ts = int(issued_at_ts if issued_at_ts is not None else time.time())
+    msg = f"clid1.{user_id}.{college_id}.{ts}".encode()
+    sig = hmac.new(_get_key(), msg, hashlib.sha256).hexdigest()[:32]
+    return f"clid1.{user_id}.{college_id}.{ts}.{sig}"
+
+
+def verify_student_identity_qr(
+    payload: str,
+    *,
+    max_age_seconds: int = 86400 * 7,
+) -> tuple[UUID, UUID, int] | None:
+    """Verify a student identity QR token in constant time; returns (user_id, college_id, issued_ts) or None."""
+    parts = payload.strip().split(".")
+    if len(parts) != 5 or parts[0] != "clid1":
+        return None
+    try:
+        user_id = UUID(parts[1])
+        college_id = UUID(parts[2])
+        issued_ts = int(parts[3])
+    except ValueError:
+        return None
+    now_ts = int(time.time())
+    if issued_ts > now_ts + 60 or (now_ts - issued_ts) > max_age_seconds:
+        return None
+    expected = sign_student_identity_qr(user_id, college_id, issued_at_ts=issued_ts)
+    if not hmac.compare_digest(payload.strip(), expected):
+        return None
+    return user_id, college_id, issued_ts

@@ -104,6 +104,7 @@ class Club(Base):
     logo_file_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     ticket_color: Mapped[str | None] = mapped_column(String(16))
     application_form_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    designated_club_head_ids_json: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     joining_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="application")
     payments_disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     max_faculty_coordinators: Mapped[int | None] = mapped_column(Integer)

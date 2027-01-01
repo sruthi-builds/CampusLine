@@ -137,7 +137,7 @@ def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
         assert club.approval_status == "approved"
         assert club.is_active is False  # Still hidden until club head + vertical!
 
-    # 3. Coordinator invites club head -> club head accepts -> STILL hidden until vertical configured!
+    # 3. Coordinator invites club head -> club head accepts -> club becomes visible immediately (no vertical prerequisite!)
     ch_inv = client.post(
         f"/api/v1/manage/clubs/{club_id}/invitations",
         headers=h["fac1"],
@@ -145,12 +145,12 @@ def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
     )
     assert ch_inv.status_code == 201, ch_inv.text
     assert client.post(f"/api/v1/clubs/invitations/{ch_inv.json()['id']}/respond", headers=h["head1"], json={"decision": "accepted"}).status_code == 200
-    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
 
     # 4. Club head cannot complete vertical setup before creating a vertical (409)
     assert client.post(f"/api/v1/clubs/{club_id}/verticals/complete", headers=h["head1"]).status_code == 409
 
-    # Create vertical -> creating a ClubTeam row alone does NOT activate the club yet!
+    # Create vertical after club visibility -> club remains active/visible
     v_resp = client.post(
         f"/api/v1/clubs/{club_id}/teams",
         headers=h["head1"],
@@ -158,8 +158,8 @@ def test_scenario_a_and_b_club_lifecycle_3_condition_visibility(env):
     )
     assert v_resp.status_code == 201, v_resp.text
     team_id = v_resp.json()["id"]
-    assert v_resp.json()["club_is_active"] is False
-    assert all(c["id"] != club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
+    assert v_resp.json()["club_is_active"] is True
+    assert any(c["id"] == club_id for c in client.get("/api/v1/clubs", headers=h["stu2"]).json()["items"])
 
     # Unauthorized roles (faculty coordinator, advisor, admin, ordinary student) CANNOT complete vertical setup (403)
     for role_key in ("fac1", "fac2", "admin", "stu2"):
