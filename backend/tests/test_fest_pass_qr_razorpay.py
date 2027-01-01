@@ -210,7 +210,11 @@ def test_razorpay_mode_and_key_pairing_validation():
         )
     with pytest.raises(ValueError, match="Both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET"):
         Settings(
-            app_env="development",
+            app_env="production",
+            jwt_secret="x" * 32,
+            file_encryption_key="y" * 32,
+            email_payload_encryption_key="z" * 32,
+            qr_signing_secret="q" * 32,
             razorpay_mode="test",
             razorpay_key_id="rzp_test_123",
             razorpay_key_secret="",
